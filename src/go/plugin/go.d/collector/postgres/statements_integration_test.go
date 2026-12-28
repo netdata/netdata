@@ -44,10 +44,12 @@ func TestStatementCollectionPostgreSQL(t *testing.T) {
 	cfg, err := pgx.ParseConfig(dsn)
 	require.NoError(t, err)
 	cfg.Database = name
-	cfg.RuntimeParams["pg_stat_statements.track"] = "top"
+	track := "top"
 	if upgrade {
-		cfg.RuntimeParams["pg_stat_statements.track"] = "all"
+		track = "all"
 	}
+	_, err = admin.ExecContext(ctx, `ALTER DATABASE `+database+` SET pg_stat_statements.track = '`+track+`'`)
+	require.NoError(t, err)
 	db := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { _ = db.Close() })
 	exec := func(query string) {
@@ -90,10 +92,8 @@ $$`)
 		}
 	})
 
-	registered := stdlib.RegisterConnConfig(cfg)
-	t.Cleanup(func() { stdlib.UnregisterConnConfig(registered) })
 	c := New()
-	c.DSN, c.UpdateEvery, c.MaxStatements = registered, 1, 20
+	c.DSN, c.UpdateEvery, c.MaxStatements = testDatabaseDSN(t, dsn, name), 1, 20
 	now := time.Now()
 	c.now = func() time.Time { return now }
 	require.NoError(t, c.Init(ctx))

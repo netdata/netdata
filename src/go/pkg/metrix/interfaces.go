@@ -295,6 +295,12 @@ type SnapshotMeasureSetGauge interface {
 	// ObserveFields requires exactly the declared keys, including unavailable
 	// fields with NaN values. Missing/unknown keys and infinity panic.
 	ObserveFields(fields map[string]SampleValue, labels ...LabelSet)
+	// ObserveOptional starts with the first finite field, zero included. After that, nil fields publish a gap in
+	// every field. A successful Check counts as the first reading. The state belongs to this handle, so reuse it.
+	ObserveOptional(fields map[string]SampleValue)
+	// ObserveExpected publishes a gap for nil fields even before the first reading.
+	// A successful Check or poll also enables later ObserveOptional gaps on this handle.
+	ObserveExpected(fields map[string]SampleValue)
 }
 
 type SnapshotMeasureSetGaugeVec interface {

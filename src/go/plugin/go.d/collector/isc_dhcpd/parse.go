@@ -12,32 +12,31 @@ import (
 )
 
 /*
-Documentation (v4.4): https://kb.isc.org/docs/en/isc-dhcp-44-manual-pages-dhcpdleases
+Lease file format: https://kb.isc.org/docs/en/isc-dhcp-44-manual-pages-dhcpdleases
 
-DHCPv4 prepare declaration:
-  prepare ip-address {
+dhcpd appends a new declaration every time a lease changes, so the last declaration of an address is the current one.
+A DHCPv4 server and a DHCPv6 server are separate dhcpd processes, each with its own lease file.
+
+DHCPv4 leases:
+  lease ip-address {
     statements...
   }
 
-DHCPv6 prepare declaration:
-  ia_ta IAID_DUID {
+DHCPv6 leases (non-temporary and temporary addresses):
+  ia-na IAID_DUID {
     cltt date;
     iaaddr ipv6-address {
       statements...
     }
   }
-  ia_na IAID_DUID {
+  ia-ta IAID_DUID {
     cltt date;
     iaaddr ipv6-address {
       statements...
     }
   }
-  ia_pd IAID_DUID {
-    cltt date;
-    iaprefix ipv6-address/prefix-length {
-      statements...
-    }
-  }
+
+Delegated DHCPv6 prefixes (ia-pd with iaprefix) are not counted.
 */
 
 type leaseEntry struct {
@@ -64,20 +63,13 @@ func parseDHCPdLeasesFile(filepath string) ([]leaseEntry, error) {
 		switch {
 		case !l.isAddrValid() && bytes.HasPrefix(bs, []byte("lease")):
 			// "lease 192.168.0.1 {" => "192.168.0.1"
-			s := string(bs)
-			if addr, err := netip.ParseAddr(s[6 : len(s)-2]); err == nil && addr.IsValid() {
-				l.addr = addr
-			}
+			l.addr, _ = netip.ParseAddr(statementValue(bs, "lease ", " {"))
 		case !l.isAddrValid() && bytes.HasPrefix(bs, []byte("iaaddr")):
 			// "iaaddr 1985:470:1f0b:c9a::001 {" =>  "1985:470:1f0b:c9a::001"
-			s := string(bs)
-			if addr, err := netip.ParseAddr(s[7 : len(s)-2]); err == nil && addr.IsValid() {
-				l.addr = addr
-			}
+			l.addr, _ = netip.ParseAddr(statementValue(bs, "iaaddr ", " {"))
 		case l.isAddrValid() && !l.hasBindingState() && bytes.HasPrefix(bs, []byte("binding state")):
 			// "binding state active;" => "active"
-			s := string(bs)
-			l.bindingState = s[14 : len(s)-1]
+			l.bindingState = statementValue(bs, "binding state ", ";")
 		case bytes.HasPrefix(bs, []byte("}")):
 			if l.isAddrValid() && l.hasBindingState() {
 				leasesSet[l.addr.String()] = l
@@ -86,6 +78,9 @@ func parseDHCPdLeasesFile(filepath string) ([]leaseEntry, error) {
 		}
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	if len(leasesSet) == 0 {
 		return nil, nil
 	}
@@ -95,4 +90,17 @@ func parseDHCPdLeasesFile(filepath string) ([]leaseEntry, error) {
 		leases = append(leases, l)
 	}
 	return leases, nil
+}
+
+// statementValue returns an empty string for an incomplete line, which the end of the file can have.
+func statementValue(line []byte, prefix, suffix string) string {
+	value, ok := bytes.CutPrefix(line, []byte(prefix))
+	if !ok {
+		return ""
+	}
+	value, ok = bytes.CutSuffix(value, []byte(suffix))
+	if !ok {
+		return ""
+	}
+	return string(value)
 }

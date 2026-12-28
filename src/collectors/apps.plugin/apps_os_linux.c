@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "apps_plugin.h"
+#ifdef NETDATA_APPS_JVM
+#include "jvm/discovery.h"
+#include "jvm/launch.h"
+#endif
 #include "apps-cgroups-path.h"
 #include "apps-cgroups-lookup-client.h"
 #include <limits.h>
@@ -489,6 +493,18 @@ bool apps_os_get_pid_cmdline_linux(struct pid_stat *p, char *cmdline, size_t byt
     if(unlikely(b < 0))
         return false;
 
+#ifdef NETDATA_APPS_JVM
+    // Capture once, before the process cache discards argument boundaries. The scan verifies ownership.
+    if(unlikely(apps_jvm_enabled) && !p->jvm_name && b > 0 && (size_t)b < bytes - 1 &&
+       p->comm_orig && !strcmp(string2str(p->comm_orig), "java")) {
+        char name[JVM_NAME_SIZE];
+        if(jvm_launch_name(cmdline, (size_t)b, name, &p->jvm_name_min_java)) {
+            p->jvm_name = string_strdupz(name);
+            p->jvm_name_pending = true;
+        }
+    }
+#endif
+
     cmdline[b] = '\0';
     for(i = 0; i < b ; i++)
         if(unlikely(!cmdline[i])) cmdline[i] = ' ';
@@ -669,6 +685,18 @@ cleanup:
 // --------------------------------------------------------------------------------------------------------------------
 // /proc/pid/status
 
+#ifdef NETDATA_APPS_JVM
+static void jvm_namespace(const char *name __maybe_unused, uint32_t hash __maybe_unused,
+                          const char *value __maybe_unused, void *dst) {
+    struct arl_callback_ptr *ctx = dst;
+    size_t words = procfile_linewords(ctx->ff, ctx->line);
+    if (words >= 2 && str2l(procfile_lineword(ctx->ff, ctx->line, 1)) == ctx->p->pid) {
+        ctx->p->jvm_ns_depth = words - 1;
+        ctx->p->jvm_ns_pid = str2l(procfile_lineword(ctx->ff, ctx->line, words - 1));
+    }
+}
+#endif
+
 void arl_callback_status_uid(const char *name, uint32_t hash, const char *value, void *dst) {
     (void)name; (void)hash; (void)value;
     struct arl_callback_ptr *aptr = (struct arl_callback_ptr *)dst;
@@ -778,6 +806,10 @@ bool apps_os_read_pid_status_linux(struct pid_stat *p, void *ptr __maybe_unused)
 
     if(unlikely(!p->status_arl)) {
         p->status_arl = arl_create("/proc/pid/status", NULL, 60);
+#ifdef NETDATA_APPS_JVM
+        if (apps_jvm_enabled)
+            arl_expect_custom(p->status_arl, "NSpid", jvm_namespace, &arl_ptr);
+#endif
         arl_expect_custom(p->status_arl, "Uid", arl_callback_status_uid, &arl_ptr);
         arl_expect_custom(p->status_arl, "Gid", arl_callback_status_gid, &arl_ptr);
         arl_expect_custom(p->status_arl, "VmSize", arl_callback_status_vmsize, &arl_ptr);
@@ -808,6 +840,10 @@ bool apps_os_read_pid_status_linux(struct pid_stat *p, void *ptr __maybe_unused)
     arl_ptr.ff = ff;
 
     size_t lines = procfile_lines(ff), l;
+#ifdef NETDATA_APPS_JVM
+    if (unlikely(apps_jvm_enabled))
+        p->jvm_ns_depth = p->jvm_ns_pid = 0;
+#endif
     arl_begin(p->status_arl);
 
     for(l = 0; l < lines ;l++) {
@@ -1001,13 +1037,14 @@ static inline void update_proc_state_count(char proc_stt) {
 }
 
 // comm is not escaped: parentheses and even newlines are legal name bytes.
-static bool parse_proc_pid_stat(char *buf, char **fields, size_t count) {
+// Return the unparsed tail so optional fields can be read from this same record.
+static char *parse_proc_pid_stat(char *buf, char **fields, size_t count) {
     size_t len = strlen(buf);
     char *open = strchr(buf, '(');
     char *close = strrchr(buf, ')');
     if(!len || buf[len - 1] != '\n' || !open || !close || close < open ||
        open == buf || open[-1] != ' ' || close[1] != ' ')
-        return false;
+        return NULL;
 
     fields[0] = buf;
     open[-1] = '\0';
@@ -1017,28 +1054,60 @@ static bool parse_proc_pid_stat(char *buf, char **fields, size_t count) {
     char *cursor = close + 2;
     for(size_t i = 2; i < count; i++) {
         while(isspace((unsigned char)*cursor)) cursor++;
-        if(!*cursor) return false;
+        if(!*cursor) return NULL;
         fields[i] = cursor;
         while(*cursor && !isspace((unsigned char)*cursor)) cursor++;
         if(*cursor) *cursor++ = '\0';
     }
 
-    if(!fields[2][0] || fields[2][1]) return false;
+    if(!fields[2][0] || fields[2][1]) return NULL;
 
     // Validate consumed numbers before any process state or counters are changed.
     static const size_t numeric_fields[] = {0, 3, 9, 10, 11, 12, 13, 14, 15, 16, 19, 21, 42, 43};
     for(size_t i = 0; i < sizeof(numeric_fields) / sizeof(numeric_fields[0]); i++) {
         size_t field = numeric_fields[i];
         if(field >= count) continue;
-        if(!isdigit((unsigned char)fields[field][0])) return false;
+        if(!isdigit((unsigned char)fields[field][0])) return NULL;
         char *end;
         errno = 0;
         unsigned long long value = strtoull(fields[field], &end, 10);
         if(errno || *end || ((field == 0 || field == 3 || field == 19) && value > INT32_MAX))
-            return false;
+            return NULL;
     }
+    return cursor;
+}
+
+#ifdef NETDATA_APPS_JVM
+// The numeric cmdline path can already refer to a replacement. Recheck only newly parsed hints.
+static bool jvm_launch_matches_stat(const struct pid_stat *p, uint64_t birth) {
+    int fd = open(p->stat_filename, procfile_open_flags | O_CLOEXEC);
+    if(fd == -1)
+        return false;
+
+    char buf[4096], *fields[22];
+    ssize_t bytes = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if(bytes <= 0 || (size_t)bytes == sizeof(buf) - 1)
+        return false;
+    buf[bytes] = '\0';
+    return parse_proc_pid_stat(buf, fields, 22) && str2pid_t(fields[0]) == p->pid &&
+           str2kernel_uint_t(fields[21]) == birth && !strcmp(fields[1], "java");
+}
+
+static bool jvm_stat_rss(const char *field, uint64_t *bytes) {
+    if(!field || !isdigit((unsigned char)*field) || !pagesize || pagesize == (size_t)-1)
+        return false;
+
+    char *end;
+    errno = 0;
+    unsigned long long pages = strtoull(field, &end, 10);
+    if(errno || *end || pages > INT64_MAX / pagesize)
+        return false;
+
+    *bytes = pages * pagesize;
     return true;
 }
+#endif
 
 #if defined(ENABLE_PLUGIN_EBPF_DEV)
 static int open_scoped_stat(struct pid_stat *p, int *dir, struct stat *identity) {
@@ -1091,6 +1160,14 @@ static uint64_t verify_scoped_stat(int dir) {
 #endif
 
 bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
+#ifdef NETDATA_APPS_JVM
+    // A preload can read a command without a matching directory entry to confirm its owner.
+    if(unlikely(p->jvm_name_pending)) {
+        string_freez(p->jvm_name);
+        p->jvm_name = NULL;
+        p->jvm_name_pending = false;
+    }
+#endif
     if(unlikely(!p->stat_filename)) {
         char filename[FILENAME_MAX + 1];
         snprintfz(filename, FILENAME_MAX, "%s/proc/%d/stat", netdata_configured_host_prefix, p->pid);
@@ -1131,8 +1208,8 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     if(bytes <= 0 || (size_t)bytes == sizeof(buf) - 1) goto cleanup;
     buf[bytes] = '\0';
 
-    if(!parse_proc_pid_stat(buf, fields, enable_guest_charts ? 44 : 22) ||
-       str2pid_t(fields[0]) != p->pid)
+    char *tail = parse_proc_pid_stat(buf, fields, enable_guest_charts ? 44 : 22);
+    if(!tail || str2pid_t(fields[0]) != p->pid)
         goto cleanup;
 
     char *comm          = fields[1];
@@ -1178,6 +1255,21 @@ bool apps_os_read_pid_stat_linux(struct pid_stat *p, void *ptr __maybe_unused) {
     pid_incremental_cpu(stat, PDF_CSTIME,  str2kernel_uint_t(fields[16]));
     p->values[PDF_THREADS] = (int32_t) str2uint32_t(fields[19], NULL);
     p->starttime = birth;
+#ifdef NETDATA_APPS_JVM
+    if(unlikely(p->jvm_name_pending) && !jvm_launch_matches_stat(p, birth)) {
+        string_freez(p->jvm_name);
+        p->jvm_name = NULL;
+        p->jvm_name_pending = false;
+    }
+    // A later status read can belong to a replacement PID. Pair RSS with the birth record.
+    if(unlikely(apps_jvm_enabled) && !strcmp(comm, "java")) {
+        if(!enable_guest_charts) {
+            strsep_skip_consecutive_separators(&tail, " \t\n"); // vsize
+            fields[23] = strsep_skip_consecutive_separators(&tail, " \t\n");
+        }
+        p->jvm_rss_collected = p->state != 'Z' && p->state != 'X' && jvm_stat_rss(fields[23], &p->jvm_rss_bytes);
+    }
+#endif
     kernel_uint_t collected_starttime = p->starttime / system_hz;
     p->values[PDF_UPTIME] = (system_uptime_secs > collected_starttime)?(system_uptime_secs - collected_starttime):0;
 
@@ -1257,7 +1349,18 @@ bool apps_os_collect_all_pids_linux(void) {
 
     struct dirent *de = NULL;
 
-    while((de = readdir(dir))) {
+    for (;;) {
+#ifdef NETDATA_APPS_JVM
+        errno = 0;
+#endif
+        de = readdir(dir);
+        if (!de) {
+#ifdef NETDATA_APPS_JVM
+            if (errno)
+                apps_jvm_scan_missed();
+#endif
+            break;
+        }
         char *endptr = de->d_name;
 
         if(unlikely(de->d_type != DT_DIR || de->d_name[0] < '0' || de->d_name[0] > '9'))

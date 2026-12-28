@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,6 +61,14 @@ func TestCollector_Init(t *testing.T) {
 					RequestConfig: web.RequestConfig{URL: ""},
 				}},
 		},
+		"URL without scheme": {
+			wantFail: true,
+			config: Config{
+				HTTPConfig: web.HTTPConfig{
+					RequestConfig: web.RequestConfig{URL: "127.0.0.1:80"},
+				},
+			},
+		},
 		"invalid TLSCA": {
 			wantFail: true,
 			config: Config{
@@ -84,6 +93,16 @@ func TestCollector_Init(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An Init error is not retried, so a token file that appears after Netdata starts must fail Check instead.
+func TestCollector_MissingBearerTokenFile(t *testing.T) {
+	c := New()
+	c.BearerTokenFile = filepath.Join(t.TempDir(), "token")
+
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	assert.ErrorContains(t, c.Check(t.Context()), "bearer token file")
 }
 
 func TestCollector_Check(t *testing.T) {

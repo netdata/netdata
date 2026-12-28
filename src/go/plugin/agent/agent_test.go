@@ -42,9 +42,26 @@ func TestNew(t *testing.T) {
 
 func TestNormalizeProcessControlErrorChecksEveryLeaf(t *testing.T) {
 	unexpected := errors.New("unexpected")
-	mixed := errors.Join(composition.ErrProcessStopped, unexpected)
-	require.ErrorIs(t, normalizeProcessControlError(composition.ErrProcessStopped), ErrNotRunning)
-	require.Equal(t, mixed, normalizeProcessControlError(mixed))
+	stopped := composition.ErrProcessStopped
+	restart := errors.Join(ErrProcessRestartRequired)
+	// QUIT interrupts an accepted restart. Only the restart result carries the stopped marker.
+	quit := errors.Join(stopped, ErrProcessRestartRequired)
+	failed := errors.Join(stopped, unexpected)
+	quitFailed := errors.Join(stopped, errors.Join(ErrProcessRestartRequired, unexpected))
+	for name, test := range map[string]struct {
+		err  error
+		want error
+	}{
+		"stopped":                     {err: stopped, want: ErrNotRunning},
+		"stopped with failure":        {err: failed, want: failed},
+		"uninterrupted restart":       {err: restart, want: restart},
+		"QUIT during restart":         {err: quit, want: ErrProcessRestartRequired},
+		"QUIT with finalizer failure": {err: quitFailed, want: quitFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.want, normalizeProcessControlError(test.err))
+		})
+	}
 }
 
 func TestAgent_serviceDiscoveryEnabled(t *testing.T) {

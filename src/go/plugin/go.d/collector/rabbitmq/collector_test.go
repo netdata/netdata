@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -39,10 +40,6 @@ func TestCollector_Init(t *testing.T) {
 		"missing URL":    {prepare: func(c *Collector) { c.URL = "" }, wantErr: "check configuration: 'url' not set"},
 		"URL no scheme":  {prepare: func(c *Collector) { c.URL = "127.0.0.1:15672" }, wantErr: "check configuration"},
 		"invalid TLS CA": {prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" }, wantErr: "init HTTP client"},
-		"missing bearer token file": {
-			prepare: func(c *Collector) { c.BearerTokenFile = "testdata/missing-token" },
-			wantErr: "check configuration: bearer token file",
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := New()
@@ -59,6 +56,16 @@ func TestCollector_Init(t *testing.T) {
 			c.Cleanup(t.Context())
 		})
 	}
+}
+
+// An Init error is not retried, so a token file that appears after Netdata starts must fail Check instead.
+func TestCollector_MissingBearerTokenFile(t *testing.T) {
+	c := New()
+	c.BearerTokenFile = filepath.Join(t.TempDir(), "token")
+
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	assert.ErrorContains(t, c.Check(t.Context()), "bearer token file")
 }
 
 func TestCollector_Cleanup(t *testing.T) {

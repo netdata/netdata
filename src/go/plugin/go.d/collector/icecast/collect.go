@@ -4,77 +4,36 @@ package icecast
 
 import (
 	"context"
-	"fmt"
-
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"slices"
 )
 
-const (
-	urlPathServerStats = "/status-json.xsl" // https://icecast.org/docs/icecast-trunk/server_stats/
-)
-
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mx := make(map[string]int64)
-
-	if err := c.collectServerStats(ctx, mx); err != nil {
-		return nil, err
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectServerStats(ctx context.Context, mx map[string]int64) error {
-	stats, err := c.queryServerStats(ctx)
+// check succeeds when Icecast reports a source that can have a chart.
+func (c *Collector) check(ctx context.Context) error {
+	sources, err := c.fetchSources(ctx)
 	if err != nil {
 		return err
 	}
-	if stats.IceStats == nil {
-		return fmt.Errorf("unexpected response: no icestats found")
+	if !slices.ContainsFunc(sources, func(s sourceStats) bool { return s.Name != "" }) {
+		return publicError(errNoNamedSources)
 	}
-	if len(stats.IceStats.Source) == 0 {
-		return fmt.Errorf("no icecast sources found")
-	}
-
-	seen := make(map[string]bool)
-
-	for _, src := range stats.IceStats.Source {
-		name := src.ServerName
-		if name == "" {
-			continue
-		}
-
-		seen[name] = true
-
-		if !c.seenSources[name] {
-			c.seenSources[name] = true
-			c.addSourceCharts(name)
-		}
-
-		px := fmt.Sprintf("source_%s_", name)
-
-		mx[px+"listeners"] = src.Listeners
-	}
-
-	for name := range c.seenSources {
-		if !seen[name] {
-			delete(c.seenSources, name)
-			c.removeSourceCharts(name)
-		}
-	}
-
 	return nil
 }
 
-func (c *Collector) queryServerStats(ctx context.Context) (*serverStats, error) {
-	req, err := web.NewHTTPRequestWithPath(ctx, c.RequestConfig, urlPathServerStats)
+func (c *Collector) collect(ctx context.Context) error {
+	sources, err := c.fetchSources(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	var stats serverStats
-	if err := web.DoHTTP(c.httpClient).RequestJSON(req, &stats); err != nil {
-		return nil, err
+	for _, stats := range sources {
+		if stats.Name == "" {
+			continue
+		}
+		if src := c.trackSource(string(stats.Name)); src != nil {
+			c.listeners.Observe(float64(stats.Listeners), src.labels)
+		}
 	}
+	c.forgetMissingSources()
 
-	return &stats, nil
+	return nil
 }

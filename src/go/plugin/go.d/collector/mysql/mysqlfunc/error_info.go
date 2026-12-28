@@ -21,9 +21,13 @@ const (
 	mysqlErrorAttrNotEnabled   = "not_enabled"
 	mysqlErrorAttrNotSupported = "not_supported"
 	mysqlErrorAttrNoData       = "no_data"
+	mysqlErrorAttrUnavailable  = "unavailable" // the history could not be read, or not in time
 )
 
 const errorInfoMethodID = "error-info"
+
+// errorInfoColNumber is the default sort column.
+const errorInfoColNumber = "Error Number"
 
 // errorInfoColumn defines a column for the error-info function.
 type errorInfoColumn struct {
@@ -38,7 +42,7 @@ func errorInfoColumnSet(cols []errorInfoColumn) funcapi.ColumnSet[errorInfoColum
 var errorInfoColumns = []errorInfoColumn{
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "digest",
+			Name:      "Digest",
 			Tooltip:   "Normalized hash of the query for grouping similar statements",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  true,
@@ -49,7 +53,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "query",
+			Name:      "Query",
 			Tooltip:   "The SQL statement that caused the error",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  true,
@@ -62,7 +66,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "schema",
+			Name:     "Schema",
 			Tooltip:  "Database/schema where the error occurred",
 			Type:     funcapi.FieldTypeString,
 			Sortable: true,
@@ -72,7 +76,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "errorNumber",
+			Name:      errorInfoColNumber,
 			Tooltip:   "MySQL error number (MYSQL_ERRNO)",
 			Type:      funcapi.FieldTypeInteger,
 			Sortable:  true,
@@ -88,7 +92,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "sqlState",
+			Name:     "SQL State",
 			Tooltip:  "5-character SQLSTATE error code",
 			Type:     funcapi.FieldTypeString,
 			Sortable: true,
@@ -98,7 +102,7 @@ var errorInfoColumns = []errorInfoColumn{
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "errorMessage",
+			Name:      "Error Message",
 			Tooltip:   "The error message text",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  false,
@@ -157,18 +161,15 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 
 	available, err := isPerformanceSchemaEnabled(ctx, f.router.deps)
 	if err != nil {
-		return &funcapi.FunctionResponse{
-			Status:  500,
-			Message: fmt.Sprintf("failed to check performance_schema availability: %v", err),
-		}
+		return queryErrorResponse(ctx, err, 500, "failed to check performance_schema availability")
 	}
 	if !available {
 		return &funcapi.FunctionResponse{Status: 503, Message: "performance_schema is not enabled"}
 	}
 
-	source, err := detectMySQLErrorHistorySource(ctx, f.router.deps, f.router.cfg)
+	source, err := detectMySQLErrorHistorySource(ctx, f.router.deps)
 	if err != nil {
-		return &funcapi.FunctionResponse{Status: 503, Message: fmt.Sprintf("error-info not enabled: %v", err)}
+		return queryErrorResponse(ctx, err, 503, "error-info not enabled")
 	}
 	if source.status != mysqlErrorAttrEnabled {
 		msg := "error-info not enabled"
@@ -178,20 +179,9 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 		return &funcapi.FunctionResponse{Status: 503, Message: msg}
 	}
 
-	limit := f.router.cfg.topQueriesLimit()
-
-	rows, err := fetchMySQLErrorRows(ctx, f.router.deps, f.router.cfg, source, nil, limit)
+	rows, err := fetchMySQLErrorHistory(ctx, f.router.deps, source, nil, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return &funcapi.FunctionResponse{Status: 500, Message: fmt.Sprintf("error-info query failed: %v", err)}
-	}
-	if len(rows) == 0 && source.fallbackTable != "" {
-		fallback, ferr := buildMySQLErrorSource(ctx, f.router.deps, f.router.cfg, source.fallbackTable)
-		if ferr == nil && fallback.status == mysqlErrorAttrEnabled {
-			fallbackRows, ferr := fetchMySQLErrorRows(ctx, f.router.deps, f.router.cfg, fallback, nil, limit)
-			if ferr == nil && len(fallbackRows) > 0 {
-				rows = fallbackRows
-			}
-		}
+		return queryErrorResponse(ctx, err, 500, "error-info query failed")
 	}
 
 	data := make([][]any, 0, len(rows))
@@ -210,7 +200,7 @@ func (f *funcErrorInfo) collectData(ctx context.Context) *funcapi.FunctionRespon
 		Help:              "Recent SQL errors from performance_schema statement history tables",
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: "errorNumber",
+		DefaultSortColumn: errorInfoColNumber,
 	}
 }
 
@@ -236,7 +226,7 @@ func mysqlErrorAttributionColumns() []topQueriesColumn {
 		{
 			ColumnMeta: funcapi.ColumnMeta{
 				Name:      "errorAttribution",
-				Tooltip:   "Source of error data (enabled, not_enabled, no_data)",
+				Tooltip:   "Error Attribution",
 				Type:      funcapi.FieldTypeString,
 				Visible:   true,
 				Transform: funcapi.FieldTransformNone,
@@ -285,29 +275,20 @@ func mysqlErrorAttributionColumns() []topQueriesColumn {
 	}
 }
 
-func collectMySQLErrorDetailsForDigests(ctx context.Context, deps Deps, cfg FunctionsConfig, log *logger.Logger, digests []string) (string, map[string]mysqlErrorRow) {
-	source, err := detectMySQLErrorHistorySource(ctx, deps, cfg)
+func collectMySQLErrorDetailsForDigests(ctx context.Context, deps Deps, log *logger.Logger, digests []string) (string, map[string]mysqlErrorRow) {
+	source, err := detectMySQLErrorHistorySource(ctx, deps)
 	if err != nil {
 		log.Debugf("error attribution: %v", err)
-		return mysqlErrorAttrNotEnabled, nil
+		return mysqlErrorAttrUnavailable, nil
 	}
 	if source.status != mysqlErrorAttrEnabled {
 		return source.status, nil
 	}
 
-	rows, err := fetchMySQLErrorRows(ctx, deps, cfg, source, digests, len(digests))
+	rows, err := fetchMySQLErrorHistory(ctx, deps, source, digests, len(digests))
 	if err != nil {
 		log.Debugf("error attribution query failed: %v", err)
-		return mysqlErrorAttrNotEnabled, nil
-	}
-	if len(rows) == 0 && source.fallbackTable != "" {
-		fallback, ferr := buildMySQLErrorSource(ctx, deps, cfg, source.fallbackTable)
-		if ferr == nil && fallback.status == mysqlErrorAttrEnabled {
-			fallbackRows, ferr := fetchMySQLErrorRows(ctx, deps, cfg, fallback, digests, len(digests))
-			if ferr == nil && len(fallbackRows) > 0 {
-				rows = fallbackRows
-			}
-		}
+		return mysqlErrorAttrUnavailable, nil
 	}
 
 	out := make(map[string]mysqlErrorRow, len(rows))
@@ -323,15 +304,12 @@ func collectMySQLErrorDetailsForDigests(ctx context.Context, deps Deps, cfg Func
 	return mysqlErrorAttrEnabled, out
 }
 
-func detectMySQLErrorHistorySource(ctx context.Context, deps Deps, cfg FunctionsConfig) (mysqlErrorSource, error) {
-	qctx, cancel := context.WithTimeout(ctx, cfg.collectorTimeout())
-	defer cancel()
-
+func detectMySQLErrorHistorySource(ctx context.Context, deps Deps) (mysqlErrorSource, error) {
 	db, err := deps.DB()
 	if err != nil {
 		return mysqlErrorSource{status: mysqlErrorAttrNotEnabled, reason: "collector database is not ready"}, err
 	}
-	rows, err := db.QueryContext(qctx, `
+	rows, err := db.QueryContext(ctx, `
 SELECT NAME, ENABLED
 FROM performance_schema.setup_consumers
 WHERE NAME IN ('events_statements_history_long','events_statements_history','events_statements_current');
@@ -368,7 +346,7 @@ WHERE NAME IN ('events_statements_history_long','events_statements_history','eve
 		return mysqlErrorSource{status: mysqlErrorAttrNotEnabled, reason: "statement history consumers are disabled"}, nil
 	}
 
-	source, err := buildMySQLErrorSource(ctx, deps, cfg, table)
+	source, err := buildMySQLErrorSource(ctx, deps, table)
 	if err != nil {
 		return source, err
 	}
@@ -379,8 +357,8 @@ WHERE NAME IN ('events_statements_history_long','events_statements_history','eve
 	return source, nil
 }
 
-func buildMySQLErrorSource(ctx context.Context, deps Deps, cfg FunctionsConfig, table string) (mysqlErrorSource, error) {
-	cols, err := fetchMySQLTableColumns(ctx, deps, cfg, table)
+func buildMySQLErrorSource(ctx context.Context, deps Deps, table string) (mysqlErrorSource, error) {
+	cols, err := fetchMySQLTableColumns(ctx, deps, table)
 	if err != nil {
 		return mysqlErrorSource{status: mysqlErrorAttrNotSupported, reason: "unable to read history table columns"}, err
 	}
@@ -399,16 +377,13 @@ func buildMySQLErrorSource(ctx context.Context, deps Deps, cfg FunctionsConfig, 
 	}, nil
 }
 
-func fetchMySQLTableColumns(ctx context.Context, deps Deps, cfg FunctionsConfig, table string) (map[string]bool, error) {
-	qctx, cancel := context.WithTimeout(ctx, cfg.collectorTimeout())
-	defer cancel()
-
+func fetchMySQLTableColumns(ctx context.Context, deps Deps, table string) (map[string]bool, error) {
 	db, err := deps.DB()
 	if err != nil {
 		return nil, err
 	}
 	return sqlquery.FetchTableColumns(
-		qctx,
+		ctx,
 		db,
 		"performance_schema",
 		table,
@@ -417,21 +392,32 @@ func fetchMySQLTableColumns(ctx context.Context, deps Deps, cfg FunctionsConfig,
 	)
 }
 
-func fetchMySQLErrorRows(ctx context.Context, deps Deps, cfg FunctionsConfig, source mysqlErrorSource, digests []string, limit int) ([]mysqlErrorRow, error) {
+// fetchMySQLErrorHistory reads the errors from the table of source, or from its fallback table when the first has none.
+func fetchMySQLErrorHistory(ctx context.Context, deps Deps, source mysqlErrorSource, digests []string, limit int) ([]mysqlErrorRow, error) {
+	rows, err := fetchMySQLErrorRows(ctx, deps, source, digests, limit)
+	if err != nil || len(rows) > 0 || source.fallbackTable == "" {
+		return rows, err
+	}
+
+	fallback, err := buildMySQLErrorSource(ctx, deps, source.fallbackTable)
+	if err != nil || fallback.status != mysqlErrorAttrEnabled {
+		return nil, err
+	}
+	return fetchMySQLErrorRows(ctx, deps, fallback, digests, limit)
+}
+
+func fetchMySQLErrorRows(ctx context.Context, deps Deps, source mysqlErrorSource, digests []string, limit int) ([]mysqlErrorRow, error) {
 	if source.status != mysqlErrorAttrEnabled {
 		return nil, fmt.Errorf("error history not enabled")
 	}
 
 	query, args, schemaCol := buildMySQLErrorQuery(source, digests, limit)
 
-	qctx, cancel := context.WithTimeout(ctx, cfg.collectorTimeout())
-	defer cancel()
-
 	db, err := deps.DB()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(qctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

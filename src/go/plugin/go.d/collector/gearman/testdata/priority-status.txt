@@ -1,5 +1,4 @@
-prefix generic_worker4  1   2   3   500
-generic_worker2 4   5    6   500
-generic_worker3 7   8   9   760
-generic_worker1 10  11  12  500
+resize_image	4	3	1	2
+generate report	1	0	6	1
+send_email	2	5	7	3
 .

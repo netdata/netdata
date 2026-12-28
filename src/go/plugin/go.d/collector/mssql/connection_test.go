@@ -45,7 +45,7 @@ func TestCollector_ConnectionErrorsDoNotShowPassword(t *testing.T) {
 				setAuth(&c.Config)
 				require.NoError(t, c.Init(t.Context()))
 
-				response := c.funcRouter.Handle(t.Context(), "deadlock-info", nil)
+				response := callFunction(t.Context(), c.funcRouter, "deadlock-info")
 				assert.NotContains(t, response.Message, "sentinel")
 				assert.Contains(t, response.Message, test.wantError)
 
@@ -83,7 +83,7 @@ func TestCollector_ServerDoesNotAnswer(t *testing.T) {
 
 			start := time.Now()
 			response := requireResult(t, func() *funcapi.FunctionResponse {
-				return c.funcRouter.Handle(t.Context(), "deadlock-info", nil)
+				return callFunction(t.Context(), c.funcRouter, "deadlock-info")
 			})
 			assert.Equal(t, 504, response.Status, response.Message)
 			assert.GreaterOrEqual(t, time.Since(start), functionTimeout, "the request keeps its own timeout")

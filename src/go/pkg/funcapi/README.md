@@ -17,6 +17,17 @@ the strongest requirement applies.
 | `RequireCloud` | Same-Space membership and sensitive-data access | `0x0013` |
 | `RequireCommercial` | Same-Space membership, sensitive-data access, and a commercial Space | `0x0017` |
 
+## Function registration
+
+The controller advertises version 3 and a 60-second timeout by default.
+`FunctionConfig.TimeoutSeconds` sets the advertised budget in whole seconds.
+Use `MethodTimeoutHandler` to enforce a shorter handler deadline independently of the caller.
+
+For a GET-only snapshot, set `Version: 1` and `RawRequest: true`, leave `ManagedInfo` disabled
+and return a complete v1 envelope via `RawResponse` for both info and data. Clients use the
+advertised version to select the request transport. Check `RawMethodRequest.HasPayload` to
+reject payload frames even when the body is empty.
+
 ## Accepted selector forms
 
 `ParamOption.Aliases` and `ParamConfig.ValueSeparator` serialize optional discovery metadata for alternate input
@@ -215,6 +226,11 @@ controller answers 504 without answering `info`, validating the request or calli
 `MethodParams` returned, if any, to the message; that error SHOULD name the setting that controls the timeout. A
 request whose own deadline passes, or which is cancelled, before its handler returns gets 504 (`Deadline exceeded.`)
 or 499 (`Request cancelled.`), whatever the handler returns.
+
+One handler serves several requests at the same time, and a request that ends early does not affect the others. The
+handler SHOULD return soon after its context ends. If it is still running 15 seconds after its request was cancelled or
+timed out, new requests to the handler get 503 until it returns. A panic closes the handler until its job restarts, or
+until the plugin restarts when the handler has no job. In both cases the job stays selectable.
 
 Clients SHOULD request scoped info when the selected job changes and reconcile dependent selections before querying
 data. The JSON schema and transport are unchanged. Unselected multi-job bootstrap remains declaration-only;

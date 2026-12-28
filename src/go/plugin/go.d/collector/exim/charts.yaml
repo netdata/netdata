@@ -1,0 +1,16 @@
+version: v1
+context_namespace: exim
+
+groups:
+  - family: queue
+    metrics:
+      - queued_emails
+    charts:
+      # The explicit chart id keeps the ID that existing charts have; the derived one would be exim_qemails.
+      - id: qemails
+        title: Exim Queue Emails
+        context: qemails
+        units: emails
+        dimensions:
+          - selector: queued_emails
+            name: emails

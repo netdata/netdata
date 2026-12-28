@@ -43,7 +43,6 @@ STREAM_CIRCULAR_BUFFER *stream_circular_buffer_create(void) {
     return scb;
 }
 
-// returns true if it increased the buffer size
 bool stream_circular_buffer_set_max_size_unsafe(STREAM_CIRCULAR_BUFFER *scb, size_t max_size, bool force) {
     if(force || scb->cb->max_size < max_size) {
         scb->cb->max_size = max_size;
@@ -83,7 +82,7 @@ void stream_circular_buffer_recreate_timed_unsafe(STREAM_CIRCULAR_BUFFER *scb, u
 
     scb->last_recreate_ut = now_ut;
 
-    scb->stats.recreates++; // we increase even if we don't do it, to have sender_start() recreate its buffers
+    scb->stats.recreates++; // counted even without reallocation, so sender_commit_start_with_trace() can rebuild oversized commit buffers
 
     if(scb->cb && scb->cb->size > CBUFFER_INITIAL_SIZE) {
         size_t max_size = scb->cb->max_size;

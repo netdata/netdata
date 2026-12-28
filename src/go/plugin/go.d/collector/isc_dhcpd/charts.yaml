@@ -1,0 +1,39 @@
+version: v1
+context_namespace: isc_dhcpd
+groups:
+  - family: summary
+    metrics: [active_leases_total]
+    charts:
+      - id: active_leases_total
+        context: active_leases_total
+        title: Active Leases Total
+        units: leases
+        dimensions:
+          - selector: active_leases_total
+            name: active
+
+  - family: pools
+    chart_defaults:
+      instances:
+        by_labels: [dhcp_pool_name]
+    metrics: [dhcp_pool_utilization, dhcp_pool_active_leases]
+    charts:
+      - id: dhcp_pool_utilization
+        context: dhcp_pool_utilization
+        title: DHCP Pool Utilization
+        units: percent
+        type: area
+        priority: 70001
+        dimensions:
+          - selector: dhcp_pool_utilization
+            name: utilization
+            options:
+              divisor: 100
+      - id: dhcp_pool_active_leases
+        context: dhcp_pool_active_leases
+        title: DHCP Pool Active Leases
+        units: leases
+        priority: 70002
+        dimensions:
+          - selector: dhcp_pool_active_leases
+            name: active

@@ -158,7 +158,7 @@ func TestPgMethods(t *testing.T) {
 	require.True(hasDefault, "should have a default sort option")
 }
 
-// Every sort option of every method has an ID and a label; Top Queries labels share one prefix.
+// Every sort option of every method has an ID and a label.
 func TestPgMethods_SortOptionsHaveLabels(t *testing.T) {
 	methods := Methods()
 
@@ -176,10 +176,6 @@ func TestPgMethods_SortOptionsHaveLabels(t *testing.T) {
 		for _, opt := range sortParam.Options {
 			assert.NotEmpty(t, opt.ID, "sort option must have ID")
 			assert.NotEmpty(t, opt.Name, "sort option %s must have Name", opt.ID)
-			// Top-queries uses "Top queries by X", running-queries uses plain labels
-			if method.ID == "top-queries" {
-				assert.Contains(t, opt.Name, "Top queries by", "label should have standard prefix for top-queries")
-			}
 		}
 	}
 }

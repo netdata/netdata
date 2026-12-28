@@ -515,12 +515,14 @@ WHERE query NOT LIKE '%%pg_stat_activity%%';
 `
 }
 
+// clock_timestamp() and not now(): in a transaction that began earlier, now() can be older than the times of other
+// sessions, and their ages would be negative.
 func queryXactQueryRunningTime() string {
 	return `
 SELECT datname,
        state,
-       EXTRACT(epoch from now() - xact_start)  as xact_running_time,
-       EXTRACT(epoch from now() - query_start) as query_running_time
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - xact_start)  as xact_running_time,
+       EXTRACT(epoch from pg_catalog.clock_timestamp() - query_start) as query_running_time
 FROM pg_stat_activity
 WHERE datname IS NOT NULL
   AND state IN

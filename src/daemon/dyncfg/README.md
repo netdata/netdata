@@ -29,6 +29,35 @@ DynCfg consists of several API layers:
 2. **High-level API**: Simplified API for internal plugins and modules
 3. **External Plugin API**: Used by external plugins like go.d.plugin
 
+### Registration and saved state
+
+The daemon inventories saved configurations before plugins register. The inventory preserves
+historical filenames and records ambiguous paths or incomplete data before legacy defaults apply.
+Each node keeps the saved state separate from its published source and current status.
+
+A save writes a temporary file next to the record and renames it into place.
+If the save fails, the previous record stays in place. The Agent refuses the save if it cannot write
+the record, create a file in the record's directory, or keep the record's owner, group and permission
+bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
+startup scan ignores. Removing a record first renames it to such a file, so a crash in the middle of
+a removal can leave the configuration removed. If that file cannot be deleted, Remove returns HTTP 500
+although the configuration is gone, and the log names the file to delete by hand.
+
+The [local collector restore protocol](/src/plugins.d/DYNCFG.md#restoring-passive-collector-jobs)
+lets the Agent send settings and enabledness in one decision. The node owner serializes changes
+to an ID and its immediate parent. A dictionary reference protects the node's lifetime, and a
+transport reference protects the handler. Neither reference proves the registration is current.
+Snapshot the command and payload while holding the owner, release it before dispatch, and check
+the registration again on completion. A callback can run inline.
+
+While a template scans its saved jobs, the Agent protects them from orphan removal.
+Inspection returns HTTP 503 until the job has a current handler or a route through the template.
+
+If the Agent cannot finish scanning the saved configuration directory, it cannot tell which
+jobs have saved overrides or were disabled. Jobs using the restore protocol stay stopped, even
+when a configuration file exists. DynCfg also blocks saves and deletions. Check the directory
+and operating system error in the Agent log, restore access and restart the Agent to repeat the scan.
+
 ## Integration Approaches
 
 There are two main ways to integrate with DynCfg:
@@ -123,6 +152,24 @@ Timeouts, lost replies, crashes, and structural failures after a transition can 
 An error on those paths does not prove rejection. The daemon persists the successful reply it observes; a plugin
 `get` result is not evidence of daemon persistence. See [the plugin protocol](../../plugins.d/DYNCFG.md#3-process-commands-and-respond)
 for the mutation response contract.
+
+For inline handlers such as health alerts, DynCfg checks for known storage problems before
+dispatch. If a damaged payload prevents saving Enable or Disable, use Update to replace it
+when the API offers that option. Otherwise repair the saved file locally and restart the Agent.
+
+DynCfg then writes the new record, or moves the old one aside for Remove, before it calls an inline
+handler. If that fails, the API returns HTTP 500 and nothing changes. When the handler accepts the
+change, DynCfg renames the new record into place. When it rejects the change, DynCfg keeps the previous
+record. If it cannot put back a record it moved aside, the API returns HTTP 500, the log names the file
+that holds it, and changes to that ID are blocked until you repair it and restart the Agent.
+
+While an inline handler applies a change, DynCfg refuses other changes to the same ID, normally with
+HTTP 503 and a message to retry. A blocked ID also returns HTTP 503, but its message asks for a repair.
+
+A save can still fail after a change was applied: when that last rename fails, or for plugins, whose
+changes are saved after they reply. The API then returns HTTP 500 and the change stays active in
+memory. Repair storage and check the live configuration before retrying. If Add already created the
+job, use Update on it instead of adding it again.
 
 ### Source Types
 

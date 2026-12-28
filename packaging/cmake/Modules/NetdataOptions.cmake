@@ -221,6 +221,20 @@ else()
         set(NETDATA_NATIVE_PACKAGE TRUE)
 endif()
 
+option(ENABLE_PLUGIN_JAVA "Build experimental live Java monitoring (java.plugin)" OFF)
+if(ENABLE_PLUGIN_JAVA)
+  # The private JDK runs on the build host as well as on the target.
+  if(NETDATA_NATIVE_PACKAGE OR STATIC_BUILD OR CMAKE_CROSSCOMPILING
+            OR NOT OS_LINUX OR NOT CPU_X86_64 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "java.plugin requires a non-static Linux x86-64 glibc source build")
+  endif()
+  include(CheckSymbolExists)
+  check_symbol_exists(__GLIBC__ "features.h" NETDATA_JAVA_HAVE_GLIBC)
+  if(NOT NETDATA_JAVA_HAVE_GLIBC)
+    message(FATAL_ERROR "java.plugin requires glibc")
+  endif()
+endif()
+
 cmake_dependent_option(ENABLE_PLUGIN_EBPF_DEV "Build the developer-only Go framework eBPF plugin" OFF
         "OS_LINUX;CMAKE_SIZEOF_VOID_P EQUAL 8;NOT NETDATA_NATIVE_PACKAGE;NOT STATIC_BUILD" OFF)
 

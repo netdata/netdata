@@ -267,6 +267,83 @@ func TestSignalLoopReportsCompletedRun(t *testing.T) {
 	}
 }
 
+func TestCompletedRunResultDoesNotDependOnReadOrder(t *testing.T) {
+	failed := errors.New("run failed")
+	runs := map[string]struct {
+		err              error
+		wantErr          error
+		wantExitRequired bool
+	}{
+		"fresh process required": {
+			err:              agent.ErrProcessRestartRequired,
+			wantExitRequired: true,
+		},
+		"failure": {
+			err:     failed,
+			wantErr: failed,
+		},
+		"fresh process required and failure": {
+			err:     errors.Join(agent.ErrProcessRestartRequired, failed),
+			wantErr: failed,
+		},
+	}
+	// After QUIT interrupts a restart that needs a fresh process, the Agent
+	// reports that requirement through both calls. Either call may return first.
+	orders := map[string]func(*testing.T, error) Result{
+		"run already complete at recovery": func(_ *testing.T, runErr error) Result {
+			return recoveryResult(completedRun(runErr))
+		},
+		"restart result first": func(_ *testing.T, runErr error) Result {
+			hosted := newRestartResultAgent(runErr)
+			hosted.runResult = runErr
+			signals := make(chan os.Signal, 1)
+			signals <- syscall.SIGHUP
+			result := runSignals(hosted, signals)
+			if !hosted.terminated.Load() {
+				close(hosted.stopRun)
+			}
+			return result
+		},
+		"run error first": func(t *testing.T, runErr error) Result {
+			hosted, _, done := startBlockedRestart(t, runErr)
+			close(hosted.stopRun)
+			return <-done
+		},
+		"termination during restart": func(t *testing.T, runErr error) Result {
+			_, signals, done := startBlockedRestart(t, runErr)
+			signals <- syscall.SIGTERM
+			return <-done
+		},
+	}
+	for orderName, order := range orders {
+		for runName, run := range runs {
+			t.Run(orderName+"/"+runName, func(t *testing.T) {
+				result := order(t, run.err)
+				if run.wantErr == nil {
+					require.NoError(t, result.Err)
+				} else {
+					require.ErrorIs(t, result.Err, run.wantErr)
+				}
+				require.Equal(t, run.wantExitRequired, result.ExitRequired)
+			})
+		}
+	}
+}
+
+func startBlockedRestart(t *testing.T, runErr error) (*blockingRestartAgent, chan<- os.Signal, <-chan Result) {
+	hosted := newBlockingRestartAgent()
+	hosted.runResult = runErr
+	t.Cleanup(func() { close(hosted.releaseRestart) })
+	signals := make(chan os.Signal, 1)
+	done := make(chan Result, 1)
+	go func() {
+		done <- runSignals(hosted, signals)
+	}()
+	signals <- syscall.SIGHUP
+	<-hosted.restartEntered
+	return hosted, signals, done
+}
+
 func completedRun(err error) chan error {
 	done := make(chan error, 1)
 	done <- err
@@ -274,6 +351,7 @@ func completedRun(err error) chan error {
 }
 
 type blockingRestartAgent struct {
+	runResult       error // also the Terminate result, as in a real process
 	restartEntered  chan struct{}
 	releaseRestart  chan struct{}
 	terminateCalled chan struct{}
@@ -292,13 +370,13 @@ func newBlockingRestartAgent() *blockingRestartAgent {
 
 func (agent *blockingRestartAgent) RunContext(context.Context) error {
 	<-agent.stopRun
-	return nil
+	return agent.runResult
 }
 
 func (agent *blockingRestartAgent) Restart(context.Context) error {
 	close(agent.restartEntered)
 	<-agent.releaseRestart
-	return nil
+	return agent.runResult
 }
 
 func (agent *blockingRestartAgent) Terminate(context.Context) error {
@@ -306,7 +384,7 @@ func (agent *blockingRestartAgent) Terminate(context.Context) error {
 		close(agent.terminateCalled)
 		close(agent.stopRun)
 	})
-	return nil
+	return agent.runResult
 }
 
 func (*blockingRestartAgent) Info(...any)           {}

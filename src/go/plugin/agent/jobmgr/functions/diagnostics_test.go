@@ -54,7 +54,7 @@ func TestAvailabilityAttemptDiagnosticsDistinguishControlAndMixedFailures(t *tes
 				},
 			}})
 			require.NoError(t, err)
-			require.NoError(t, bundle.bindContainment(attempts, 1, "module-poll", "module"))
+			require.NoError(t, bundle.bindContainment(attempts, nil, 1, "module-poll", "module"))
 			t.Cleanup(func() {
 				close(release)
 				bundle.retire()

@@ -413,8 +413,12 @@ func (pc *processCore) beginStartTransition(
 ) *processTransition {
 	ctx, cancel := context.WithCancelCause(startupParent)
 	done := make(chan processTransitionResult, 1)
+	start := pc.startGeneration
+	if control != nil {
+		start = pc.startSuccessor
+	}
 	go func() {
-		generation, err := pc.startGeneration(ctx, runParent, target, quit)
+		generation, err := start(ctx, runParent, target, quit)
 		done <- processTransitionResult{
 			generation: generation,
 			err:        err,
@@ -547,11 +551,8 @@ func (pc *processCore) rotate(
 	if err := pc.retireForSuccessor(startupCtx, current, current.run.Generation(), nextID); err != nil {
 		return current, err
 	}
-	next, err := pc.startGeneration(startupCtx, runCtx, nextID, quit)
+	next, err := pc.startSuccessor(startupCtx, runCtx, nextID, quit)
 	if err != nil {
-		if processRestartRequiresProcessExit(err) {
-			return next, ErrProcessRestartRequired
-		}
 		return next, err
 	}
 	jobmgr.ObserveDiagnostic(pc.diagnostics, jobmgr.DiagnosticEvent{
@@ -561,6 +562,21 @@ func (pc *processCore) rotate(
 		State:      "running",
 	})
 	return next, nil
+}
+
+// startSuccessor starts the generation of an accepted restart. Containment
+// outlives generations, so a start that it blocks needs a fresh process.
+func (pc *processCore) startSuccessor(
+	startupCtx context.Context,
+	runCtx context.Context,
+	generationID uint64,
+	quit func(),
+) (*runGeneration, error) {
+	generation, err := pc.startGeneration(startupCtx, runCtx, generationID, quit)
+	if err != nil && processRestartRequiresProcessExit(err) {
+		return generation, ErrProcessRestartRequired
+	}
+	return generation, err
 }
 
 func (pc *processCore) retireForSuccessor(

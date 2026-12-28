@@ -20,11 +20,12 @@ import (
 )
 
 type functionInfoHarness struct {
-	controller *Controller
-	catalog    *Catalog
-	handles    map[string]*JobHandle
-	uid        int
-	route      string
+	controller  *Controller
+	catalog     *Catalog
+	diagnostics *availabilityDiagnosticRecorder
+	handles     map[string]*JobHandle
+	uid         int
+	route       string
 }
 
 func newFunctionInfoHarness(
@@ -53,9 +54,10 @@ func newFunctionInfoHarness(
 	default:
 		creator.SharedFunctions = methods
 	}
-	c, catalog, err := newContainedControllerTest(t, 1, collectorapi.Registry{
+	diagnostics := &availabilityDiagnosticRecorder{}
+	c, catalog, err := newControllerTestWithDiagnostics(t, 1, diagnostics, collectorapi.Registry{
 		"module": creator,
-	})
+	}, nil)
 	require.NoError(t, err)
 	publication, err := NewPublication(1, newRecordingPublicationPort())
 	require.NoError(t, err)
@@ -64,10 +66,11 @@ func newFunctionInfoHarness(
 	}, publication))
 	require.NoError(t, c.Activate())
 	h := &functionInfoHarness{
-		controller: c,
-		catalog:    catalog,
-		handles:    make(map[string]*JobHandle),
-		route:      "module:" + method.ID,
+		controller:  c,
+		catalog:     catalog,
+		diagnostics: diagnostics,
+		handles:     make(map[string]*JobHandle),
+		route:       "module:" + method.ID,
 	}
 	for _, name := range names {
 		job := &controllerTestJob{

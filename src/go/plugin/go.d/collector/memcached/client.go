@@ -4,46 +4,68 @@ package memcached
 
 import (
 	"bytes"
-	"strings"
+	"errors"
+	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/socket"
 )
 
-type memcachedConn interface {
-	connect() error
-	disconnect()
-	queryStats() ([]byte, error)
+// statsClient is one connection to Memcached. It must not be used after a failed query: a part of the reply can still
+// be unread.
+type statsClient struct {
+	sock socket.Client
 }
 
-func newMemcachedConn(conf Config) memcachedConn {
-	return &memcachedClient{conn: socket.New(socket.Config{
-		Address: conf.Address,
-		Timeout: conf.Timeout.Duration(),
-	})}
-}
-
-type memcachedClient struct {
-	conn socket.Client
-}
-
-func (c *memcachedClient) connect() error {
-	return c.conn.Connect()
-}
-
-func (c *memcachedClient) disconnect() {
-	_ = c.conn.Disconnect()
-}
-
-func (c *memcachedClient) queryStats() ([]byte, error) {
-	var b bytes.Buffer
-	if err := c.conn.Command("stats\r\n", func(bytes []byte) (bool, error) {
-		s := strings.TrimSpace(string(bytes))
-		b.WriteString(s)
-		b.WriteByte('\n')
-
-		return !(strings.HasPrefix(s, "END") || strings.HasPrefix(s, "ERROR")), nil
-	}); err != nil {
-		return nil, err
+func newStatsClient(cfg Config) *statsClient {
+	return &statsClient{
+		sock: socket.New(socket.Config{
+			Address: cfg.Address,
+			Timeout: cfg.Timeout.Duration(),
+		}),
 	}
-	return b.Bytes(), nil
+}
+
+func (c *statsClient) connect() error {
+	if err := c.sock.Connect(); err != nil {
+		return fmt.Errorf("connect to Memcached: %w", err)
+	}
+	return nil
+}
+
+func (c *statsClient) disconnect() {
+	_ = c.sock.Disconnect()
+}
+
+// queryStats runs the stats command. Its reply has a line "STAT <name> <value>" for each statistic, and ends with "END".
+// https://github.com/memcached/memcached/blob/1.6.47/doc/protocol.txt#L1288
+func (c *statsClient) queryStats() (serverStats, error) {
+	stats := make(serverStats, len(usedStats))
+	var complete bool
+
+	err := c.sock.Command("stats\r\n", func(line []byte) (bool, error) {
+		if string(line) == "END" {
+			complete = true
+			return false, nil
+		}
+
+		stat, ok := bytes.CutPrefix(line, []byte("STAT "))
+		if !ok {
+			// An error of Memcached, such as "CLIENT_ERROR unauthenticated", or the reply of another server.
+			return false, fmt.Errorf("unexpected reply: %q", line)
+		}
+		name, value, _ := bytes.Cut(stat, []byte(" "))
+		stats.set(name, value)
+
+		return true, nil
+	})
+
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("command 'stats': %w", err)
+	case !complete:
+		return nil, errors.New("command 'stats': connection closed before the end of the reply")
+	case len(stats) == 0:
+		return nil, errors.New("command 'stats': the reply has none of the statistics that Netdata collects")
+	}
+	return stats, nil
 }

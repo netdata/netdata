@@ -311,12 +311,12 @@
           },
           "query_plan": {
             "title": "Query Plan",
-            "description": "Settings of the Query Plan Function and of Plan History.",
+            "description": "Settings of the Query Plan Function and of Plan Changes.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the Query Plan Function. Plan History stops recording too.",
+                "description": "Disable the Query Plan Function. Plan Changes stops recording too.",
                 "type": "boolean",
                 "default": false
               },
@@ -333,8 +333,8 @@
                 "minimum": 0
               },
               "history": {
-                "title": "Plan history",
-                "description": "Record the plans of the statements with their own charts (`max_statements`) in Plan History, every five minutes.",
+                "title": "Plan changes",
+                "description": "Record the plans of the statements with their own charts (`max_statements`) in Plan Changes, every five minutes.",
                 "type": "boolean",
                 "default": false
               }
@@ -502,7 +502,7 @@
       "ui:help": "Above the limit, the collector keeps the largest indexes, chosen independently of the tables about every five minutes. A selected index stays until another is more than twice as large."
     },
     "max_statements": {
-      "ui:help": "The collector charts the statements that spent the most execution and planning time, chosen again about every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements."
+      "ui:help": "The collector charts the statements that spent the most execution and planning time, chosen again about every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan Changes records the plans of these statements."
     }
   }
 }

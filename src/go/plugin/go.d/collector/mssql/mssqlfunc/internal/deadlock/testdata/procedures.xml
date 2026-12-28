@@ -1,0 +1,49 @@
+<deadlock>
+ <victim-list>
+  <victimProcess id="process9967088c8"/>
+ </victim-list>
+ <process-list>
+  <process id="process9967088c8" taskpriority="0" logused="252" waitresource="KEY: 5:72057594045726720 (561912f2ad74)" waittime="917" ownerId="7891" transactionname="user_transaction" lasttranstarted="2026-12-23T23:30:53.443" XDES="0x996180470" lockMode="X" schedulerid="6" kpid="1124" status="suspended" spid="93" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:53.443" lastbatchcompleted="2026-12-23T23:30:53.447" lastattention="1900-01-01T00:00:00.447" clientapp="billing-job" hostname="batch-02" hostpid="87718" loginname="billing_app" isolationlevel="read committed (2)" xactid="7891" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="673185824" clientoption2="128056">
+   <executionStack>
+    <frame procname="shop.dbo.touch_order" line="1" stmtstart="98" stmtend="210" sqlhandle="0x03000500d21f5e3d6f74830129b5000001000000000000000000000000000000000000000000000000000000">
+UPDATE dbo.orders SET note = N&apos;charged&apos; WHERE id = @orde    </frame>
+    <frame procname="shop.dbo.charge_customer" line="5" stmtstart="422" stmtend="474" sqlhandle="0x0300050099fb693c6e74830129b5000001000000000000000000000000000000000000000000000000000000">
+EXEC dbo.touch_order @orde    </frame>
+    <frame procname="adhoc" line="1" stmtend="96" sqlhandle="0x010005001c6866091054ad8a0900000000000000000000000000000000000000000000000000000000000000">
+EXEC dbo.charge_customer 201, 301, &apos;00:00:00.300    </frame>
+   </executionStack>
+   <inputbuf>
+EXEC dbo.charge_customer 201, 301, &apos;00:00:00.300&apos;   </inputbuf>
+  </process>
+  <process id="process9932b8ca8" taskpriority="0" logused="392" waitresource="KEY: 5:72057594045792256 (661c467d3fde)" waittime="945" ownerId="7887" transactionname="close_order" lasttranstarted="2026-12-23T23:30:53.420" XDES="0x98e880470" lockMode="X" schedulerid="11" kpid="1108" status="suspended" spid="70" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:30:53.420" lastbatchcompleted="2026-12-23T23:30:53.423" lastattention="1900-01-01T00:00:00.423" clientapp="shop-web" hostname="web-02" hostpid="87718" loginname="web_app" isolationlevel="read committed (2)" xactid="7887" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="673185824" clientoption2="128056">
+   <executionStack>
+    <frame procname="shop.dbo.close_order" line="5" stmtstart="404" stmtend="536" sqlhandle="0x0300050060d7753b6d74830129b5000001000000000000000000000000000000000000000000000000000000">
+UPDATE dbo.customers SET balance = balance - 1 WHERE id = @custome    </frame>
+    <frame procname="adhoc" line="1" stmtstart="46" stmtend="180" sqlhandle="0x01000500c5d15533a043b58e0900000000000000000000000000000000000000000000000000000000000000">
+EXEC dbo.close_order @order=@p1, @customer=@p2, @wait=&apos;00:00:00.300    </frame>
+    <frame procname="unknown" line="1" sqlhandle="0x0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+(@p1 bigint,@p2 bigint)EXEC dbo.close_order @order=@p1, @customer=@p2, @wait=&apos;00:00:00.300&apos;   </inputbuf>
+  </process>
+ </process-list>
+ <resource-list>
+  <keylock hobtid="72057594045726720" dbid="5" objectname="shop.dbo.orders" indexname="pk_orders" id="lock980ae4b00" mode="X" associatedObjectId="72057594045726720">
+   <owner-list>
+    <owner id="process9932b8ca8" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process9967088c8" mode="X" requestType="wait"/>
+   </waiter-list>
+  </keylock>
+  <keylock hobtid="72057594045792256" dbid="5" objectname="shop.dbo.customers" indexname="pk_customers" id="lock99691f700" mode="X" associatedObjectId="72057594045792256">
+   <owner-list>
+    <owner id="process9967088c8" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process9932b8ca8" mode="X" requestType="wait"/>
+   </waiter-list>
+  </keylock>
+ </resource-list>
+</deadlock>

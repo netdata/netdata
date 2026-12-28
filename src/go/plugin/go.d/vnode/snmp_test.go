@@ -94,19 +94,26 @@ func TestAcquireRealUDP(t *testing.T) {
 	require.Equal(t, "fixture device", m.Labels["description"])
 }
 
-func TestAcquireV1RecoversFromIndexedMissingSystemOIDs(t *testing.T) {
-	c, _ := serve(t, func(p *gosnmp.Message) *gosnmp.Message {
+func TestAcquireRecoversFromIndexedMissingSystemOIDs(t *testing.T) {
+	reply := func(p *gosnmp.Message) *gosnmp.Message {
 		for i, v := range p.VarBinds {
 			if v.Name != "."+snmputils.OidSysName {
 				return &gosnmp.Message{ErrorStatus: gosnmp.NoSuchName, ErrorIndex: uint8(i + 1), VarBinds: p.VarBinds}
 			}
 		}
-		return &gosnmp.Message{VarBinds: []gosnmp.VarBind{{Name: "." + snmputils.OidSysName, Value: gosnmp.OctetStringValue([]byte("v1-router"))}}}
-	})
-	c.Version = "1"
-	m, err := (SNMP{}).Acquire(t.Context(), c)
-	require.NoError(t, err)
-	require.Equal(t, "v1-router", m.Hostname)
+		return &gosnmp.Message{VarBinds: []gosnmp.VarBind{
+			{Name: "." + snmputils.OidSysName, Value: gosnmp.OctetStringValue([]byte("router"))},
+		}}
+	}
+	for _, version := range []string{"1", "2c"} {
+		t.Run(version, func(t *testing.T) {
+			c, _ := serve(t, reply)
+			c.Version = version
+			m, err := (SNMP{}).Acquire(t.Context(), c)
+			require.NoError(t, err)
+			require.Equal(t, "router", m.Hostname)
+		})
+	}
 }
 
 func TestAcquireRealUDPProfileFailureRetainsSystemIdentity(t *testing.T) {

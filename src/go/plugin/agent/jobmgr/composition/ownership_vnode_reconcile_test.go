@@ -170,7 +170,7 @@ func TestOwnershipNodeRemoveVnodeWakesRefusedJob(t *testing.T) {
 // is a node refusal: it leaves with a commit that is not one.
 func TestOwnershipNodeWaitersLeaveWithTheirClaim(t *testing.T) {
 	tests := map[string]func(h *gateHarness){
-		"removed": func(h *gateHarness) { h.observeInventoryOf("other_o", 2, true) },
+		"removed": func(h *gateHarness) { h.observeInventoryOf("other", "o", 2, true) },
 		"disabled": func(h *gateHarness) {
 			require.Equal(h.t, 200, h.command([]string{"go.d:collector:other:o", "disable"}, ""))
 			h.waitGraphOf("other_o", dyncfg.StatusDisabled)
@@ -216,7 +216,7 @@ func TestOwnershipNodeRefusalSurvivesUnrelatedCommit(t *testing.T) {
 
 	user := otherJobConfig()
 	stock := otherJobConfig().SetSource("b").SetSourceType(confgroup.TypeStock)
-	h.observeInventoryOf("other_o", 2, true,
+	h.observeInventoryOf("other", "o", 2, true,
 		joboutput.DiscoveredJobCandidate{Config: user, Source: "a", Incarnation: 1},
 		joboutput.DiscoveredJobCandidate{Config: stock, Source: "b", Incarnation: 1})
 	h.waitNodeWaiting("other_o", true)
@@ -231,7 +231,7 @@ func (h *gateHarness) observeOtherJob(version uint64, extra map[string]any) {
 	h.t.Helper()
 	config := otherJobConfig()
 	maps.Copy(config, extra)
-	h.observeInventoryOf("other_o", version, true, joboutput.DiscoveredJobCandidate{
+	h.observeInventoryOf("other", "o", version, true, joboutput.DiscoveredJobCandidate{
 		Config:      config,
 		Source:      "a",
 		Incarnation: 1,

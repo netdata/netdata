@@ -765,7 +765,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 	// pg_stat_statements 1.9 with the PostgreSQL 14 recording; every cycle is a snapshot 10 seconds after the last.
 	fx := readStatementFixture(t, "14")
 	src := &statementSource{
-		statementSourceID: statementSourceID{version: "1.9", serverVersion: 140019},
+		statementSourceID: statementSourceID{schema: "public", version: "1.9", serverVersion: 140019},
 		function:          `"public"."pg_stat_statements"`,
 		info:              `"public"."pg_stat_statements_info"`,
 		execTime:          "total_exec_time",
@@ -1014,8 +1014,8 @@ func TestCreator(t *testing.T) {
 	agentFunctions := creator.AgentFunctions()
 	require.Len(t, agentFunctions, 1)
 	fn := agentFunctions[0]
-	assert.Equal(t, pgfunc.PlanHistoryMethodID, fn.ID)
-	assert.Equal(t, "postgres:plan-history", fn.FunctionName)
+	assert.Equal(t, pgfunc.PlanChangesMethodID, fn.ID)
+	assert.Equal(t, "postgres:plan-changes", fn.FunctionName)
 	assert.Equal(t, "logs", fn.ResponseType)
 	assert.True(t, fn.RawRequest)
 	assert.True(t, fn.RequireCloud)
@@ -1028,7 +1028,7 @@ func TestCreator(t *testing.T) {
 	for _, cfg := range creator.SharedFunctions() {
 		shared = append(shared, cfg.ID)
 	}
-	assert.NotContains(t, shared, pgfunc.PlanHistoryMethodID)
+	assert.NotContains(t, shared, pgfunc.PlanChangesMethodID)
 
 	// Agent Functions run without a job: the handler reads the stream.
 	assert.IsType(t, &eventjournal.LogsHandler{}, creator.MethodHandler(nil))

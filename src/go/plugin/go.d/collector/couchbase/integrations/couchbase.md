@@ -379,7 +379,7 @@ At least one node of the cluster must run the Query service. If the node in `url
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Couchbase collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the requests. Up to `functions.top_queries.limit` requests are returned. | yes | elapsedTime | Top queries by Request ID, Top queries by Request Time, Top queries by Elapsed Time (default), Top queries by Service Time, Top queries by Result Count |
+| Sort By | select | The column that ranks the requests. Up to `functions.top_queries.limit` requests are returned. | yes | elapsedTime | Top queries by Request ID, Top queries by Request Time, Top queries by Elapsed Time (default), Top queries by Service Time, Top queries by Result Count |
 
 #### Returns
 

@@ -1,0 +1,18 @@
+version: v1
+context_namespace: icecast
+
+groups:
+  - family: listeners
+    metrics:
+      - source_listeners
+    charts:
+      - context: listeners
+        title: Icecast Listeners
+        units: listeners
+        instances:
+          by_labels: [source]
+        lifecycle:
+          expire_after_cycles: 1
+        dimensions:
+          - selector: source_listeners
+            name: listeners

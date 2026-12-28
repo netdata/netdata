@@ -480,7 +480,7 @@ To keep the value after a restart, set it in the configuration file of the serve
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the Redis collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the commands. Up to `functions.top_queries.limit` commands are returned. | yes | duration | Top queries by ID, Top queries by Timestamp, Top queries by Command Name, Top queries by Duration (default) |
+| Sort By | select | The column that ranks the commands. Up to `functions.top_queries.limit` commands are returned. | yes | duration | Top queries by ID, Top queries by Timestamp, Top queries by Command Name, Top queries by Duration (default) |
 
 #### Returns
 

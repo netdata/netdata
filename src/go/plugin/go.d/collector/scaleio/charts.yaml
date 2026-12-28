@@ -1,0 +1,486 @@
+version: v1
+context_namespace: scaleio
+
+# The pool and sdc groups describe one instance. The collector copies them for each storage pool and SDC, and puts the
+# instance ID in front of the chart IDs.
+groups:
+  - family: capacity
+    metrics:
+      - system_capacity_total
+      - system_capacity_in_use
+      - system_capacity_thick_in_use
+      - system_capacity_decreased
+      - system_capacity_thin_in_use
+      - system_capacity_snapshot
+      - system_capacity_spare
+      - system_capacity_unused
+      - system_capacity_available_for_volume_allocation
+    charts:
+      - id: system_capacity_total
+        context: system_capacity_total
+        title: Total Capacity
+        units: KiB
+        dimensions:
+          - selector: system_capacity_total
+            name: total
+      - id: system_capacity_in_use
+        context: system_capacity_in_use
+        title: Capacity In Use
+        units: KiB
+        priority: 70001
+        dimensions:
+          - selector: system_capacity_in_use
+            name: in_use
+      - id: system_capacity_usage
+        context: system_capacity_usage
+        title: Capacity Usage
+        units: KiB
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: system_capacity_thick_in_use
+            name: thick
+          - selector: system_capacity_decreased
+            name: decreased
+          - selector: system_capacity_thin_in_use
+            name: thin
+          - selector: system_capacity_snapshot
+            name: snapshot
+          - selector: system_capacity_spare
+            name: spare
+          - selector: system_capacity_unused
+            name: unused
+      - id: system_capacity_available_volume_allocation
+        context: system_capacity_available_volume_allocation
+        title: Available For Volume Allocation
+        units: KiB
+        priority: 70003
+        dimensions:
+          - selector: system_capacity_available_for_volume_allocation
+            name: available
+
+  - family: health
+    metrics:
+      - system_capacity_protected
+      - system_capacity_degraded
+      - system_capacity_in_maintenance
+      - system_capacity_failed
+      - system_capacity_unreachable_unused
+    charts:
+      - id: system_capacity_health_state
+        context: system_capacity_health_state
+        title: Capacity Health State
+        units: KiB
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: system_capacity_protected
+            name: protected
+          - selector: system_capacity_degraded
+            name: degraded
+          - selector: system_capacity_in_maintenance
+            name: in_maintenance
+          - selector: system_capacity_failed
+            name: failed
+          - selector: system_capacity_unreachable_unused
+            name: unavailable
+
+  - family: workload
+    metrics:
+      - system_primary_bandwidth_total
+      - system_primary_bandwidth_read
+      - system_primary_bandwidth_write
+      - system_primary_iops_total
+      - system_primary_iops_read
+      - system_primary_iops_write
+      - system_primary_io_size_total
+    charts:
+      - id: system_workload_primary_bandwidth_total
+        context: system_workload_primary_bandwidth_total
+        title: Primary Backend Bandwidth Total (Read and Write)
+        units: KiB/s
+        priority: 70005
+        dimensions:
+          - selector: system_primary_bandwidth_total
+            name: total
+            options:
+              divisor: 1000
+      - id: system_workload_primary_bandwidth
+        context: system_workload_primary_bandwidth
+        title: Primary Backend Bandwidth
+        units: KiB/s
+        type: area
+        priority: 70006
+        dimensions:
+          - selector: system_primary_bandwidth_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: system_primary_bandwidth_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: system_workload_primary_iops_total
+        context: system_workload_primary_iops_total
+        title: Primary Backend IOPS Total (Read and Write)
+        units: iops/s
+        priority: 70007
+        dimensions:
+          - selector: system_primary_iops_total
+            name: total
+            options:
+              divisor: 1000
+      - id: system_workload_primary_iops
+        context: system_workload_primary_iops
+        title: Primary Backend IOPS
+        units: iops/s
+        type: area
+        priority: 70008
+        dimensions:
+          - selector: system_primary_iops_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: system_primary_iops_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: system_workload_primary_io_size_total
+        context: system_workload_primary_io_size_total
+        title: Primary Backend I/O Size Total (Read and Write)
+        units: KiB
+        priority: 70009
+        dimensions:
+          - selector: system_primary_io_size_total
+            name: io_size
+            options:
+              divisor: 1000
+
+  - family: rebalance
+    metrics:
+      - system_rebalance_bandwidth_read
+      - system_rebalance_bandwidth_write
+      - system_rebalance_pending_capacity
+      - system_rebalance_time_until_finish
+    charts:
+      - id: system_rebalance
+        context: system_rebalance
+        title: Rebalance
+        units: KiB/s
+        type: area
+        priority: 70010
+        dimensions:
+          - selector: system_rebalance_bandwidth_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: system_rebalance_bandwidth_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: system_rebalance_left
+        context: system_rebalance_left
+        title: Rebalance Pending Capacity
+        units: KiB
+        priority: 70011
+        dimensions:
+          - selector: system_rebalance_pending_capacity
+            name: left
+      - id: system_rebalance_time_until_finish
+        context: system_rebalance_time_until_finish
+        title: Rebalance Approximate Time Until Finish
+        units: seconds
+        priority: 70012
+        dimensions:
+          - selector: system_rebalance_time_until_finish
+            name: time
+
+  - family: rebuild
+    metrics:
+      - system_rebuild_bandwidth_read
+      - system_rebuild_bandwidth_write
+      - system_rebuild_pending_capacity
+    charts:
+      - id: system_rebuild
+        context: system_rebuild
+        title: Rebuild Bandwidth Total (Forward, Backward and Normal)
+        units: KiB/s
+        type: area
+        priority: 70013
+        dimensions:
+          - selector: system_rebuild_bandwidth_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: system_rebuild_bandwidth_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: system_rebuild_left
+        context: system_rebuild_left
+        title: Rebuild Pending Capacity Total (Forward, Backward and Normal)
+        units: KiB
+        priority: 70014
+        dimensions:
+          - selector: system_rebuild_pending_capacity
+            name: left
+
+  - family: components
+    metrics:
+      - system_num_of_devices
+      - system_num_of_fault_sets
+      - system_num_of_protection_domains
+      - system_num_of_rfcache_devices
+      - system_num_of_sdc
+      - system_num_of_sds
+      - system_num_of_snapshots
+      - system_num_of_storage_pools
+      - system_num_of_volumes
+      - system_num_of_vtrees
+      - system_num_of_thick_base_volumes
+      - system_num_of_thin_base_volumes
+      - system_num_of_mapped_volumes
+      - system_num_of_unmapped_volumes
+    charts:
+      - id: system_defined_components
+        context: system_defined_components
+        title: Components
+        units: components
+        priority: 70015
+        dimensions:
+          - selector: system_num_of_devices
+            name: devices
+          - selector: system_num_of_fault_sets
+            name: fault_sets
+          - selector: system_num_of_protection_domains
+            name: protection_domains
+          - selector: system_num_of_rfcache_devices
+            name: rfcache_devices
+          - selector: system_num_of_sdc
+            name: sdc
+          - selector: system_num_of_sds
+            name: sds
+          - selector: system_num_of_snapshots
+            name: snapshots
+          - selector: system_num_of_storage_pools
+            name: storage_pools
+          - selector: system_num_of_volumes
+            name: volumes
+          - selector: system_num_of_vtrees
+            name: vtrees
+      - id: system_components_volumes_by_type
+        context: system_components_volumes_by_type
+        title: Volumes By Type
+        units: volumes
+        type: stacked
+        priority: 70016
+        dimensions:
+          - selector: system_num_of_thick_base_volumes
+            name: thick
+          - selector: system_num_of_thin_base_volumes
+            name: thin
+      - id: system_components_volumes_by_mapping
+        context: system_components_volumes_by_mapping
+        title: Volumes By Mapping
+        units: volumes
+        type: stacked
+        priority: 70017
+        dimensions:
+          - selector: system_num_of_mapped_volumes
+            name: mapped
+          - selector: system_num_of_unmapped_volumes
+            name: unmapped
+
+  - family: pool
+    metrics:
+      - capacity_total
+      - capacity_in_use
+      - capacity_thick_in_use
+      - capacity_decreased
+      - capacity_thin_in_use
+      - capacity_snapshot
+      - capacity_spare
+      - capacity_unused
+      - capacity_utilization
+      - capacity_alert_high_threshold
+      - capacity_alert_critical_threshold
+      - capacity_available_for_volume_allocation
+      - capacity_protected
+      - capacity_degraded
+      - capacity_in_maintenance
+      - capacity_failed
+      - capacity_unreachable_unused
+      - num_of_devices
+      - num_of_snapshots
+      - num_of_volumes
+      - num_of_vtrees
+    charts:
+      - id: capacity_total
+        context: storage_pool_capacity_total
+        title: Total Capacity
+        units: KiB
+        priority: 70028
+        dimensions:
+          - selector: capacity_total
+            name: total
+      - id: capacity_in_use
+        context: storage_pool_capacity_in_use
+        title: Capacity In Use
+        units: KiB
+        priority: 70029
+        dimensions:
+          - selector: capacity_in_use
+            name: in_use
+      - id: capacity_usage
+        context: storage_pool_capacity_usage
+        title: Capacity Usage
+        units: KiB
+        type: stacked
+        priority: 70030
+        dimensions:
+          - selector: capacity_thick_in_use
+            name: thick
+          - selector: capacity_decreased
+            name: decreased
+          - selector: capacity_thin_in_use
+            name: thin
+          - selector: capacity_snapshot
+            name: snapshot
+          - selector: capacity_spare
+            name: spare
+          - selector: capacity_unused
+            name: unused
+      - id: capacity_utilization
+        context: storage_pool_capacity_utilization
+        title: Capacity Utilization
+        units: percentage
+        priority: 70031
+        dimensions:
+          - selector: capacity_utilization
+            name: used
+            options:
+              divisor: 100
+        variables:
+          - name: capacity_alert_high_threshold
+            selector: capacity_alert_high_threshold
+          - name: capacity_alert_critical_threshold
+            selector: capacity_alert_critical_threshold
+      - id: capacity_available_volume_allocation
+        context: storage_pool_capacity_available_volume_allocation
+        title: Available For Volume Allocation
+        units: KiB
+        priority: 70032
+        dimensions:
+          - selector: capacity_available_for_volume_allocation
+            name: available
+      - id: capacity_health_state
+        context: storage_pool_capacity_health_state
+        title: Capacity Health State
+        units: KiB
+        type: stacked
+        priority: 70033
+        dimensions:
+          - selector: capacity_protected
+            name: protected
+          - selector: capacity_degraded
+            name: degraded
+          - selector: capacity_in_maintenance
+            name: in_maintenance
+          - selector: capacity_failed
+            name: failed
+          - selector: capacity_unreachable_unused
+            name: unavailable
+      - id: components
+        context: storage_pool_components
+        title: Components
+        units: components
+        priority: 70034
+        dimensions:
+          - selector: num_of_devices
+            name: devices
+          - selector: num_of_snapshots
+            name: snapshots
+          - selector: num_of_volumes
+            name: volumes
+          - selector: num_of_vtrees
+            name: vtrees
+
+  - family: sdc
+    metrics:
+      - mdm_connection_state
+      - bandwidth_read
+      - bandwidth_write
+      - iops_read
+      - iops_write
+      - io_size_read
+      - io_size_write
+      - num_of_mapped_volumes
+    charts:
+      - id: mdm_connection_state
+        context: sdc_mdm_connection_state
+        title: MDM Connection State
+        units: boolean
+        priority: 70045
+        dimensions:
+          - selector: mdm_connection_state
+            name: connected
+      - id: bandwidth
+        context: sdc_bandwidth
+        title: Bandwidth
+        units: KiB/s
+        type: area
+        priority: 70046
+        dimensions:
+          - selector: bandwidth_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: bandwidth_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: iops
+        context: sdc_iops
+        title: IOPS
+        units: iops/s
+        type: area
+        priority: 70047
+        dimensions:
+          - selector: iops_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: iops_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: io_size
+        context: sdc_io_size
+        title: I/O Size
+        units: KiB
+        type: area
+        priority: 70048
+        dimensions:
+          - selector: io_size_read
+            name: read
+            options:
+              divisor: 1000
+          - selector: io_size_write
+            name: write
+            options:
+              multiplier: -1
+              divisor: 1000
+      - id: num_of_mapped_volumed
+        context: sdc_num_of_mapped_volumed
+        title: Mapped Volumes
+        units: volumes
+        priority: 70049
+        dimensions:
+          - selector: num_of_mapped_volumes
+            name: mapped

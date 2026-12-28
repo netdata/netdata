@@ -149,9 +149,9 @@ static int health_silencers_json_read_callback(JSON_ENTRY *e)
 /**
  * Initialize Global Silencers
  *
- * Initialize the silencer  for the whole netdata system.
+ * Allocate the global silencer state with no silencers active.
  *
- * @return It returns 0 on success and -1 otherwise
+ * @return Always 0.
  */
 int health_initialize_global_silencers() {
     rw_spinlock_write_lock(&silencers_rw_spinlock);

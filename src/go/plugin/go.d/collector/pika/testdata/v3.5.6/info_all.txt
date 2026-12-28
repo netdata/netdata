@@ -1,0 +1,147 @@
+# Server
+pika_version:3.5.6
+pika_git_sha:510ae73081190fbd85ec37b40c067b2b1aa9e615
+pika_build_compile_date: 2025-09-08 11:12:44
+os:Linux 7.0.14-linuxkit aarch64
+arch_bits:64
+process_id:1
+tcp_port:9221
+thread_num:1
+sync_thread_num:6
+sync_binlog_thread_num:1
+uptime_in_seconds:118
+uptime_in_days:1
+config_file:/pika/conf/pika.conf
+server_id:1
+run_id:eb7e1452f6741e5cebbe6859698a04ad6cec4d6f
+
+# Data
+db_size:1433307
+db_size_human:1M
+log_size:12781677
+log_size_human:12M
+compression:snappy
+used_memory:144288
+used_memory_human:0M
+db_memtable_usage:73728
+db_tablereader_usage:70560
+db_fatal:0
+db_fatal_msg:nullptr
+
+# Clients
+connected_clients:1
+
+# Stats
+total_connections_received:281473480945966
+instantaneous_ops_per_sec:0
+total_commands_processed:562
+total_net_input_bytes:22640
+total_net_output_bytes:325958
+total_net_repl_input_bytes:4416
+total_net_repl_output_bytes:252235
+instantaneous_input_kbps:1.29297
+instantaneous_output_kbps:15.5576
+instantaneous_input_repl_kbps:0.258789
+instantaneous_output_repl_kbps:15.373
+is_bgsaving:No
+is_scaning_keyspace:No
+is_compact:No
+compact_cron:
+compact_interval:
+is_slots_reloading:No, , 0
+is_slots_cleaningup:No, , 0
+is_slots_migrating:No, , 0
+slow_logs_count:1
+
+# Command_Exec_Count
+SET:90
+SADD:93
+EXPIRE:97
+INFO:5
+ZADD:90
+FLUSHALL:1
+SETEX:6
+HSET:84
+SELECT:6
+XADD:3
+RPUSH:87
+
+# Commandstats
+select:calls=6, usec=2.86, usec_per_call=0.48
+flushall:calls=1, usec=276.99, usec_per_call=276.99
+info:calls=4, usec=7.21, usec_per_call=1.80
+hset:calls=84, usec=11.53, usec_per_call=0.14
+rpush:calls=87, usec=9.60, usec_per_call=0.11
+sadd:calls=93, usec=9.28, usec_per_call=0.10
+xadd:calls=3, usec=3.24, usec_per_call=1.08
+setex:calls=6, usec=1.39, usec_per_call=0.23
+zadd:calls=90, usec=11.44, usec_per_call=0.13
+expire:calls=97, usec=5.78, usec_per_call=0.06
+set:calls=90, usec=25.11, usec_per_call=0.28
+
+# Cache
+cache_status:Ok
+cache_db_num:16
+cache_keys:0
+cache_memory:235392
+cache_memory_human:0M
+hits:0
+all_cmds:0
+hits_per_sec:0
+read_cmd_per_sec:0
+hitratio_per_sec:0%
+hitratio_all:0%
+load_keys_per_sec:0
+waitting_load_keys_num:0
+
+# CPU
+used_cpu_sys:0.66
+used_cpu_user:0.28
+used_cpu_sys_children:0.01
+used_cpu_user_children:0.01
+
+# Replication(MASTER)
+role:master
+ReplicationID:14f84cd32ac7d2163ca823176d9fc5bfdc693b0c88ca517386
+connected_slaves:1
+slave0:ip=192.0.2.10,port=9221,conn_fd=155,lag=(db0:0)(db1:0)(db2:0)
+is_eligible_for_master_election:true
+db0:binlog_offset=0 12136,safety_purge=none
+db1:binlog_offset=0 13907,safety_purge=none
+db2:binlog_offset=0 16273,safety_purge=none
+slave_repl_offset:42316
+
+# Keyspace
+# Start async statistics
+# Time:2026-12-25 08:41:19
+# Duration: 0s
+db0 Strings_keys=19, expires=2, invalid_keys=2
+db0 Hashes_keys=19, expires=3, invalid_keys=3
+db0 Lists_keys=19, expires=4, invalid_keys=4
+db0 Zsets_keys=23, expires=5, invalid_keys=1
+db0 Sets_keys=23, expires=6, invalid_keys=2
+
+# Time:2026-12-25 08:41:19
+# Duration: 0s
+db1 Strings_keys=23, expires=7, invalid_keys=3
+db1 Hashes_keys=23, expires=1, invalid_keys=4
+db1 Lists_keys=27, expires=2, invalid_keys=1
+db1 Zsets_keys=27, expires=3, invalid_keys=2
+db1 Sets_keys=27, expires=4, invalid_keys=3
+
+# Time:2026-12-25 08:41:19
+# Duration: 0s
+db2 Strings_keys=27, expires=5, invalid_keys=4
+db2 Hashes_keys=31, expires=6, invalid_keys=1
+db2 Lists_keys=31, expires=7, invalid_keys=2
+db2 Zsets_keys=31, expires=1, invalid_keys=3
+db2 Sets_keys=31, expires=2, invalid_keys=4
+
+
+# RocksDB
+#strings_RocksDB
+strings_num_immutable_mem_table:0
+strings_num_immutable_mem_table_flushed:0
+strings_mem_table_flush_pending:0
+strings_num_running_flushes:0
+strings_compaction_pending:0

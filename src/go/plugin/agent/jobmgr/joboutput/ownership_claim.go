@@ -331,7 +331,11 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 			}
 		}
 	}
-	next := nextClaim(prior, delta, dcjc.staleClaim(delta, prior))
+	// A successor from another module must resolve its own unit and node.
+	var next *OwnershipClaim
+	if delta.before == nil || delta.before.Identity == delta.after.Identity {
+		next = nextClaim(prior, delta, dcjc.staleClaim(delta, prior))
+	}
 	delta.after.claim = next // a claim the gate released ends here too
 	refused := delta.resolution.nodeRefused || wasRefused && parkedOnConflict(delta)
 	delta.after.nodeRefused = refused

@@ -207,6 +207,11 @@ type candidateEchoFixture struct {
 
 func newCandidateEchoFixture(t *testing.T, version string, auto bool, state *continuationCollectorState, configs []confgroup.Config) *candidateEchoFixture {
 	t.Helper()
+	return newCandidateProcessFixture(t, version, auto, state, configs, true, false)
+}
+
+func newCandidateProcessFixture(t *testing.T, version string, auto bool, state *continuationCollectorState, configs []confgroup.Config, echo, single bool) *candidateEchoFixture {
+	t.Helper()
 	reader, writer := io.Pipe()
 	f := &candidateEchoFixture{
 		output: &candidateEchoOutput{
@@ -219,6 +224,9 @@ func newCandidateEchoFixture(t *testing.T, version string, auto bool, state *con
 	creator := collectorapi.Creator{
 		JobConfigSchema: collectorapi.MockConfigSchema,
 		Config:          func() any { return &collectorapi.MockConfiguration{} },
+	}
+	if single {
+		creator.InstancePolicy = collectorapi.InstancePolicySingle
 	}
 	if version == "v2" {
 		creator.CreateV2 = func() collectorapi.CollectorV2 {
@@ -248,7 +256,11 @@ func newCandidateEchoFixture(t *testing.T, version string, auto bool, state *con
 	go func() { done <- process.Run(ctx) }()
 	echoCtx, stopEcho := context.WithCancel(ctx)
 	echoDone := make(chan error, 1)
-	go func() { echoDone <- f.echo(echoCtx) }()
+	if echo {
+		go func() { echoDone <- f.echo(echoCtx) }()
+	} else {
+		close(echoDone)
+	}
 	t.Cleanup(func() {
 		stopEcho()
 		shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
@@ -272,7 +284,9 @@ func newCandidateEchoFixture(t *testing.T, version string, auto bool, state *con
 			t.Error("daemon echo observer did not join")
 		}
 	})
-	(&continuationFixture{t: t, batches: batches}).observe(configs)
+	if len(configs) > 0 {
+		(&continuationFixture{t: t, batches: batches}).observe(configs)
+	}
 	return f
 }
 

@@ -26,6 +26,56 @@ typedef struct datafile_extent_offset_list {
 } DEOL;
 
 // ----------------------------------------------------------------------------
+// Per-thread stash of released query objects
+//
+// Every metric of a query needs a few small objects, usually allocated and released by the thread running the query.
+// The thread that releases an object keeps it for its next query, which keeps concurrent queries off the locks of
+// the shared ARALs.
+
+#define QUERY_STASH_SIZE 64 // per type; what does not fit goes back to the ARAL
+
+typedef struct query_stash {
+    ARAL *ar;
+    uint32_t used;
+    void *items[QUERY_STASH_SIZE];
+} QUERY_STASH;
+
+static __thread QUERY_STASH query_stash[RRDENG_QUERY_OBJECT_MAX];
+
+ALWAYS_INLINE void *query_object_get(RRDENG_QUERY_OBJECT type, ARAL *ar) {
+    QUERY_STASH *st = &query_stash[type];
+    return st->used ? st->items[--st->used] : aral_mallocz(ar);
+}
+
+ALWAYS_INLINE void query_object_release(RRDENG_QUERY_OBJECT type, ARAL *ar, void *ptr) {
+#ifndef FSANITIZE_ADDRESS // let the sanitizer see every release
+    QUERY_STASH *st = &query_stash[type];
+
+#ifdef NETDATA_INTERNAL_CHECKS
+    for(uint32_t i = 0; i < st->used; i++)
+        internal_fatal(st->items[i] == ptr, "DBENGINE: query object released twice");
+#endif
+
+    // only threads that run query_stash_thread_cleanup() when they exit may keep objects
+    if(likely(st->used < QUERY_STASH_SIZE && nd_thread_self())) {
+        st->ar = ar;
+        st->items[st->used++] = ptr;
+        return;
+    }
+#endif
+
+    aral_freez(ar, ptr);
+}
+
+static void query_stash_thread_cleanup(void) {
+    for(size_t type = 0; type < RRDENG_QUERY_OBJECT_MAX; type++) {
+        QUERY_STASH *st = &query_stash[type];
+        while(st->used)
+            aral_freez(st->ar, st->items[--st->used]);
+    }
+}
+
+// ----------------------------------------------------------------------------
 // PDC cache
 
 static struct {
@@ -61,16 +111,17 @@ void pdc_init(void) {
             );
 
     pulse_aral_register(pdc_globals.pdc.ar, "pdc");
+    nd_thread_register_cleanup(query_stash_thread_cleanup);
 }
 
 ALWAYS_INLINE PDC *pdc_get(void) {
-    PDC *pdc = aral_mallocz(pdc_globals.pdc.ar);
+    PDC *pdc = query_object_get(RRDENG_QUERY_OBJECT_PDC, pdc_globals.pdc.ar);
     memset(pdc, 0, sizeof(PDC));
     return pdc;
 }
 
 static ALWAYS_INLINE void pdc_release(PDC *pdc) {
-    aral_freez(pdc_globals.pdc.ar, pdc);
+    query_object_release(RRDENG_QUERY_OBJECT_PDC, pdc_globals.pdc.ar, pdc);
 }
 
 struct aral_statistics *pdc_aral_stats(void) {
@@ -93,13 +144,13 @@ void page_details_init(void) {
 }
 
 ALWAYS_INLINE struct page_details *page_details_get(void) {
-    struct page_details *pd = aral_mallocz(pdc_globals.pd.ar);
+    struct page_details *pd = query_object_get(RRDENG_QUERY_OBJECT_PD, pdc_globals.pd.ar);
     memset(pd, 0, sizeof(struct page_details));
     return pd;
 }
 
 static ALWAYS_INLINE void page_details_release(struct page_details *pd) {
-    aral_freez(pdc_globals.pd.ar, pd);
+    query_object_release(RRDENG_QUERY_OBJECT_PD, pdc_globals.pd.ar, pd);
 }
 
 struct aral_statistics *pd_aral_stats(void) {

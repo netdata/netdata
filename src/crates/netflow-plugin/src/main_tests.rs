@@ -4,7 +4,7 @@ use super::{
 };
 use chrono::Utc;
 use etherparse::{SlicedPacket, TransportSlice};
-use journal_sdk_core::file::{JournalState, Mmap, MmapMut};
+use journal_sdk_core::file::{JournalState, Mmap};
 use journal_sdk_core::repository::File as RepoFile;
 use journal_sdk_core::{Direction, JournalFile, JournalReader, Location};
 use netdata_plugin_rt::ProgressState;
@@ -1100,12 +1100,14 @@ fn offline_ingest_with_facet_runtime(
 }
 
 fn set_journal_state(path: &Path, state: JournalState) {
-    let repository_file = RepoFile::from_path(path).expect("parse journal path");
-    let mut journal_file =
-        JournalFile::<MmapMut>::open_for_append(&repository_file, 8 * 1024 * 1024)
-            .expect("open journal for state update");
-    journal_file.journal_header_mut().state = state as u8;
-    journal_file.sync().expect("persist journal state");
+    // Write the header state byte directly: `open_for_append` refuses archived files.
+    let mut journal = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open journal for state update");
+    std::io::Seek::seek(&mut journal, std::io::SeekFrom::Start(16)).expect("seek to header state");
+    std::io::Write::write_all(&mut journal, &[state as u8]).expect("write journal state");
+    journal.sync_all().expect("persist journal state");
 }
 
 /// Start of a fully closed 5m bucket ~20-25 minutes in the past: 1m and 5m

@@ -6,13 +6,20 @@ modules:
       module_name: logstash
       monitored_instance:
         name: Logstash
-        description: "Monitor Logstash JVM, garbage collection, events, pipelines, queues, uptime, and file descriptor usage."
-        link: https://www.elastic.co/products/logstash
+        description: "Monitor the event flow of a Logstash instance and its pipelines, and the memory, garbage collection, and threads of its Java process."
+        link: https://www.elastic.co/logstash
         icon_filename: elastic-logstash.svg
         categories:
           - data-collection.applications
       keywords:
         - logstash
+        - elastic
+        - elastic stack
+        - elk
+        - log processing
+        - log pipeline
+        - etl
+        - jvm
       related_resources:
         integrations:
           list: []
@@ -21,27 +28,106 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors Logstash instances.
-        method_description: ""
+          Monitor the event flow of a Logstash instance and its pipelines, and the memory, garbage collection, and threads of its Java process.
+
+          Use the charts to notice when events stop, to find the pipeline that cannot keep up, and to see when Java runs short of memory.
+        method_description: |
+          Every time Netdata collects data, it sends one request to the [API of Logstash](https://www.elastic.co/docs/reference/logstash/monitoring-logstash): `GET /_node/stats`. The API is on by default.
+
+          Netdata only reads the statistics and changes nothing in Logstash.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | The user name and password in `api.auth.basic.username` and `api.auth.basic.password` of Logstash | When Logstash sets `api.auth.type: basic`. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `net_listeners` discoverer matches a process that has `logstash` in its command line and listens on port 9600, and creates a job named `local` with this address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            This job uses `http://` without a login. If your API needs HTTPS or a login, the job fails to start. Then add a job with the same name `local` to `go.d/logstash.conf`; it replaces the discovered job.
+
+            Also add a job for Logstash on another port, in a container, or on another host.
         limits:
-          description: ""
+          description: |
+            - The Eden, Survivor, and Old pool charts work with the G1, Parallel, and CMS garbage collectors of Java. With another one they stay at zero. Java itself chooses such a collector, Serial, on a host or container with one CPU or less than about 2 GB of memory. The heap charts always work.
+            - Netdata builds chart IDs from pipeline names. Pipelines whose names become the same chart ID, such as `logs.eu` and `logs_eu`, share one chart, which shows the sum of their values.
+            - There are no charts for the size of the queues, config reloads, and single plugins.
         performance_impact:
-          description: ""
+          description: |
+            With a few pipelines, the cost is small. It grows with the number of pipelines and plugins, because Logstash builds the statistics of all of them for every request, and every pipeline adds two charts.
+
+            In a test with 100 small pipelines, the answer had 200 KB, and one request per second used about a quarter of a CPU core on the Logstash host. If you have many pipelines, raise `update_every`.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Make the API reachable for Netdata
+            description: |
+              By default, the API answers only on the Logstash host itself. What you do depends on where Netdata runs:
+
+              | Netdata runs on | What to do |
+              |---|---|
+              | The Logstash host | Nothing. The API listens on port 9600. If this port is in use, Logstash takes the next free one, up to 9700. |
+              | The host of a Logstash container | Publish the port only to the host, with `-p 127.0.0.1:9600:9600`. If you mount your own `logstash.yml`, add `api.http.host: 0.0.0.0` to it. |
+              | Another host, or a container with its own network | Set `api.http.host` in `logstash.yml` to an address that Netdata can reach, and protect the API as the next step shows. |
+
+              Restart Logstash after a change of `logstash.yml`. Before version 7.16, the setting is `http.host`.
+
+              :::caution
+
+              By default, the API has no login. Everyone who can connect to it can read the details of your pipelines and change the log levels of Logstash.
+
+              :::
+          - title: Protect the API with a login and HTTPS
+            description: |
+              Do this when other hosts can connect to the API. It needs Logstash 7.16 or later.
+
+              1. Create a PKCS12 or JKS keystore with a certificate and its private key. Set these options in `logstash.yml`, with your own values, and restart Logstash:
+
+                 ```yaml
+                 api.http.host: 0.0.0.0
+                 api.auth.type: basic
+                 api.auth.basic.username: netdata
+                 api.auth.basic.password: REPLACE-WITH-A-STRONG-PASSWORD
+                 api.ssl.enabled: true
+                 api.ssl.keystore.path: /etc/logstash/api.p12
+                 api.ssl.keystore.password: REPLACE-WITH-THE-KEYSTORE-PASSWORD
+                 ```
+
+              2. Netdata cannot read the keystore. If the certificate is self-signed, export it to a PEM file. For a PKCS12 keystore:
+
+                 ```bash
+                 openssl pkcs12 -in /etc/logstash/api.p12 -nokeys -out logstash-ca.crt
+                 ```
+
+                 If your own certificate authority signed it, use the certificate of this authority instead.
+
+              3. Copy the file to the Netdata host, for example to `/etc/netdata/ssl/logstash-ca.crt`, where the `netdata` user can read it. Set `tls_ca` to this path.
+
+              See [Securing the Logstash API](https://www.elastic.co/docs/reference/logstash/monitoring-logstash#monitoring-api-security) for all options.
+          - title: Check the API
+            description: |
+              Run this on the Netdata host, with the address of your Logstash:
+
+              ```bash
+              curl 'http://localhost:9600/_node/stats?pretty'
+              ```
+
+              With a login and HTTPS:
+
+              ```bash
+              curl -u netdata --cacert /etc/netdata/ssl/logstash-ca.crt 'https://logstash.example.com:9600/_node/stats?pretty'
+              ```
+
+              The answer must be a JSON object with `jvm`, `process`, `events`, and `pipelines`.
       configuration:
         file:
-          name: go.d/logstatsh.conf
+          name: go.d/logstash.conf
         options:
           description: |
             The following options can be defined globally: update_every, autodetection_retry.
@@ -49,109 +135,110 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the Logstash API.
               default_value: http://localhost:9600
               required: true
               group: Target
+              detailed_description: |
+                The address and port of the Logstash API, `api.http.host` and `api.http.port` in `logstash.yml`. Netdata adds `/_node/stats`, so leave out the path, unless a reverse proxy serves the API under one, for example `https://www.example.com/logstash`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` only if Logstash sets `api.auth.type: basic`, or if a reverse proxy requires a login.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:LOGSTASH_API_PASSWORD}`.
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
+              detailed_description: |
+                Logstash keeps its certificate in a Java keystore. Export it to a PEM file that the `netdata` user can read, as Prerequisites shows.
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values, for example for a reverse proxy that expects its own header:
+
+                ```yaml
+                headers:
+                  X-Proxy-Token: ${env:LOGSTASH_PROXY_TOKEN}
+                ```
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if Logstash can start later than Netdata, for example after a reboot: Logstash needs several seconds before its API answers. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/logstash.conf`; it replaces the discovered job.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -168,50 +255,173 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: Logstash on the same host, on the default port.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://localhost:9600
-            - name: HTTP authentication
-              description: HTTP authentication.
+            - name: Logstash that starts later
+              description: Logstash can start after Netdata. If the job cannot start, Netdata tries again every minute.
               config: |
                 jobs:
                   - name: local
                     url: http://localhost:9600
-                    username: username
-                    password: password
-            - name: HTTPS with self-signed certificate
-              description: HTTPS and self-signed certificate.
+                    autodetection_retry: 60
+            - name: Login and HTTPS
+              description: Logstash on another host, with the login and the certificate from Prerequisites. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
-                  - name: local
-                    url: https://localhost:9600
-                    tls_skip_verify: yes
+                  - name: logstash1
+                    url: https://logstash.example.com:9600
+                    username: netdata
+                    password: ${env:LOGSTASH_API_PASSWORD}
+                    tls_ca: /etc/netdata/ssl/logstash-ca.crt
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
 
-                Collecting metrics from local and remote instances.
+                Two Logstash instances on the same host. The second one listens on the next free port.
               config: |
                 jobs:
                   - name: local
                     url: http://localhost:9600
 
-                  - name: remote
-                    url: http://192.0.2.1:9600
+                  - name: local2
+                    url: http://localhost:9601
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`:
+
+              - Logstash is down, or still starting. Its API answers only some seconds after the start.
+              - Logstash uses another port, because 9600 was in use.
+              - Logstash runs on another host, but its API answers only on that host. This is the default.
+              - Netdata runs in a container with its own network, where `localhost` is the container itself.
+            fix: |
+              Find the address that the API listens on. It is also in the log of Logstash, after `Successfully started Logstash API endpoint`:
+
+              ```bash
+              sudo ss -ltnp | grep java
+              ```
+
+              Set this address in `url`. If Netdata cannot reach it, change `api.http.host` as Prerequisites shows. If Logstash starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": read tcp `address`->`address`: read: connection reset by peer"
+            cause: |
+              Logstash runs in a container with your own `logstash.yml`. Its port is published, but the API answers only inside the container.
+            fix: |
+              Add `api.http.host: 0.0.0.0` to `logstash.yml`, and restart the container.
+          - error: "GET '`url`/_node/stats' returned HTTP status code: 401"
+            cause: |
+              The API requires a login, and `username` and `password` are missing or wrong. A job from service discovery has no login, so it fails with this error on such an API.
+            fix: |
+              Set `username` and `password` to the values of `api.auth.basic.username` and `api.auth.basic.password` in `logstash.yml`. For a discovered Logstash, add a job with the name `local` to `go.d/logstash.conf`.
+          - error: "GET '`url`/_node/stats' returned HTTP status code: 404"
+            cause: |
+              - `url` ends with `/_node/stats`. Netdata adds this path itself.
+              - `url` points at another web server.
+              - A reverse proxy in front of Logstash does not serve this path.
+            fix: |
+              Set `url` to the address of the Logstash API only, for example `http://localhost:9600`. For a reverse proxy, set the path that it forwards to the API.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": EOF"
+            cause: |
+              Logstash closed the connection without an answer. `url` starts with `http://`, but the API serves HTTPS.
+            fix: |
+              Start `url` with `https://`. For a discovered Logstash, add a job with the name `local` to `go.d/logstash.conf`.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but the API serves plain HTTP.
+            fix: |
+              Start `url` with `http://`, or turn on HTTPS in Logstash as Prerequisites shows.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              Logstash uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to a PEM file with the certificate, as Prerequisites shows.
+
+              :::caution
+
+              `tls_skip_verify: yes` also removes the error, but then Netdata accepts any server at that address, and sends it the credentials of the job.
+
+              :::
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": tls: failed to verify certificate: x509: certificate is valid for `names`, not `host`"
+            cause: |
+              The host name or IP address in `url` is not in the certificate of Logstash.
+            fix: |
+              Use one of the names that the message lists in `url`, or create a certificate that contains the name you use.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` has an IP address, and the certificate of Logstash contains only host names.
+            fix: |
+              Use a host name from the certificate in `url`, for example `https://logstash.example.com:9600`.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": context deadline exceeded"
+            cause: |
+              There was no answer within `timeout`. The message can also start with `net/http: request canceled`, or end with `(Client.Timeout exceeded while awaiting headers)`.
+
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - Logstash is overloaded, has a very large number of pipelines, or Java stops for a long garbage collection.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -o /dev/null -w '%{http_code} %{time_total}\n' http://localhost:9600/_node/stats
+              ```
+
+              If it prints status 200 but is slow, raise `timeout`. If it never finishes, check the address and the firewall.
+          - error: "error on HTTP request to '`url`/_node/stats': Get \"`url`/_node/stats\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of Logstash.
+          - error: "error on parsing response from '`url`/_node/stats': invalid character `'<'` looking for beginning of value"
+            cause: |
+              The answer is not JSON. The character in the message is the first one of the answer. `url` points at another web server, or a proxy returned its own page, such as a login page.
+            fix: |
+              Set `url` to the address of the Logstash API, and check it with the `curl` command from Prerequisites.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:9600`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:9600`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://` or `https://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:9600`.
+            fix: |
+              Start `url` with `http://` or `https://`: `http://localhost:9600`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:LOGSTASH_API_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/logstash.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up password makes the copy fail with HTTP status code 401, which is expected. If the copy fails only with this error, Netdata reaches Logstash, but you do not know yet why the original job fails. Run the second `curl` command from Prerequisites with the option `-i`, the real password, and the address in `url`. If Logstash answers with its statistics, check the value of the secret.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        In the event charts, `in` counts the events that inputs put into the queue, `filtered` those that left the filters, and `out` those that went to the outputs.
+
+        In the duration charts, `event` is the time that the workers spend on filters and outputs, and `queue` is the time that inputs wait until the queue takes their events. Both are the sum over all workers or inputs, in seconds per second, so they can be above 1. When `queue` rises, the pipeline cannot keep up: look for a slow filter, or for an output that waits for its destination.
+
+        The garbage collection time is in milliseconds per second.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The whole Logstash instance, with all its pipelines.
           labels: []
           metrics:
             - name: logstash.jvm_threads
@@ -225,7 +435,7 @@ modules:
               unit: percentage
               chart_type: line
               dimensions:
-                - name: in_use
+                - name: in use
             - name: logstash.jvm_mem_heap
               description: JVM Heap Memory
               unit: KiB
@@ -296,10 +506,10 @@ modules:
               dimensions:
                 - name: uptime
         - name: pipeline
-          description: These metrics refer to the pipeline.
+          description: One pipeline of the Logstash instance. A pipeline that Logstash cannot start has charts that stay at zero.
           labels:
             - name: pipeline
-              description: pipeline name
+              description: ID of the pipeline, its `pipeline.id` in `pipelines.yml` or `logstash.yml`. The default is `main`.
           metrics:
             - name: logstash.pipeline_event
               description: Pipeline Events

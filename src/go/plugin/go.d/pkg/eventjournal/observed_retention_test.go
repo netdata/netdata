@@ -83,13 +83,9 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 			require.Equal(t, uint64(now.Add(48*time.Hour).UnixMicro()), before)
 			require.Equal(t, before+1, after, "a corrected observation gets a unique cursor without a restart gap")
 			cursorPath := filepath.Join(dir, cursorStateName)
-			if changeMachine {
-				checkpoint, err := os.ReadFile(cursorPath)
-				require.NoError(t, err)
-				require.Equal(t, strconv.FormatUint(before, 10)+"\n", string(checkpoint), "restart checkpoints only the recovered tail")
-			} else {
-				require.NoFileExists(t, cursorPath, "ordinary appends do not checkpoint the cursor")
-			}
+			checkpoint, err := os.ReadFile(cursorPath)
+			require.NoError(t, err)
+			require.Equal(t, strconv.FormatUint(after, 10)+"\n", string(checkpoint), "sync checkpoints the confirmed cursor")
 
 			require.NoError(t, sink.maintainObservedAge(now.Add(23*time.Hour)))
 			inventory, err = sink.inspectRetention()
@@ -104,7 +100,7 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 			require.EqualValues(t, 1, inventory.EvictedRows)
 			require.False(t, inventory.ContinuityLost)
 			require.Empty(t, sink.observedAge.pendingSync, "the deletion's directory sync completed")
-			checkpoint, err := os.ReadFile(cursorPath)
+			checkpoint, err = os.ReadFile(cursorPath)
 			require.NoError(t, err)
 			require.Equal(t, strconv.FormatUint(after, 10)+"\n", string(checkpoint), "eviction checkpoints the exact cursor before close")
 
@@ -512,6 +508,7 @@ func TestObservedRetentionLeavesExpiredFileWhenCursorCheckpointFails(t *testing.
 
 	cursorPath := filepath.Join(dir, cursorStateName)
 	require.NoError(t, os.Mkdir(cursorPath, 0o700))
+	require.ErrorContains(t, sink.sync(), "write journal cursor checkpoint")
 	require.ErrorContains(t, sink.maintainObservedAge(now.Add(25*time.Hour)), "write journal cursor checkpoint")
 	inventory, err := sink.inspectRetention()
 	require.NoError(t, err)
@@ -519,6 +516,7 @@ func TestObservedRetentionLeavesExpiredFileWhenCursorCheckpointFails(t *testing.
 	require.EqualValues(t, 1, inventory.Files[0].Entries)
 
 	require.NoError(t, os.Remove(cursorPath))
+	require.NoError(t, sink.sync())
 	require.NoError(t, sink.maintainObservedAge(now.Add(25*time.Hour)))
 	inventory, err = sink.inspectRetention()
 	require.NoError(t, err)
@@ -530,5 +528,9 @@ func writeObservedTestRow(t *testing.T, sink *sdkSink, observed time.Time, messa
 	fields := Fields{}
 	fields.AddString("MESSAGE", message)
 	fields.AddInt(sourceRealtimeField, observed.UnixMicro())
-	require.NoError(t, sink.writeRaw(fields.Payloads(), fields.BinaryFields(), observed.UnixMicro(), 1000))
+	maintenanceDue, err := sink.appendRaw(fields.Payloads(), fields.BinaryFields(), observed.UnixMicro(), 1000)
+	require.NoError(t, err)
+	if maintenanceDue {
+		require.NoError(t, sink.maintainAfterAppend())
+	}
 }

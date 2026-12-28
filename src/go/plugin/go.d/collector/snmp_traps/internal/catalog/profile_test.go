@@ -1029,7 +1029,9 @@ func TestUserProfileReplacesCompressedStockByExtensionlessIdentity(t *testing.T)
 	stockDir := filepath.Join(root, "default")
 	userDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(stockDir, 0o755))
+	// A vendor rename can change the catalogue key while the installed filename stays the same.
 	writeProfileYAMLZstd(t, stockDir, "vendor.yaml.zst", `
+vendor: renamed-vendor
 traps:
   - oid: 1.3.6.1.4.1.99998.6
     name: VENDOR-MIB::stock
@@ -1037,7 +1039,11 @@ traps:
     severity: info
 `)
 	writeStockCatalogue(t, stockDir, stockProfileCatalogue{
-		"vendor": {File: "vendor.yaml", MIBs: []string{"VENDOR-MIB"}, TrapOIDs: []string{"1.3.6.1.4.1.99998.6"}},
+		"renamed-vendor": {
+			File:     "vendor.yaml",
+			MIBs:     []string{"VENDOR-MIB"},
+			TrapOIDs: []string{"1.3.6.1.4.1.99998.6"},
+		},
 	}, false)
 	writeProfileYAML(t, userDir, "vendor.yaml", `
 traps:

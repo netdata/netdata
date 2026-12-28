@@ -1,242 +1,258 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package postfix
 
 import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataPostqueue, _ = os.ReadFile("testdata/postqueue.txt")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-		"dataPostqueue":  dataPostqueue,
-	} {
-		require.NotNil(t, data, name)
-	}
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotEmpty(t, data)
+	return data
 }
 
-func TestCollector_Configuration(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(
+		t,
+		New(),
+		readFile(t, "testdata/config.json"),
+		readFile(t, "testdata/config.yaml"),
+	)
 }
 
 func TestCollector_Init(t *testing.T) {
+	// Any root-owned binary passes the checks. The shell stands in for postqueue.
+	shell, err := exec.LookPath("sh")
+	require.NoError(t, err)
+	shellFile, err := filepath.EvalSymlinks(shell)
+	require.NoError(t, err)
+
+	// Every user can write to this file, so it is unsafe to run whoever owns it.
+	unsafeFile := filepath.Join(t.TempDir(), "postqueue")
+	require.NoError(t, os.WriteFile(unsafeFile, []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, os.Chmod(unsafeFile, 0o777))
+
 	tests := map[string]struct {
-		config   Config
-		wantFail bool
+		binaryPath  string
+		wantBinPath string
+		wantErr     bool
 	}{
-		"fails if 'binary_path' is not set": {
-			wantFail: true,
-			config: Config{
-				BinaryPath: "",
-			},
+		"command name found in PATH": {
+			binaryPath:  "sh",
+			wantBinPath: shellFile,
 		},
-		"fails if failed to find binary": {
-			wantFail: true,
-			config: Config{
-				BinaryPath: "postqueue!!!",
-			},
+		"absolute path": {
+			binaryPath:  shell,
+			wantBinPath: shellFile,
+		},
+		"empty path": {
+			wantErr: true,
+		},
+		"command name not in PATH": {
+			binaryPath: "postqueue!!!",
+			wantErr:    true,
+		},
+		"missing file": {
+			binaryPath: filepath.Join(t.TempDir(), "postqueue"),
+			wantErr:    true,
+		},
+		"file that every user can change": {
+			binaryPath: unsafeFile,
+			wantErr:    true,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+			c := New()
+			c.Logger = logger.New()
+			c.BinaryPath = test.binaryPath
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			err := c.Init(t.Context())
+
+			if test.wantErr {
+				require.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, &unprivilegedPostqueue{
+				Logger:  c.Logger,
+				binPath: test.wantBinPath,
+				timeout: c.Timeout.Duration(),
+			}, c.postqueue)
 		})
 	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				pf := New()
-				pf.exec = prepareMockOK()
-				_ = pf.Check(context.Background())
-				return pf
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				pf := New()
-				pf.exec = prepareMockOK()
-				_ = pf.Collect(context.Background())
-				return pf
-			},
-		},
-	}
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	c.BinaryPath = "sh"
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockPostqueueExec
-		wantFail    bool
+		postqueue mockPostqueue
+		wantErr   error
 	}{
-		"success case": {
-			wantFail:    false,
-			prepareMock: prepareMockOK,
+		"queued messages": {
+			postqueue: mockPostqueue{
+				output: "-- 30 Kbytes in 2 Requests.\n",
+			},
 		},
-		"mail queue is empty": {
-			wantFail:    false,
-			prepareMock: prepareMockEmptyMailQueue,
+		"empty queue": {
+			postqueue: mockPostqueue{
+				output: "Mail queue is empty\n",
+			},
 		},
-		"error on list call": {
-			wantFail:    true,
-			prepareMock: prepareMockErrOnList,
+		"postqueue fails": {
+			postqueue: mockPostqueue{
+				err: errPostqueue,
+			},
+			wantErr: errPostqueue,
 		},
-		"empty response": {
-			wantFail:    true,
-			prepareMock: prepareMockEmptyResponse,
-		},
-		"unexpected response": {
-			wantFail:    true,
-			prepareMock: prepareMockUnexpectedResponse,
+		"unexpected output": {
+			postqueue: mockPostqueue{
+				output: "hello\n",
+			},
+			wantErr: errNoQueueSummary,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			c := New()
+			c.postqueue = &test.postqueue
 
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Check(t.Context())
+
+			if test.wantErr != nil {
+				assert.ErrorIs(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq, "Check must not write metrics")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockPostqueueExec
-		wantMetrics map[string]int64
+		output string
+		want   map[string]metrix.SampleValue
 	}{
-		"success case": {
-			prepareMock: prepareMockOK,
-			wantMetrics: map[string]int64{
-				"emails": 12991,
-				"size":   132422,
+		"queued messages": {
+			output: string(readFile(t, "testdata/postqueue.txt")),
+			want: map[string]metrix.SampleValue{
+				"queued_emails":  12991,
+				"queue_size_kib": 132422,
 			},
 		},
-		"mail queue is empty": {
-			prepareMock: prepareMockEmptyMailQueue,
-			wantMetrics: map[string]int64{
-				"emails": 0,
-				"size":   0,
+		"empty queue": {
+			output: "Mail queue is empty\n",
+			want: map[string]metrix.SampleValue{
+				"queued_emails":  0,
+				"queue_size_kib": 0,
 			},
-		},
-		"error on list call": {
-			prepareMock: prepareMockErrOnList,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			c := New()
+			c.postqueue = &mockPostqueue{
+				output: test.output,
+			}
 
-			mx := collr.Collect(context.Background())
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
 
-			assert.Equal(t, test.wantMetrics, mx)
+			assert.Equal(t, test.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareMockOK() *mockPostqueueExec {
-	return &mockPostqueueExec{
-		listData: dataPostqueue,
+// A failed collection leaves a gap: it reports neither zeros nor the previous readings.
+func TestCollector_CollectFailure(t *testing.T) {
+	tests := map[string]struct {
+		postqueue mockPostqueue
+		wantErr   error
+	}{
+		"postqueue fails after a summary": {
+			postqueue: mockPostqueue{
+				output: "Mail queue is empty\n",
+				err:    errPostqueue,
+			},
+			wantErr: errPostqueue,
+		},
+		"unexpected output": {
+			postqueue: mockPostqueue{
+				output: "hello\n",
+			},
+			wantErr: errNoQueueSummary,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.postqueue = &mockPostqueue{
+				output: "-- 30 Kbytes in 2 Requests.\n",
+			}
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			c.postqueue = &test.postqueue
+			_, err = collecttest.CollectScalarSeries(c)
+
+			assert.ErrorIs(t, err, test.wantErr)
+			for _, metric := range []string{"queued_emails", "queue_size_kib"} {
+				_, ok := c.MetricStore().Read().Value(metric, nil)
+				assert.False(t, ok, "a failed collection must not report %s", metric)
+			}
+
+			c.postqueue = &mockPostqueue{
+				output: "-- 4 Kbytes in 1 Request.\n",
+			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]metrix.SampleValue{
+				"queued_emails":  1,
+				"queue_size_kib": 4,
+			}, got)
+		})
 	}
 }
 
-func prepareMockEmptyMailQueue() *mockPostqueueExec {
-	return &mockPostqueueExec{
-		listData: []byte("Mail queue is empty"),
-	}
+var errPostqueue = errors.New("postqueue failed")
+
+type mockPostqueue struct {
+	output string
+	err    error
 }
 
-func prepareMockErrOnList() *mockPostqueueExec {
-	return &mockPostqueueExec{
-		errOnList: true,
-	}
-}
-
-func prepareMockEmptyResponse() *mockPostqueueExec {
-	return &mockPostqueueExec{}
-}
-
-func prepareMockUnexpectedResponse() *mockPostqueueExec {
-	return &mockPostqueueExec{
-		listData: []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`),
-	}
-}
-
-type mockPostqueueExec struct {
-	errOnList bool
-	listData  []byte
-}
-
-func (m *mockPostqueueExec) list() ([]byte, error) {
-	if m.errOnList {
-		return nil, errors.New("mock.list() error")
-	}
-
-	return m.listData, nil
+func (m *mockPostqueue) listQueue(context.Context) ([]byte, error) {
+	return []byte(m.output), m.err
 }

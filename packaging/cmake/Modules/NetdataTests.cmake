@@ -35,6 +35,39 @@ if(OS_LINUX)
         add_dependencies(ebpf-reader-cleanup-test ebpf-dev-plugin)
     endif()
 
+    set(JVM_TEST_DIR src/collectors/apps.plugin/tests/jvm)
+    add_executable(apps-jvm-perfdata-test EXCLUDE_FROM_ALL
+            ${JVM_TEST_DIR}/perfdata.c ${JVM_DIR}/perfdata.c)
+
+    add_executable(apps-jvm-snapshot-test EXCLUDE_FROM_ALL
+            ${JVM_TEST_DIR}/snapshot.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/perfdata.c)
+    target_link_libraries(apps-jvm-snapshot-test PRIVATE pthread)
+
+    if(TARGET apps.plugin)
+        add_executable(apps-jvm-source-test EXCLUDE_FROM_ALL
+                ${JVM_TEST_DIR}/source.c ${JVM_ACQUISITION_SOURCES})
+        target_link_libraries(apps-jvm-source-test PRIVATE pthread)
+        # Exercise the real call boundaries even when the rest of the build uses LTO.
+        set_target_properties(apps-jvm-source-test PROPERTIES INTERPROCEDURAL_OPTIMIZATION FALSE)
+        target_link_options(apps-jvm-source-test PRIVATE
+                -Wl,--wrap=recv -Wl,--wrap=waitpid -Wl,--wrap=jvm_send_job -Wl,--wrap=recvmsg)
+        add_dependencies(apps-jvm-source-test apps-jvm-reader)
+
+        foreach(jvm_test IN ITEMS discovery publication)
+            add_executable(apps-jvm-${jvm_test}-test EXCLUDE_FROM_ALL
+                    ${JVM_TEST_DIR}/${jvm_test}.c ${JVM_SNAPSHOT_SOURCES} ${JVM_DIR}/identity.c)
+            target_compile_definitions(apps-jvm-${jvm_test}-test PRIVATE NETDATA_APPS_JVM)
+            target_link_libraries(apps-jvm-${jvm_test}-test libnetdata)
+        endforeach()
+        target_sources(apps-jvm-discovery-test PRIVATE ${JVM_DIR}/launch.c)
+
+        add_executable(apps-jvm-acquisition-test EXCLUDE_FROM_ALL
+                ${JVM_TEST_DIR}/observe.c ${APPS_PLUGIN_FILES} ${JVM_PLUGIN_SOURCES})
+        target_compile_definitions(apps-jvm-acquisition-test PRIVATE NETDATA_APPS_JVM NETDATA_JVM_TEST_OBSERVER)
+        target_link_libraries(apps-jvm-acquisition-test libnetdata "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
+        add_dependencies(apps-jvm-acquisition-test apps-jvm-reader)
+    endif()
+
     foreach(apps_test IN ITEMS stat identity ebpfgo-fd)
         string(REPLACE "-" "_" apps_source "${apps_test}")
         add_executable(apps-${apps_test}-test EXCLUDE_FROM_ALL
@@ -44,6 +77,8 @@ if(OS_LINUX)
         # apps_plugin.c (included by the identity test) calls libcap when HAVE_CAPABILITY is set.
         target_link_libraries(apps-${apps_test}-test libnetdata "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>")
     endforeach()
+
+    target_sources(apps-stat-test PRIVATE ${JVM_DIR}/launch.c)
 
     add_executable(cgroup-name-config-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_name_config.c

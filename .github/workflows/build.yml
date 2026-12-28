@@ -1072,6 +1072,7 @@ jobs:
               return 1
             fi
           }
+          check_plugin_permissions apps-jvm-reader 750
           check_plugin_permissions scripts.d.plugin 750
           check_plugin_permissions dem.plugin 755
           check_plugin_permissions wmi.plugin 750

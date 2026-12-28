@@ -117,7 +117,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Run actionlint
-        uses: reviewdog/action-actionlint@63472f129a96809089d4399247e62e489ab2d3ec # v1.85.1
+        uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1.85.3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           reporter: github-pr-check
@@ -209,7 +209,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Run hadolint
-        uses: reviewdog/action-hadolint@a1cdd83bb88786e06c66709a6c7e0862c4ba575e # v1.57.0
+        uses: reviewdog/action-hadolint@51420894b1014f78e75ada23c1a2732291ffc774 # v1.58.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           reporter: github-pr-check
@@ -252,7 +252,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Run yamllint
-        uses: reviewdog/action-yamllint@e5db7c3d66cd768d5f96082a8f964f8bdeef9130 # v1.26.2
+        uses: reviewdog/action-yamllint@884438037f62a3a1f821cb725a50a08e1e1af9b0 # v1.26.4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           reporter: github-pr-check

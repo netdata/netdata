@@ -9,236 +9,298 @@ import (
 	"os"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
-
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataV34Stat, _ = os.ReadFile("testdata/v3.4-stat.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-		"dataV34Stat":    dataV34Stat,
-	} {
-		require.NotNil(t, data, name)
-	}
-}
 
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON := readFile(t, "testdata/config.json")
+	configYAML := readFile(t, "testdata/config.yaml")
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:11334" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
 }
 
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (*Collector, func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  prepareCaseOk,
-		},
-		"fails on unexpected json response": {
-			wantFail: true,
-			prepare:  prepareCaseUnexpectedJsonResponse,
-		},
-		"fails on invalid format response": {
-			wantFail: true,
-			prepare:  prepareCaseInvalidFormatResponse,
-		},
-		"fails on connection refused": {
-			wantFail: true,
-			prepare:  prepareCaseConnectionRefused,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
+func TestCollector_Cleanup(t *testing.T) {
+	c := New()
+	c.Cleanup(t.Context())
+	require.NoError(t, c.Init(t.Context()))
+	c.Cleanup(t.Context())
+	c.Cleanup(t.Context())
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare     func(t *testing.T) (*Collector, func())
-		wantMetrics map[string]int64
+		response []byte
+		want     map[string]float64
 	}{
-		"success on valid response": {
-			prepare: prepareCaseOk,
-			wantMetrics: map[string]int64{
-				"actions_add_header":         1,
-				"actions_custom":             0,
-				"actions_discard":            0,
-				"actions_greylist":           1,
-				"actions_invalid_max_action": 0,
-				"actions_no_action":          1,
-				"actions_quarantine":         0,
-				"actions_reject":             1,
-				"actions_rewrite_subject":    1,
-				"actions_soft_reject":        1,
-				"actions_unknown_action":     0,
-				"connections":                1,
-				"control_connections":        117,
-				"ham_count":                  1,
-				"learned":                    1,
-				"scanned":                    1,
-				"spam_count":                 1,
+		"Rspamd 3.4": {
+			response: readFile(t, "testdata/v3.4-stat.json"),
+			want: map[string]float64{
+				"ham_total":                     1,
+				"spam_total":                    1,
+				"actions_reject_total":          1,
+				"actions_soft_reject_total":     1,
+				"actions_rewrite_subject_total": 1,
+				"actions_add_header_total":      1,
+				"actions_greylist_total":        1,
+				"actions_no_action_total":       1,
+				"scanned_total":                 1,
+				"learned_total":                 1,
+				"connections_total":             1,
+				"control_connections_total":     117,
 			},
 		},
-		"fails on unexpected json response": {
-			prepare: prepareCaseUnexpectedJsonResponse,
-		},
-		"fails on invalid format response": {
-			prepare: prepareCaseInvalidFormatResponse,
-		},
-		"fails on connection refused": {
-			prepare: prepareCaseConnectionRefused,
+		"distinct source totals": {
+			response: []byte(`{
+				"scanned": 100, "learned": 4, "ham_count": 83, "spam_count": 17,
+				"connections": 92, "control_connections": 11,
+				"actions": {
+					"reject": 1, "soft reject": 2, "rewrite subject": 3, "add header": 5,
+					"greylist": 6, "no action": 59
+				}
+			}`),
+			want: map[string]float64{
+				"ham_total":                     83,
+				"spam_total":                    17,
+				"actions_reject_total":          1,
+				"actions_soft_reject_total":     2,
+				"actions_rewrite_subject_total": 3,
+				"actions_add_header_total":      5,
+				"actions_greylist_total":        6,
+				"actions_no_action_total":       59,
+				"scanned_total":                 100,
+				"learned_total":                 4,
+				"connections_total":             92,
+				"control_connections_total":     11,
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := newTestCollector(t, respond(test.response))
+			require.NoError(t, c.Check(t.Context()))
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
 
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			reader := c.MetricStore().Read()
+			for name := range got {
+				meta, ok := reader.SeriesMeta(name, nil)
+				require.True(t, ok, name)
+				assert.Equal(t, metrix.MetricKindCounter, meta.Kind, name)
 			}
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func prepareCaseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/stat":
-				_, _ = w.Write(dataV34Stat)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
+func TestCollector_Errors(t *testing.T) {
+	const (
+		denied    = "Rspamd, or a proxy in front of it, denied access; check the password"
+		throttled = "Rspamd rejects all passwords from this address for now, because too many were wrong"
+		notRspamd = "the response has no Rspamd statistics"
+	)
 
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+	tests := map[string]struct {
+		handler    http.HandlerFunc
+		wantErr    string
+		wantPublic string
+	}{
+		"password rejected": {
+			handler:    respondStatus(http.StatusUnauthorized),
+			wantErr:    denied + ": GET '",
+			wantPublic: denied,
+		},
+		"password rejected by Rspamd before 3.3": {
+			handler:    respondStatus(http.StatusForbidden),
+			wantErr:    denied + ": GET '",
+			wantPublic: denied,
+		},
+		"too many wrong passwords": {
+			handler:    respondStatus(http.StatusTooManyRequests),
+			wantErr:    throttled + ": GET '",
+			wantPublic: throttled,
+		},
+		"not found": {
+			handler: http.NotFound,
+			wantErr: "returned HTTP status code: 404",
+		},
+		"unrelated JSON": {
+			handler:    respond([]byte(`{"uptime": 12}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"missing learned": {
+			handler:    respond([]byte(`{"scanned": 0}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"null scanned": {
+			handler:    respond([]byte(`{"scanned": null, "learned": 0}`)),
+			wantErr:    notRspamd,
+			wantPublic: notRspamd,
+		},
+		"invalid counter": {
+			handler: respond([]byte(`{"scanned": 1, "learned": 0, "actions": {"reject": "bad"}}`)),
+			wantErr: "error on parsing response",
+		},
+		"invalid JSON": {
+			handler: respond([]byte("not JSON")),
+			wantErr: "error on parsing response",
+		},
+		"connection refused": {
+			wantErr: "error on HTTP request",
+		},
+	}
 
-	return collr, srv.Close
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.handler)
+			err := c.Check(t.Context())
+			assert.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+		})
+	}
 }
 
-func prepareCaseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/stat":
-				_, _ = w.Write([]byte(resp))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
+func TestCollector_PasswordHeader(t *testing.T) {
+	const password = "test-password"
+	c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Password") != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"scanned": 0, "learned": 0}`))
+	})
+	assert.Error(t, c.Check(t.Context()))
 
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	c.Headers = map[string]string{"Password": password}
+	assert.NoError(t, c.Check(t.Context()))
 }
 
-func prepareCaseInvalidFormatResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func prepareCaseConnectionRefused(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001/stat"
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Recovery(t *testing.T) {
+	responses := make(chan string, 3)
+	responses <- `{"scanned": 20, "learned": 3, "actions": {"greylist": 4}}`
+	responses <- `{"scanned": 99}`
+	responses <- `{"scanned": 0, "learned": 0}`
+	close(responses)
+	c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(<-responses))
+	})
 
-	return collr, func() {}
+	first, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	require.Equal(t, 20.0, first["scanned_total"])
+	require.Equal(t, 4.0, first["actions_greylist_total"])
+
+	_, err = collecttest.CollectScalarSeries(c)
+	require.Error(t, err)
+	reader := c.MetricStore().Read(metrix.ReadRaw())
+	assert.Equal(t, metrix.CollectStatusFailed, reader.CollectMeta().LastAttemptStatus)
+	assert.Equal(t, uint64(1), reader.CollectMeta().LastSuccessSeq)
+	scanned, ok := reader.Value("scanned_total", nil)
+	require.True(t, ok)
+	assert.Equal(t, first["scanned_total"], scanned)
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	want := make(map[string]float64, len(first))
+	for name := range first {
+		want[name] = 0
+	}
+	assert.Equal(t, want, got)
+}
+
+func respond(body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }
+}
+
+func respondStatus(code int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+}
+
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
+}
+
+// newTestCollector returns a collector of a server that answers GET /stat with the handler, or of a closed port without
+// one.
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
+	t.Helper()
+	mux := http.NewServeMux()
+	if handler != nil {
+		mux.HandleFunc("GET /stat", handler)
+	}
+	srv := httptest.NewServer(mux)
+	if handler == nil {
+		srv.Close()
+	} else {
+		t.Cleanup(srv.Close)
+	}
+
+	c := New()
+	c.URL = srv.URL
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

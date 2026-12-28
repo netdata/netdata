@@ -121,7 +121,7 @@ var topQueriesColumns = []topQueriesColumn{
 		},
 		selectExpr: "count()",
 		sortOpt:    true,
-		sortLbl:    "Top queries by Number of Calls",
+		sortLbl:    "Number of Calls",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -146,7 +146,7 @@ var topQueriesColumns = []topQueriesColumn{
 		selectExpr:  "sum(query_duration_ms)",
 		sortOpt:     true,
 		defaultSort: true,
-		sortLbl:     "Top queries by Total Execution Time",
+		sortLbl:     "Total Execution Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -160,16 +160,12 @@ var topQueriesColumns = []topQueriesColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMean,
 			Filter:        funcapi.FieldFilterRange,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
-			Sortable: true,
+			Sortable:      true,
 		},
 		logColumn:  "query_duration_ms",
 		selectExpr: "avg(query_duration_ms)",
 		sortOpt:    true,
-		sortLbl:    "Top queries by Average Execution Time",
+		sortLbl:    "Average Execution Time",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -183,11 +179,7 @@ var topQueriesColumns = []topQueriesColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMin,
 			Filter:        funcapi.FieldFilterRange,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
-			Sortable: true,
+			Sortable:      true,
 		},
 		logColumn:  "query_duration_ms",
 		selectExpr: "min(query_duration_ms)",
@@ -204,11 +196,7 @@ var topQueriesColumns = []topQueriesColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
 			Filter:        funcapi.FieldFilterRange,
-			Chart: &funcapi.ChartOptions{
-				Group: "Time",
-				Title: "Execution Time",
-			},
-			Sortable: true,
+			Sortable:      true,
 		},
 		logColumn:  "query_duration_ms",
 		selectExpr: "max(query_duration_ms)",
@@ -232,7 +220,7 @@ var topQueriesColumns = []topQueriesColumn{
 		logColumn:  "read_rows",
 		selectExpr: "sum(read_rows)",
 		sortOpt:    true,
-		sortLbl:    "Top queries by Rows Read",
+		sortLbl:    "Rows Read",
 	},
 	{
 		ColumnMeta: funcapi.ColumnMeta{
@@ -340,11 +328,7 @@ var topQueriesColumns = []topQueriesColumn{
 			Sort:          funcapi.FieldSortDescending,
 			Summary:       funcapi.FieldSummaryMax,
 			Filter:        funcapi.FieldFilterRange,
-			Chart: &funcapi.ChartOptions{
-				Group: "Memory",
-				Title: "Memory",
-			},
-			Sortable: true,
+			Sortable:      true,
 		},
 		logColumn:  "memory_usage",
 		selectExpr: "max(memory_usage)",

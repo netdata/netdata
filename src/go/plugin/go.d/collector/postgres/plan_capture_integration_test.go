@@ -188,7 +188,7 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	assert.Contains(t, first["PGPLAN_PLAN"], "readings_value")
 	require.NotEmpty(t, first["PGPLAN_FINGERPRINT"])
 
-	// The event names the statement as Query Plan lists it: Plan History's row link opens Query Plan on it.
+	// The event names the statement as Query Plan lists it: the Plan Changes row link opens Query Plan on it.
 	statementID, _ := first["PGPLAN_STATEMENT_ID"].(string)
 	require.NotEmpty(t, statementID)
 	router, ok := c.funcRouter.(funcapi.RawMethodHandler)

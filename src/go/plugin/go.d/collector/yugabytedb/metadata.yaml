@@ -6,55 +6,109 @@ modules:
       module_name: yugabytedb
       monitored_instance:
         name: YugabyteDB
-        link: https://www.yugabyte.com/yugabytedb
+        description: "Monitor YugabyteDB nodes: YSQL and YCQL statements, YSQL connections, and the RPC and Raft operations of the Master and the Tablet Server."
+        link: https://www.yugabyte.com/yugabytedb/
+        icon_filename: yugabytedb.svg
         categories:
           - data-collection.databases
-        icon_filename: yugabytedb.svg
+      keywords:
+        - yugabytedb
+        - yugabyte
+        - yb
+        - ysql
+        - ycql
+        - distributed sql
+        - pg_stat_statements
+        - slow queries
       related_resources:
         integrations:
           list: []
       alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
-      keywords:
-        - db
-        - database
-        - yb
-        - yugabyte
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors the activity and performance of YugabyteDB servers.
+          Monitor YugabyteDB nodes: SQL statements, connections, and the operations of the Master and the Tablet Server.
+
+          | Area | What you get |
+          |:---|:---|
+          | YSQL | Executed statements by type, the time they take, and used, active, and rejected connections. |
+          | YCQL | Executed statements by type, and the time they take. |
+          | Master | Requests of clients, schema changes, and the operations on the system catalog. |
+          | Tablet Server | Reads, writes, and the administration, backup, and copying of tablets. |
+          | Raft | Replication and leader election on the Master and the Tablet Server. |
+
+          The **Top Queries** and **Running Queries** Functions list the YSQL statements of a node.
         method_description: |
-          It sends HTTP requests to the YugabyteDB [metric endpoints](https://docs.yugabyte.com/preview/launch-and-manage/monitor-and-alert/metrics/#metric-endpoints).
+          Every data collection sends one HTTP request to a [Prometheus endpoint](https://docs.yugabyte.com/stable/launch-and-manage/monitor-and-alert/metrics/#metric-endpoints), `/prometheus-metrics`. A node has up to four servers with an endpoint of their own, and each of them needs a job:
 
-          It also provides `top-queries` and `running-queries` functions using `pg_stat_statements` and `pg_stat_activity` from YSQL.
-      default_behavior:
-        auto_detection:
-          description: |
-            By default, it detects YugabyteDB instances running on localhost.
-            On startup, it tries to collect metrics from:
+          | Server | Default port |
+          |:---|:---|
+          | Master | 7000 |
+          | Tablet Server | 9000 |
+          | YCQL | 12000 |
+          | YSQL | 13000 |
 
-            - http://127.0.0.1:7000/prometheus-metrics (Master)
-            - http://127.0.0.1:9000/prometheus-metrics (Tablet Server)
-            - http://127.0.0.1:12000/prometheus-metrics (YCQL)
-            - http://127.0.0.1:13000/prometheus-metrics (YSQL)
-        limits:
-          description: ""
-        performance_impact:
-          description: ""
-      additional_permissions:
-        description: |
-          The `top-queries` function requires the `pg_stat_statements` extension to be installed in the target database.
+          YugabyteDB resets the latency percentiles on the endpoint after every request. No Netdata chart uses them. If another tool reads them from the same server, end `url` with `/prometheus-metrics?reset_histograms=false`.
 
-          Viewing all running queries via `pg_stat_activity` may require elevated privileges (e.g., `pg_read_all_stats`).
-      multi_instance: true
+          The Functions are optional and use a YSQL connection, which you set in `functions.dsn`. Netdata opens it when someone first uses a Function, and only reads:
+
+          | Function | What Netdata reads for each request |
+          |:---|:---|
+          | Top Queries | [`pg_stat_statements`](https://docs.yugabyte.com/stable/launch-and-manage/monitor-and-alert/query-tuning/pg-stat-statements/) |
+          | Running Queries | [`pg_stat_activity`](https://docs.yugabyte.com/stable/explore/observability/pg-stat-activity/) |
       supported_platforms:
         include: []
         exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          The charts need no permissions. The Functions need a YSQL user with the `pg_read_all_stats` role. Without the role, they show `<insufficient privilege>` in place of the statements of other users, and in older versions, such as 2024.2, Top Queries returns an error.
+      default_behavior:
+        auto_detection:
+          description: |
+            The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates jobs automatically. The `net_listeners` discoverer matches the YugabyteDB processes that listen on these TCP ports of the host:
+
+            | Port | Job name |
+            |:---|:---|
+            | 7000 | `local_master` |
+            | 9000 | `local_tserver` |
+            | 12000 | `local_ycql` |
+            | 13000 | `local_ysql` |
+
+            The rule lives in `go.d/sd/net_listeners.conf`. It does not find servers on other ports or in containers with a network of their own. For these, and for the Functions, add a job of your own.
+        limits:
+          description: |
+            - A job monitors one server of one node. To monitor a whole cluster, create the jobs for each node.
+            - The Functions show only the node that `functions.dsn` connects to.
+            - There are no charts for single tables and tablets, storage, or replication lag.
+        performance_impact:
+          description: |
+            Every 5 seconds, each job sends one request. The replies of the Master and the Tablet Server are the largest: 1 to 2 MB in a new cluster, and more with every table. No chart uses the table metrics, and you can leave them out as in [Cluster with many tables](#cluster-with-many-tables).
+
+            The Master and the Tablet Server also have about 500 charts each, because every RPC operation has its own.
+
+            The Functions run a query only while someone has them open.
     setup:
       prerequisites:
-        list: []
+        list:
+          - title: Create a YSQL user
+            description: |
+              Needed only for the Functions, once per cluster. Run these statements as an administrator, for example with `ysqlsh -U yugabyte`. Replace `my-password` with a strong password:
+
+              ```sql
+              CREATE ROLE netdata WITH LOGIN PASSWORD 'my-password';
+              GRANT pg_read_all_stats TO netdata;
+              ```
+
+              A cluster without [authentication](https://docs.yugabyte.com/stable/secure/enable-authentication/authentication-ysql/) does not check the password, but the user must exist.
+
+              Check the user from the Netdata host:
+
+              ```bash
+              ysqlsh 'postgres://netdata@127.0.0.1:5433/yugabyte' -c 'SELECT count(*) FROM pg_stat_statements'
+              ```
       configuration:
         file:
           name: go.d/yugabytedb.conf
@@ -65,147 +119,178 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 5
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of a [Prometheus endpoint](https://docs.yugabyte.com/stable/launch-and-manage/monitor-and-alert/metrics/#metric-endpoints) of a YugabyteDB server. The Master, the Tablet Server, YCQL, and YSQL have one each.
               default_value: http://127.0.0.1:7000/prometheus-metrics
               required: true
               group: Target
+              detailed_description: |
+                Each server of a node has its own port:
+
+                | Server | URL with the default port |
+                |:---|:---|
+                | Master | `http://127.0.0.1:7000/prometheus-metrics` |
+                | Tablet Server | `http://127.0.0.1:9000/prometheus-metrics` |
+                | YCQL | `http://127.0.0.1:12000/prometheus-metrics` |
+                | YSQL | `http://127.0.0.1:13000/prometheus-metrics` |
+
+                The URL can have the [parameters of the endpoint](https://docs.yugabyte.com/stable/launch-and-manage/monitor-and-alert/metrics/#prometheus-endpoint-url-parameters), as in [Cluster with many tables](#cluster-with-many-tables). Keep the `# TYPE` lines: the collector needs them, so do not use `show_help=false`.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds. Connecting to YSQL for the Functions has the same limit.
               default_value: 1
               required: false
               group: Target
+              detailed_description: |
+                It is also the time limit for opening the YSQL connection of the Functions, and the default limit of their queries.
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication. YugabyteDB does not ask for one, but a reverse proxy in front of it can.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                To keep the password out of the configuration file, use a [secret reference](/src/collectors/SECRETS.md), for example `${env:YUGABYTEDB_PROXY_PASSWORD}`.
             - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
+              description: Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
+              detailed_description: |
+                The option applies to `url` only. For the Functions, add `sslrootcert` to `functions.dsn`.
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
             - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
+              description: HTTP method of the request. Leave empty to use `GET`.
               default_value: ""
               required: false
               group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to the request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Request
+              detailed_description: |
+                A map of header names and values:
+
+                ```yaml
+                headers:
+                  X-API-Key: ${env:YUGABYTEDB_PROXY_KEY}
+                ```
+            - name: body
+              description: Body of the request. YugabyteDB does not need one.
               default_value: ""
               required: false
               group: Request
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
+              description: Fail when the server answers with a redirect instead of following it.
               default_value: no
               required: false
               group: Request
             - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`. The server must support it.
               default_value: no
               required: false
               group: Request
 
             - name: functions.dsn
-              description: SQL DSN (required for query functions).
+              description: YSQL connection of the Functions, as a URL or as `key=value` pairs. Without it, the Functions return an error.
               default_value: ""
               required: false
               group: Functions
+              detailed_description: |
+                | Connection | Example |
+                |:---|:---|
+                | With TLS if the server has it, not verified | `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte` |
+                | With TLS, verified | `postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte?sslmode=verify-full&sslrootcert=/etc/ssl/yugabytedb-ca.crt` |
 
+                Percent-encode special characters in the user name and password: `p@ss` becomes `p%40ss`. For a password that comes from a [secret reference](/src/collectors/SECRETS.md#encoding-values-for-uris), `+urienc` does this for you.
+
+                The Functions show the whole node, so one job per node is enough, for example the YSQL one. Select this job as the **Instance** of the Function: other jobs answer `SQL DSN is not set`. Connect to the node itself and not to a load balancer, or every connection can show another node.
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
-              default_value: false
+              description: Disable the Top Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: Timeout of the Top Queries query, in seconds. Zero uses the job's `timeout`.
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of statements to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
-
             - name: functions.running_queries.disabled
-              description: Disable the [running-queries](#running-queries) function.
-              default_value: false
+              description: Disable the Running Queries Function.
+              default_value: no
               required: false
               group: Functions
             - name: functions.running_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: Timeout of the Running Queries query, in seconds. Zero uses the job's `timeout`.
               default_value: ""
               required: false
               group: Functions
             - name: functions.running_queries.limit
-              description: Maximum number of queries to return.
+              description: Maximum number of statements to return. Zero uses the default (500).
               default_value: 500
               required: false
               group: Functions
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 5
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
               default_value: ""
               required: false
               group: Virtual Node
@@ -222,573 +307,435 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
-              folding:
-                enabled: false
+              description: The four servers of a local node, with the default ports.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:7000/prometheus-metrics     # Master
-                    # url: http://127.0.0.1:9000/prometheus-metrics   # Tablet Server
-                    # url: http://127.0.0.1:12000/prometheus-metrics  # YCQL
-                    # url: http://127.0.0.1:13000/prometheus-metrics  # YSQL
-            - name: Top queries
-              description: Enable SQL query functions (YSQL).
-              config: |
-                jobs:
-                  - name: local
+                  - name: local_master
                     url: http://127.0.0.1:7000/prometheus-metrics
+
+                  - name: local_tserver
+                    url: http://127.0.0.1:9000/prometheus-metrics
+
+                  - name: local_ycql
+                    url: http://127.0.0.1:12000/prometheus-metrics
+
+                  - name: local_ysql
+                    url: http://127.0.0.1:13000/prometheus-metrics
+            - name: Top Queries and Running Queries
+              description: The Functions connect with the user from [Create a YSQL user](#create-a-ysql-user). The password comes from the `YUGABYTEDB_PASSWORD` environment variable of the Netdata service.
+              config: |
+                jobs:
+                  - name: local_ysql
+                    url: http://127.0.0.1:13000/prometheus-metrics
                     functions:
-                      dsn: postgres://yugabyte@127.0.0.1:5433/yugabyte?sslmode=disable
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+                      dsn: "postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte"
+            - name: Top Queries and Running Queries with verified TLS
+              description: The node uses TLS for YSQL. Copy the CA certificate of the cluster, `ca.crt`, to the Netdata host. The certificate of the node must include the host in `dsn`.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:7000/prometheus-metrics
-                    username: username
-                    password: password
+                  - name: local_ysql
+                    url: http://127.0.0.1:13000/prometheus-metrics
+                    functions:
+                      dsn: "postgres://netdata:${env+urienc:YUGABYTEDB_PASSWORD}@127.0.0.1:5433/yugabyte?sslmode=verify-full&sslrootcert=/etc/ssl/yugabytedb-ca.crt"
+            - name: Cluster with many tables
+              description: The empty `priority_regex` leaves the metrics of single tables out of the reply. The charts stay the same.
+              config: |
+                jobs:
+                  - name: local_master
+                    url: http://127.0.0.1:7000/prometheus-metrics?priority_regex=
+
+                  - name: local_tserver
+                    url: http://127.0.0.1:9000/prometheus-metrics?priority_regex=
             - name: HTTPS with self-signed certificate
-              description: NGINX with enabled HTTPS and self-signed certificate.
+              description: The server has a certificate in its `--webserver_certificate_file` flag, and you do not have the CA certificate. Netdata does not verify the server.
               config: |
                 jobs:
-                  - name: local
+                  - name: local_master
                     url: https://127.0.0.1:7000/prometheus-metrics
                     tls_skip_verify: yes
-            - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+            - name: HTTP authentication
+              description: The server is behind a reverse proxy that asks for a username and password.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:7000/prometheus-metrics
-                
-                  - name: remote
-                    url: http://192.0.2.1:7000/prometheus-metrics
+                  - name: node1_master
+                    url: https://yugabytedb.example.com/prometheus-metrics
+                    username: netdata
+                    password: "${env:YUGABYTEDB_PROXY_PASSWORD}"
+            - name: Multi-instance
+              description: The Tablet Servers of several nodes. Job names must be unique.
+              config: |
+                jobs:
+                  - name: node1_tserver
+                    url: http://203.0.113.10:9000/prometheus-metrics
+
+                  - name: node2_tserver
+                    url: http://203.0.113.11:9000/prometheus-metrics
+
+                  - name: node3_tserver
+                    url: http://203.0.113.12:9000/prometheus-metrics
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "scrape YugabyteDB metrics: Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing accepts connections at the address in `url`. The server is stopped, or it listens on another address or port.
+            fix: |
+              Check that the server is running, and set `url` to its address. YugabyteDB often listens on the address of the node and not on `127.0.0.1`: see the `--webserver_interface` and `--rpc_bind_addresses` flags of the server. If Netdata runs in a container, `127.0.0.1` is the container itself, not the host.
+          - error: "scrape YugabyteDB metrics: Get \"`url`\": context deadline exceeded"
+            cause: |
+              The server does not answer within `timeout`. A firewall drops the packets, or the server or the network is slow.
+            fix: |
+              Open the port for the Netdata host. If the server has many tables, make the reply smaller as in [Cluster with many tables](#cluster-with-many-tables). If it is still slow, raise `timeout`.
+          - error: "scrape YugabyteDB metrics: Get \"`url`\": EOF"
+            cause: |
+              `url` has a port that does not speak HTTP, such as an RPC port (7100 or 9100), 5433, or 9042. The message also appears when `url` starts with `https://` and the server does not use TLS, or the other way around.
+            fix: |
+              Set the port to 7000, 9000, 12000, or 13000, and use `https://` only if the server has a certificate in its `--webserver_certificate_file` flag. The `--secure` flag of `yugabyted` does not enable TLS here.
+          - error: "server '`url`' returned HTTP status code 404 (404 Not Found)"
+            cause: |
+              The path in `url` is wrong, or the port is that of the YugabyteDB UI, 15433.
+            fix: |
+              End `url` with `/prometheus-metrics`, with a hyphen, and set the port to 7000, 9000, 12000, or 13000.
+          - error: "server '`url`' returned HTTP status code 401 (401 Unauthorized)"
+            cause: |
+              A reverse proxy in front of the server asks for credentials.
+            fix: |
+              Set `username` and `password`, or `bearer_token_file`, as the proxy needs.
+          - error: "failed to parse prometheus metrics: invalid exposition format"
+            cause: |
+              `url` returns a web page instead of metrics. Most often it has no path.
+            fix: |
+              End `url` with `/prometheus-metrics`.
+          - error: "returned metrics aren't YugabyteDB metrics"
+            cause: |
+              `url` returns the metrics of another application.
+            fix: |
+              Set `url` to a YugabyteDB server, and end it with `/prometheus-metrics`.
+          - error: "no metrics collected"
+            cause: |
+              The reply of the server has no `# TYPE` lines, which the collector needs. The YSQL server of YugabyteDB 2.21.1, for example, never sends them.
+            fix: |
+              Remove `show_help=false` from `url`. If it is not there, set the `--export_help_and_type_in_prometheus_metrics` flag of the server to `true`, which is its default. A version that never sends the lines needs an upgrade.
+          - error: "tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            when: |
+              `url` starts with `https://`, or `functions.dsn` has `sslmode=verify-full`.
+            cause: |
+              The certificate of the server is signed by a CA that the Netdata host does not trust.
+            fix: |
+              Copy the CA certificate to the Netdata host, where the `netdata` user can read it. Set `tls_ca` to its path for `url`, or add `&sslrootcert=/etc/ssl/yugabytedb-ca.crt` to `functions.dsn`.
+          - error: "initialize Prometheus client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist, cannot be read, or is not a PEM file. The message names the file.
+            fix: |
+              Correct the path, or convert the file to PEM. Then restart Netdata: the job does not try again by itself.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            when: |
+              The job has a secret reference, such as `${env:YUGABYTEDB_PASSWORD}`.
+            cause: |
+              The job failed for another reason on this list. Netdata hides the message, because it could contain the secret.
+            fix: |
+              To see the full message, copy the job under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason. If Netdata cannot read the secret itself, see [secrets management](/src/collectors/SECRETS.md#troubleshooting).
+          - error: "SQL DSN is not set"
+            when: |
+              Someone opens a Function. It starts with the first job by name, such as `local_master`.
+            cause: |
+              The selected job has no `functions.dsn`. Automatically detected jobs never have it.
+            fix: |
+              In the **Instance** list of the Function, select the job with `functions.dsn`. If there is none, add it as in [Top Queries and Running Queries](#top-queries-and-running-queries). With the name `local_ysql`, it replaces the detected one.
+          - error: "failed to connect to `user=netdata database=yugabyte`: `address`: dial error: dial tcp `address`: connect: connection refused"
+            when: |
+              Someone opens a Function.
+            cause: |
+              Nothing accepts connections at the address in `functions.dsn`.
+            fix: |
+              Set it to the YSQL address of the node. The default port is 5433. YugabyteDB often listens on the address of the node and not on `127.0.0.1`: see the `--pgsql_proxy_bind_address` flag of the Tablet Server.
+          - error: "FATAL: password authentication failed for user `user` (SQLSTATE 28P01)"
+            when: |
+              Someone opens a Function.
+            cause: |
+              The user in `functions.dsn` does not exist, or its password is wrong or missing.
+            fix: |
+              Check the user with the last step of [Create a YSQL user](#create-a-ysql-user), and correct `functions.dsn`.
+          - error: "FATAL: role `user` does not exist (SQLSTATE 28000)"
+            when: |
+              Someone opens a Function.
+            cause: |
+              The cluster has no user with the name in `functions.dsn`. This is the message of a cluster without authentication.
+            fix: |
+              [Create a YSQL user](#create-a-ysql-user), or correct the name.
+          - error: "FATAL: no pg_hba.conf entry for host `address`, user `user`, database `database`, no encryption (SQLSTATE 28000)"
+            when: |
+              Someone opens a Function.
+            cause: |
+              YSQL accepts only connections with TLS, and `functions.dsn` has `sslmode=disable`.
+            fix: |
+              Remove `sslmode=disable`, or use `sslmode=verify-full` with `sslrootcert`.
+          - error: "tls error: server refused TLS connection"
+            when: |
+              Someone opens a Function.
+            cause: |
+              YSQL does not use TLS, and `sslmode` in `functions.dsn` requires it.
+            fix: |
+              Remove `sslmode` from `functions.dsn`. If the message comes with a second error, such as a wrong password, that one is the reason: Netdata tries with TLS first, and then without it.
+          - error: "invalid DSN: percent-encode special characters in a URL, quote a keyword value that contains spaces"
+            when: |
+              Someone opens a Function.
+            cause: |
+              `functions.dsn` is not a valid connection string. Most often, the password has a character with a special meaning.
+            fix: |
+              In a URL, percent-encode it, for example `%` as `%25`, `/` as `%2F`, and `@` as `%40`. For a secret reference, use `+urienc`, as in `${env+urienc:YUGABYTEDB_PASSWORD}`.
+          - error: "invalid DSN: open `path`: no such file or directory"
+            when: |
+              Someone opens a Function.
+            cause: |
+              The CA certificate in the `sslrootcert` parameter of `functions.dsn` does not exist on the Netdata host.
+            fix: |
+              Copy the CA certificate of the cluster to that path, or correct the path. The `netdata` user must be able to read the file.
+          - error: "cannot connect; the error is not shown because the DSN looks malformed"
+            when: |
+              Someone opens a Function.
+            cause: |
+              Netdata cannot connect, and a part of the password is probably in the place of the host in `functions.dsn`. Netdata hides the original message, because it could contain the password.
+            fix: |
+              Percent-encode special characters in the user name and password. Most often it is `@`, which becomes `%40`.
+          - error: "the pg_stat_statements extension is not installed in this database (run 'CREATE EXTENSION pg_stat_statements')"
+            when: |
+              Someone opens Top Queries.
+            cause: |
+              The database in `functions.dsn` does not have the extension, which YugabyteDB installs in every database by default.
+            fix: |
+              Connect to that database as an administrator, and run:
+
+              ```sql
+              CREATE EXTENSION pg_stat_statements;
+              ```
+          - error: "ERROR: permission denied for schema `schema` (SQLSTATE 42501)"
+            when: |
+              Someone opens Top Queries.
+            cause: |
+              An administrator created the `pg_stat_statements` extension in a schema of its own, and the user in `functions.dsn` has no access to that schema.
+            fix: |
+              Connect to the database in `functions.dsn` as an administrator, and run this with the schema from the message, here `monitoring`:
+
+              ```sql
+              GRANT USAGE ON SCHEMA monitoring TO netdata;
+              ```
+          - error: "query timed out"
+            when: |
+              Someone opens a Function.
+            cause: |
+              The node did not answer in time. The limit is the `timeout` of the job, 1 second by default.
+            fix: |
+              Set `functions.top_queries.timeout` or `functions.running_queries.timeout`, for example to `5`.
+          - error: "ERROR: Insufficient privilege to read this query detail. (SQLSTATE XX000)"
+            when: |
+              Someone opens Top Queries. YugabyteDB 2024.2 returns this error, and 2025.2 does not.
+            cause: |
+              The user in `functions.dsn` cannot read the statistics of other users.
+            fix: |
+              ```sql
+              GRANT pg_read_all_stats TO netdata;
+              ```
+          - error: "The Functions show `<insufficient privilege>` in place of statements"
+            cause: |
+              The user in `functions.dsn` sees only its own statements.
+            fix: |
+              ```sql
+              GRANT pg_read_all_stats TO netdata;
+              ```
     functions:
       description: |
-        This collector exposes real-time functions for interactive troubleshooting in the Live tab.
+        Find the YSQL statements that load a node, and the ones that run right now, without leaving Netdata.
       list:
         - id: top-queries
           name: Top Queries
           description: |
-            Retrieves aggregated query statistics from the PostgreSQL-compatible [pg_stat_statements](https://docs.yugabyte.com/preview/explore/query-1-performance/pg-stat-statements/) extension in YSQL.
+            Lists the YSQL statements that used the most time on the node, with the number of executions, times, and rows. Use it to find slow or frequent statements.
 
-            This function queries the `pg_stat_statements` view which tracks execution statistics for all SQL statements executed on the YSQL layer. It provides timing metrics, execution counts, and row statistics for each unique query pattern.
-
-            Use cases:
-            - Identify slow queries consuming excessive total execution time
-            - Find high-frequency queries that may benefit from optimization
-            - Analyze query patterns by database and user
-
-            Query text is truncated at 4096 characters for display purposes.
+            The numbers cover the time since the statistics of this node were last reset, for example with `pg_stat_statements_reset()`. The time picker of the dashboard does not change this period. Statement text is cut at 4096 bytes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the YugabyteDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
-              name: Filter By
-              description: Select the primary sort column. Options include total time, mean time, max time, calls, and rows. Defaults to total time to focus on most resource-intensive queries.
+              name: Sort By
+              description: The column that ranks the statements. Up to `functions.top_queries.limit` statements are returned. On YugabyteDB 2025.1 and later, the choices name the day of the last reset with the results, such as `Total Time, since 2026-12-20`.
               type: select
               required: true
               default: totalTime
-              options: []
+              options:
+                - {id: calls, name: "Calls, since last reset"}
+                - {id: totalTime, name: "Total Time, since last reset", default: true}
+                - {id: meanTime, name: "Mean Time, since last reset"}
+                - {id: maxTime, name: "Max Time, since last reset"}
+                - {id: rows, name: "Rows Returned, since last reset"}
           returns:
-            description: Aggregated query statistics from `pg_stat_statements`. Each row represents a unique query pattern with cumulative metrics across all executions.
+            description: One row per statement, database, and user. Statements that differ only in their values are one statement.
             columns:
-              - name: Query ID
+              - name: queryId
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Internal hash identifier for the normalized query pattern.
-              - name: Query
+                description: "Identifier of the statement. Statements that differ only in their values have the same one."
+              - name: query
                 type: string
                 unit: ""
-                description: Normalized SQL query text with literals replaced by parameter placeholders. Truncated to 4096 characters.
-              - name: Database
+                description: "Text of the statement, with `$1`, `$2`, and so on in place of the values."
+              - name: database
                 type: string
                 unit: ""
-                description: Database name where the query was executed. Useful for multi-database workload analysis.
-              - name: User
+                description: "Database where the statement ran."
+              - name: user
                 type: string
                 unit: ""
-                description: YSQL user who executed the query. Useful for identifying workload by user or application.
-              - name: Calls
+                description: "YSQL user that ran the statement."
+              - name: calls
                 type: integer
                 unit: ""
-                description: Total number of times this query pattern has been executed. High values indicate frequently run queries.
-              - name: Total Time
+                description: "How many times the statement ran."
+              - name: totalTime
                 type: duration
                 unit: "milliseconds"
-                description: Cumulative execution time across all calls. Primary metric for identifying resource-intensive queries.
-              - name: Mean Time
+                description: "Time of all executions together."
+              - name: meanTime
                 type: duration
                 unit: "milliseconds"
-                description: Average execution time per call. Compare with total time to distinguish slow queries from frequently called ones.
-              - name: Min Time
-                type: duration
-                unit: "milliseconds"
-                visibility: hidden
-                description: Minimum execution time observed for this query pattern.
-              - name: Max Time
+                description: "Average time of an execution."
+              - name: minTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: Maximum execution time observed. Large gaps between min and max may indicate parameter sensitivity or lock contention.
-              - name: Rows
+                description: "Time of the fastest execution."
+              - name: maxTime
+                type: duration
+                unit: "milliseconds"
+                visibility: hidden
+                description: "Time of the slowest execution."
+              - name: rows
                 type: integer
                 unit: ""
-                description: Total number of rows retrieved or affected by the query across all executions.
-              - name: Stddev Time
+                description: "Rows that all executions returned or changed."
+              - name: stddevTime
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
-                description: Standard deviation of execution times. High values indicate inconsistent query performance.
+                description: "How much the time of the executions varies (standard deviation)."
           performance: |
-            Queries the `pg_stat_statements` view via YSQL connection:<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `functions.top_queries.timeout` to limit how long the query can run
+            Every request reads the `pg_stat_statements` view of the node. It runs only while the Function is open.
           security: |
-            Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only
+            Most statements show `$1` in place of their values. Some, such as `SET`, keep them, and the text always shows the names of tables and columns. To turn the Function off, set `functions.top_queries.disabled`.
           prerequisites:
             list:
-              - title: Enable pg_stat_statements extension
+              - title: Connect the Functions to the node
                 description: |
-                  The `pg_stat_statements` extension must be installed in the target YSQL database.
-
-                  1. Install the extension:
-
-                     ```sql
-                     CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
-                     ```
-
-                  2. Verify access:
-
-                     ```sql
-                     SELECT * FROM pg_stat_statements LIMIT 1;
-                     ```
-
-                  :::info
-
-                  - The extension tracks statistics for all SQL statements executed
-                  - Statistics can be reset with `SELECT pg_stat_statements_reset()`
-                  - YugabyteDB uses PostgreSQL-compatible extensions
-
-                  :::
+                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries). Then select that job as the **Instance** of the Function.
           availability: |
-            Available when:<br/>• The collector has successfully connected to YSQL<br/>• The `pg_stat_statements` extension is installed<br/>• Returns HTTP 503 if the SQL connection cannot be established or extension is not installed<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect for the first time, the `pg_stat_statements` extension is not found, or the Function is turned off, HTTP 500 when the query or a later connection fails, and HTTP 504 when it takes longer than `functions.top_queries.timeout`.
           require_cloud: true
         - id: running-queries
           name: Running Queries
           description: |
-            Retrieves currently executing statements from the PostgreSQL-compatible [pg_stat_activity](https://www.postgresql.org/docs/current/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW) view in YSQL.
+            Lists the YSQL statements that are running now on the node, the longest first. Use it to find a statement that is stuck or runs for too long, and transactions that stay open.
 
-            This function queries `pg_stat_activity` to show all non-idle backend processes with their current query, state, and timing information. It excludes idle connections to focus on active workload.
-
-            Use cases:
-            - Identify long-running queries that may need investigation
-            - Monitor active connections and their current state
-            - Investigate blocked or waiting queries
-
-            Query text is truncated at 4096 characters for display purposes.
+            The list also has the statement that Netdata runs to get it, and internal processes of YSQL. Statement text is cut at 4096 bytes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the YugabyteDB collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
-              name: Filter By
-              description: Select the primary sort column. Defaults to elapsed time to focus on longest-running queries.
+              name: Sort By
+              description: The column that ranks the statements. Up to `functions.running_queries.limit` statements are returned.
               type: select
               required: true
               default: elapsedMs
-              options: []
+              options:
+                - {id: elapsedMs, name: Running queries by Elapsed Time, default: true}
           returns:
-            description: Currently running SQL statements from `pg_stat_activity`. Each row represents an active backend process with its current query and execution context.
+            description: One row per YSQL process that is not idle.
             columns:
-              - name: PID
+              - name: pid
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Backend process ID. Can be used with pg_terminate_backend() to cancel a query.
-              - name: Query
+                description: "Process that runs the statement. To stop the statement, run `SELECT pg_cancel_backend(pid)` with this value on the same node."
+              - name: query
                 type: string
                 unit: ""
-                description: The SQL statement currently being executed. Truncated to 4096 characters.
-              - name: Database
+                description: "Text of the statement, with its values. Empty for internal processes."
+              - name: database
                 type: string
                 unit: ""
-                description: Database name the backend is connected to.
-              - name: User
+                description: "Database of the connection."
+              - name: user
                 type: string
                 unit: ""
-                description: YSQL user name of the backend process.
-              - name: State
+                description: "YSQL user of the connection."
+              - name: state
                 type: string
                 unit: ""
-                description: Current state of the backend (active, idle in transaction, fastpath function call, etc.).
-              - name: Wait Event Type
-                type: string
-                unit: ""
-                visibility: hidden
-                description: Type of event the backend is waiting for (Lock, LWLock, IO, etc.). Null if not waiting.
-              - name: Wait Event
+                description: "State of the connection, for example `active` or `idle in transaction`. In the second case, `query` is the last statement of the open transaction."
+              - name: waitEventType
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Specific wait event name. Useful for diagnosing lock contention or I/O bottlenecks.
-              - name: Application
+                description: "Kind of event that the process waits for."
+              - name: waitEvent
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Application name set by the client connection. Useful for identifying which application is running the query.
-              - name: Client Address
+                description: "Event that the process waits for."
+              - name: application
                 type: string
                 unit: ""
                 visibility: hidden
-                description: IP address of the client connection.
-              - name: Query Start
+                description: "Name that the client set in `application_name`."
+              - name: clientAddress
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Timestamp when the current query began execution.
-              - name: Elapsed
+                description: "IP address of the client."
+              - name: queryStart
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "When the statement started, in the time zone of the YSQL session."
+              - name: elapsedMs
                 type: duration
                 unit: "milliseconds"
-                description: Time elapsed since the query started. High values indicate long-running queries that may need investigation.
+                description: "Time since the statement started. For `idle in transaction`, it includes the time after the statement ended."
           performance: |
-            Queries the `pg_stat_activity` view via YSQL connection:<br/>• Returns only non-idle connections to reduce result size<br/>• Default limit of 500 rows balances completeness with performance<br/>• Use `functions.running_queries.timeout` to limit how long the query can run
+            Every request reads the `pg_stat_activity` view of the node. It runs only while the Function is open.
           security: |
-            Query text may contain unmasked literal values including potentially sensitive data:<br/>• Personal information in WHERE clauses or INSERT values<br/>• Business data embedded in queries<br/>• Access should be restricted to authorized personnel only
+            Statements show their values, which can be personal data. To turn the Function off, set `functions.running_queries.disabled`.
           prerequisites:
             list:
-              - title: Grant access to all queries (optional)
+              - title: Connect the Functions to the node
                 description: |
-                  By default, users can only see their own queries in `pg_stat_activity`. To view all users' queries, grant the `pg_read_all_stats` role:
-
-                  ```sql
-                  GRANT pg_read_all_stats TO your_user;
-                  ```
-
-                  :::info
-
-                  - The `yugabyte` superuser can see all queries by default
-                  - Without elevated privileges, only the user's own queries are visible
-                  - Idle connections are filtered out from results
-
-                  :::
+                  [Create a YSQL user](#create-a-ysql-user), and set `functions.dsn` as in [Top Queries and Running Queries](#top-queries-and-running-queries). Then select that job as the **Instance** of the Function.
           availability: |
-            Available when:<br/>• The collector has successfully connected to YSQL<br/>• Returns HTTP 503 if the SQL connection cannot be established<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
+            Needs `functions.dsn`. A request returns HTTP 400 without it, HTTP 503 when Netdata cannot connect for the first time or the Function is turned off, HTTP 500 when the query or a later connection fails, and HTTP 504 when it takes longer than `functions.running_queries.timeout`.
           require_cloud: true
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        - A job has only the charts of the server it monitors.
+        - Latency charts show how much time the server spent on an operation or a statement in each second, for all requests together. To get the average time of one request, divide the latency by the number of operations or statements.
+        - In traffic charts, `received` is the size of the requests that the server got, and `sent` is the size of its responses.
+        - An RPC service that is not in this list, for example from a newer version of YugabyteDB, gets the same three charts as the others.
       availability: []
       scopes:
-        - name: Master Client operations (Master)
-          description: Metrics tracking latency and counts of Master Client RPC operations.
-          labels:
-            - name: operation
-              description: The specific MasterClient RPC operation name.
-          metrics:
-            - name: yugabytedb.master_client_operations
-              description: Master Client Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_client_operations_latency
-              description: Master Client Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-        - name: Master DDL operations
-          description: Metrics tracking Data Definition Language (DDL) operations performed on the Master server.
-          labels:
-            - name: operation
-              description: The specific DDL operation handler name.
-          metrics:
-            - name: yugabytedb.master_ddl_operations
-              description: Master DDL Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_ddl_operations_latency
-              description: Master DDL Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-        - name: TabletServerService (Master)
-          description: Metrics tracking latency and counts of TabletServer RPC operations on the Master server.
-          labels:
-            - name: op
-              description: The specific TabletServer RPC operation name.
-          metrics:
-            - name: yugabytedb.master_tabletserverservice_operations
-              description: Master TabletServerService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_tabletserverservice_operations_latency
-              description: Master TabletServerService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.master_tabletserverservice_traffic
-              description: Master TabletServerService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: PgClientService (Master)
-          description: Metrics tracking latency and counts of PostgreSQL client service RPC operations on the Master server.
-          labels:
-            - name: operation
-              description: The specific PgClientService RPC operation name that handles PostgreSQL protocol requests and responses.
-          metrics:
-            - name: yugabytedb.master_pgclientservice_operations
-              description: Master PgClientService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_pgclientservice_operations_latency
-              description: Master PgClientService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.master_pgclientservice_traffic
-              description: Master PgClientService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: RemoteBootstrapService (Master)
-          description: Metrics tracking latency and counts of RemoteBootstrap RPC operations on the Master server.
-          labels:
-            - name: operation
-              description: The specific RemoteBootstrap RPC operation name.
-          metrics:
-            - name: yugabytedb.master_remotebootstrapservice_operations
-              description: Master RemoteBootstrapService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_remotebootstrapservice_operations_latency
-              description: Master RemoteBootstrapService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.master_remotebootstrapservice_traffic
-              description: Master RemoteBootstrapService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: Raft operations (Master)
-          description: Metrics tracking latency and counts of Raft consensus protocol operations on the Master server.
-          labels:
-            - name: operation
-              description: The specific Raft protocol operation name.
-          metrics:
-            - name: yugabytedb.master_consensus_operations
-              description: Master Consensus Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.master_consensus_operations_latency
-              description: Master Consensus Operations Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.master_consensus_traffic
-              description: Master Consensus Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: TabletServerService (Tablet Server)
-          description: Metrics tracking latency and counts of TabletServer RPC operations on the Tablet server.
-          labels:
-            - name: op
-              description: The specific TabletServer RPC operation name.
-          metrics:
-            - name: yugabytedb.tserver_tabletserverservice_operations
-              description: TServer TabletServerService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_tabletserverservice_operations_latency
-              description: TServer TabletServerService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_tabletserverservice_traffic
-              description: TServer TabletServerService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: TabletServerAdminService (Tablet Server)
-          description: Metrics tracking latency and counts of TabletServerAdmin RPC operations on the Tablet server.
-          labels:
-            - name: op
-              description: The specific TabletServerAdmin RPC operation name.
-          metrics:
-            - name: yugabytedb.tserver_tabletserveradminservice_operations
-              description: TServer TabletServerAdminService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_tabletserveradminservice_operations_latency
-              description: TServer TabletServerAdminService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_tabletserveradminservice_traffic
-              description: TServer TabletServerAdminService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: TabletServerBackupService (Tablet Server)
-          description: Metrics tracking latency and counts of TabletServerBackup RPC operations on the Tablet server.
-          labels:
-            - name: op
-              description: The specific TabletServerBackup RPC operation name.
-          metrics:
-            - name: yugabytedb.tserver_tabletserverbackupservice_operations
-              description: TServer TabletServerBackupService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_tabletserverbackupservice_operations_latency
-              description: TServer TabletServerBackupService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_tabletserverbackupservice_traffic
-              description: TServer TabletServerBackupService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: PgClientService (Tablet Server)
-          description: Metrics tracking latency and counts of PostgreSQL client service RPC operations on the Tablet server.
-          labels:
-            - name: operation
-              description: The specific PgClientService RPC operation name that handles PostgreSQL protocol requests and responses.
-          metrics:
-            - name: yugabytedb.tserver_pgclientservice_operations
-              description: TServer PgClientService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_pgclientservice_operations_latency
-              description: TServer PgClientService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_pgclientservice_traffic
-              description: TServer PgClientService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: RemoteBootstrapService (Tablet Server)
-          description: Metrics tracking latency and counts of RemoteBootstrap RPC operations on the Tablet server.
-          labels:
-            - name: operation
-              description: The specific RemoteBootstrap RPC operation name.
-          metrics:
-            - name: yugabytedb.tserver_remotebootstrapservice_operations
-              description: TServer RemoteBootstrapService Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_remotebootstrapservice_operations_latency
-              description: TServer RemoteBootstrapService Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_remotebootstrapservice_traffic
-              description: TServer RemoteBootstrapService Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: Raft operations (Tablet Server)
-          description: Metrics tracking latency and counts of Raft consensus protocol operations on the Tablet server.
-          labels:
-            - name: operation
-              description: The specific Raft protocol operation name.
-          metrics:
-            - name: yugabytedb.tserver_consensus_operations
-              description: TServer Consensus Operations
-              unit: ops/s
-              chart_type: line
-              dimensions:
-                - name: operations
-            - name: yugabytedb.tserver_consensus_operations_latency
-              description: TServer Consensus Operations Operations Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-            - name: yugabytedb.tserver_consensus_traffic
-              description: TServer Consensus Traffic
-              unit: bytes/s
-              chart_type: area
-              dimensions:
-                - name: received
-                - name: sent
-        - name: SQL Statements (YCQL)
-          description: Metrics tracking latency and counts of SQL statements on the YCQL server.
-          labels:
-            - name: statement
-              description: The specific SQL statement name.
-          metrics:
-            - name: yugabytedb.ycql_sql_statements
-              description: YCQL SQL Statements
-              unit: statements/s
-              chart_type: line
-              dimensions:
-                - name: statements
-            - name: yugabytedb.yCql_sql_statements_latency
-              description: YCQL SQL Statements Latency
-              unit: microseconds
-              chart_type: line
-              dimensions:
-                - name: latency
-        - name: YSQL server
-          description: Metrics tracking connections on the YSQL server.
+        - name: global
+          description: These metrics refer to the YSQL server of the node.
           labels: []
           metrics:
             - name: yugabytedb.ysql_connection_usage
@@ -816,11 +763,11 @@ modules:
               chart_type: line
               dimensions:
                 - name: over_limit
-        - name: SQL Statements (YSQL)
-          description: Metrics tracking latency and counts of SQL statements on the YSQL server.
+        - name: YSQL statement
+          description: A type of YSQL statement.
           labels:
             - name: statement
-              description: The specific SQL statement name.
+              description: Type of the statement, for example `SelectStmt`, `InsertStmt`, or `OtherStmts`.
           metrics:
             - name: yugabytedb.ysql_sql_statements
               description: YSQL SQL Statements
@@ -834,3 +781,332 @@ modules:
               chart_type: line
               dimensions:
                 - name: latency
+        - name: YCQL statement
+          description: A type of YCQL statement.
+          labels:
+            - name: statement
+              description: Type of the statement, for example `SelectStmt`, `InsertStmt`, or `OtherStmts`.
+          metrics:
+            - name: yugabytedb.ycql_sql_statements
+              description: YCQL SQL Statements
+              unit: statements/s
+              chart_type: line
+              dimensions:
+                - name: statements
+            - name: yugabytedb.ycql_sql_statements_latency
+              description: YCQL SQL Statements Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+        - name: client operation (Master)
+          description: A request of a client to the Master, such as the search for the tablets of a table.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `GetTableLocations`.
+          metrics:
+            - name: yugabytedb.master_client_operations
+              description: Master Client Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_client_operations_latency
+              description: Master Client Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+        - name: DDL operation (Master)
+          description: A request to the Master to read or change the schema.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `CreateTable`.
+          metrics:
+            - name: yugabytedb.master_ddl_operations
+              description: Master DDL Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_ddl_operations_latency
+              description: Master DDL Operations Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+        - name: TabletServerService operation (Master)
+          description: A read, a write, or another operation on the system catalog, which the Master stores.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `Write` or `Read`.
+          metrics:
+            - name: yugabytedb.master_tabletserverservice_operations
+              description: Master TabletServerService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_tabletserverservice_operations_latency
+              description: Master TabletServerService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.master_tabletserverservice_traffic
+              description: Master TabletServerService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: PgClientService operation (Master)
+          description: A request of YSQL to the Master.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `Perform` or `OpenTable`.
+          metrics:
+            - name: yugabytedb.master_pgclientservice_operations
+              description: Master PgClientService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_pgclientservice_operations_latency
+              description: Master PgClientService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.master_pgclientservice_traffic
+              description: Master PgClientService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: RemoteBootstrapService operation (Master)
+          description: A step in the copying of the system catalog to another Master.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `FetchData`.
+          metrics:
+            - name: yugabytedb.master_remotebootstrapservice_operations
+              description: Master RemoteBootstrapService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_remotebootstrapservice_operations_latency
+              description: Master RemoteBootstrapService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.master_remotebootstrapservice_traffic
+              description: Master RemoteBootstrapService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: Raft operation (Master)
+          description: An operation of the Raft protocol, which replicates the system catalog and elects the leader.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `UpdateConsensus`.
+          metrics:
+            - name: yugabytedb.master_consensus_operations
+              description: Master Consensus Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.master_consensus_operations_latency
+              description: Master Consensus Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.master_consensus_traffic
+              description: Master Consensus Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: TabletServerService operation (Tablet Server)
+          description: A read, a write, or another operation on the tablets of the node.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `Write` or `Read`.
+          metrics:
+            - name: yugabytedb.tserver_tabletserverservice_operations
+              description: TServer TabletServerService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_tabletserverservice_operations_latency
+              description: TServer TabletServerService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_tabletserverservice_traffic
+              description: TServer TabletServerService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: PgClientService operation (Tablet Server)
+          description: A request of YSQL to the Tablet Server.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `Perform` or `OpenTable`.
+          metrics:
+            - name: yugabytedb.tserver_pgclientservice_operations
+              description: TServer PgClientService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_pgclientservice_operations_latency
+              description: TServer PgClientService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_pgclientservice_traffic
+              description: TServer PgClientService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: ThinClientService operation (Tablet Server)
+          description: An operation of `ThinClientService`. YugabyteDB 2026.1 has this service, and 2025.2 does not.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `Perform` or `OpenTable`.
+          metrics:
+            - name: yugabytedb.tserver_thinclientservice_operations
+              description: TServer ThinClientService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_thinclientservice_operations_latency
+              description: TServer ThinClientService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_thinclientservice_traffic
+              description: TServer ThinClientService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: TabletServerAdminService operation (Tablet Server)
+          description: An operation that manages the tablets of the node.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `CreateTablet` or `DeleteTablet`.
+          metrics:
+            - name: yugabytedb.tserver_tabletserveradminservice_operations
+              description: TServer TabletServerAdminService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_tabletserveradminservice_operations_latency
+              description: TServer TabletServerAdminService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_tabletserveradminservice_traffic
+              description: TServer TabletServerAdminService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: TabletServerBackupService operation (Tablet Server)
+          description: An operation on the snapshots of the tablets.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `TabletSnapshotOp`.
+          metrics:
+            - name: yugabytedb.tserver_tabletserverbackupservice_operations
+              description: TServer TabletServerBackupService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_tabletserverbackupservice_operations_latency
+              description: TServer TabletServerBackupService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_tabletserverbackupservice_traffic
+              description: TServer TabletServerBackupService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: RemoteBootstrapService operation (Tablet Server)
+          description: A step in the copying of a tablet to another node.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `FetchData`.
+          metrics:
+            - name: yugabytedb.tserver_remotebootstrapservice_operations
+              description: TServer RemoteBootstrapService Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_remotebootstrapservice_operations_latency
+              description: TServer RemoteBootstrapService Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_remotebootstrapservice_traffic
+              description: TServer RemoteBootstrapService Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent
+        - name: Raft operation (Tablet Server)
+          description: An operation of the Raft protocol, which replicates the tablets and elects the leader.
+          labels:
+            - name: operation
+              description: Name of the operation, for example `UpdateConsensus`.
+          metrics:
+            - name: yugabytedb.tserver_consensus_operations
+              description: TServer Consensus Operations
+              unit: ops/s
+              chart_type: line
+              dimensions:
+                - name: operations
+            - name: yugabytedb.tserver_consensus_operations_latency
+              description: TServer Consensus Operation Latency
+              unit: microseconds
+              chart_type: line
+              dimensions:
+                - name: latency
+            - name: yugabytedb.tserver_consensus_traffic
+              description: TServer Consensus Traffic
+              unit: bytes/s
+              chart_type: area
+              dimensions:
+                - name: received
+                - name: sent

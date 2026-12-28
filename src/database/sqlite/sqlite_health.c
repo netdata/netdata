@@ -1422,11 +1422,18 @@ done:
 #define SQL_GET_ALARM_ID                                                                                               \
     "SELECT alarm_id, health_log_id FROM health_log WHERE host_id = @host_id AND chart = @chart AND name = @name"
 
+// unit tests only: called at the start of every lookup; NULL otherwise
+void (*sql_get_alarm_id_test_hook)(RRDHOST *host) = NULL;
+
 uint32_t sql_get_alarm_id(RRDHOST *host, STRING *chart, STRING *name, uint32_t *next_event_id)
 {
     sqlite3_stmt *res = NULL;
     uint32_t alarm_id = 0;
     uint64_t health_log_id = 0;
+
+    void (*test_hook)(RRDHOST *) = __atomic_load_n(&sql_get_alarm_id_test_hook, __ATOMIC_ACQUIRE);
+    if (unlikely(test_hook))
+        test_hook(host);
 
     if (!PREPARE_STATEMENT(db_meta, SQL_GET_ALARM_ID, &res))
         return alarm_id;

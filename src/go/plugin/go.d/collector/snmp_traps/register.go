@@ -15,13 +15,19 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/reversedns"
 )
 
+// A trap job can fail to start for a reason that passes, such as a full disk that
+// refuses the SNMPv3 engine state or a UDP port that is still in use. Without a
+// retry it receives nothing until someone restarts it.
+const autoDetectionRetry = 60 // seconds
+
 // Creator constructs registration with explicit SNMP-family dependencies.
 func Creator(deviceStore *ddsnmp.DeviceStore, topologyEnricher *snmptopology.TrapEnrichmentHandle, reverseDNS *reversedns.Resolver) collectorapi.Creator {
 	services := requiredPluginServices("Creator", deviceStore, topologyEnricher, reverseDNS)
 	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 1,
+			UpdateEvery:        1,
+			AutoDetectionRetry: autoDetectionRetry,
 		},
 		CreateV2: func() collectorapi.CollectorV2 {
 			services.primeCatalog()

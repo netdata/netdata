@@ -9,6 +9,12 @@
 
 include_guard()
 
+# The decoder and snapshot tests also build with apps.plugin disabled.
+if(OS_LINUX)
+    set(JVM_DIR src/collectors/apps.plugin/jvm)
+    set(JVM_SNAPSHOT_SOURCES ${JVM_DIR}/snapshot.c ${JVM_DIR}/protocol.c)
+endif()
+
 if(ENABLE_PLUGIN_APPS)
     set(APPS_PLUGIN_FILES
             src/collectors/apps.plugin/apps_plugin.c
@@ -53,6 +59,32 @@ if(ENABLE_PLUGIN_APPS)
     endif()
 
     add_executable(apps.plugin ${APPS_PLUGIN_FILES})
+
+    if(OS_LINUX)
+        add_executable(apps-jvm-reader
+                ${JVM_DIR}/reader.c ${JVM_DIR}/protocol.c ${JVM_DIR}/perfdata.c)
+        target_compile_definitions(apps-jvm-reader PRIVATE NETDATA_JVM_READER)
+        set(JVM_ACQUISITION_SOURCES
+                ${JVM_SNAPSHOT_SOURCES}
+                ${JVM_DIR}/supervisor.c
+                ${JVM_DIR}/broker.c
+                ${JVM_DIR}/source.c)
+
+        set(JVM_PLUGIN_SOURCES
+                ${JVM_ACQUISITION_SOURCES}
+                ${JVM_DIR}/discovery.c
+                ${JVM_DIR}/launch.c
+                ${JVM_DIR}/identity.c
+                ${JVM_DIR}/publisher.c
+                ${JVM_DIR}/function.c)
+        target_sources(apps.plugin PRIVATE ${JVM_PLUGIN_SOURCES})
+        target_compile_definitions(apps.plugin PRIVATE NETDATA_APPS_JVM NETDATA_JVM_INSTALLED)
+        add_dependencies(apps.plugin apps-jvm-reader)
+        install(TARGETS apps-jvm-reader
+                RUNTIME DESTINATION ${PLUGINS_DEST}
+                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
+                COMPONENT plugin-apps)
+    endif()
 
     target_link_libraries(apps.plugin libnetdata
             "$<$<BOOL:${CAP_FOUND}>:PkgConfig::CAP>"

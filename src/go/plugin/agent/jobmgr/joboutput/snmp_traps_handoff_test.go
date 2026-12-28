@@ -45,8 +45,7 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 		{name: "new port", changePort: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logDir := t.TempDir()
-			t.Setenv("NETDATA_LOG_DIR", logDir)
+			logDir := withTrapLogDir(t)
 			controller, graph, _, _, _ := newDynCfgJobTestHarness(t)
 			creator := snmp_traps.Creator(ddsnmp.NewDeviceStore(), snmptopology.NewTrapEnrichmentHandle(), reversedns.New(reversedns.Config{}))
 			creator.AgentFunctions = nil
@@ -124,6 +123,14 @@ func TestDynCfgSNMPTrapJournalHandoff(t *testing.T) {
 }
 
 const trapTestColdStartOID = "1.3.6.1.6.3.1.1.5.1"
+
+func withTrapLogDir(t *testing.T) string {
+	t.Helper()
+	old := buildinfo.LogDir
+	buildinfo.LogDir = t.TempDir()
+	t.Cleanup(func() { buildinfo.LogDir = old })
+	return buildinfo.LogDir
+}
 
 func setupTrapHandoffFixture(t *testing.T) {
 	t.Helper()
@@ -260,8 +267,7 @@ func TestDynCfgSNMPTrapHandoffBoundsStalledOTLPMirror(t *testing.T) {
 	}
 
 	setupTrapHandoffFixture(t)
-	logDir := t.TempDir()
-	t.Setenv("NETDATA_LOG_DIR", logDir)
+	logDir := withTrapLogDir(t)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

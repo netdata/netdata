@@ -159,7 +159,7 @@ func (mg *methodGeneration) handle(ctx context.Context, input HandlerInput) (lif
 	if err != nil {
 		return functionResponseError(err)
 	}
-	return bundle.invoke(ctx, func(callCtx context.Context) (lifecycle.SealedResult, error) {
+	return bundle.invoke(ctx, method.ID, func(callCtx context.Context) (lifecycle.SealedResult, error) {
 		return mg.invokeResolved(callCtx, input, method, jobName, job, bundle.handler)
 	})
 }
@@ -191,6 +191,7 @@ func (mg *methodGeneration) invokeResolved(
 			Method:      method.ID,
 			Info:        slices.Contains(input.Args, "info"),
 			Args:        slices.Clone(input.Args),
+			HasPayload:  input.HasPayload,
 			Payload:     slices.Clone(input.Payload),
 			ContentType: input.ContentType,
 			Timeout:     input.Timeout,
@@ -307,7 +308,7 @@ func (mg *methodGeneration) availableJobNames(methodID string) []string {
 		mg.selectorMu.RLock()
 	}
 	for name, bundle := range mg.bundles {
-		if bundle.job != nil && bundle.available(methodID) && bundle.job.IsRunning() {
+		if bundle.available(methodID) {
 			names = append(names, name)
 		}
 	}

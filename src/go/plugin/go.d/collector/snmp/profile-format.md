@@ -72,7 +72,7 @@ When Netdata connects to an SNMP device, the collector:
 # selects which devices this profile applies to.
 selector:
   - sysobjectid:
-      include: ["1.3.6.1.4.1.9.*"]     # Cisco devices
+      include: ['^1\.3\.6\.1\.4\.1\.9(\.[0-9]+)*$']  # Cisco enterprise subtree
     sysdescr:
       include: ["IOS"]
 
@@ -189,12 +189,19 @@ You use the selector to:
 - Match devices supporting specific **MIBs**
 - Exclude unwanted devices
 
-During discovery, Netdata evaluates all profiles; any profile whose selector matches a device is **applied **.
+During discovery, Netdata applies every profile whose selector matches the device.
+
+Use plain numeric OIDs in `sysobjectid.include` and `sysobjectid.exclude` for exact matches.
+For example, `include: [1.3.6.1.4.1.3808.1.1.3, 1.3.6.1.4.1.3808.1.1.6]` selects only the two CyberPower PDU IDs.
+An exact include match lets profile metadata override fallback device values. Configured vnode labels still take precedence.
+
+Netdata treats other entries as Go regular expressions and searches anywhere in the OID.
+When matching a subtree, anchor the expression and escape each literal dot so that `9` cannot also match `90`.
 
 ```yaml
 selector:
   - sysobjectid:
-      include: ["1.3.6.1.4.1.9.*"]     # regex: Cisco enterprise OID subtree
+      include: ['^1\.3\.6\.1\.4\.1\.9(\.[0-9]+)*$']  # Cisco enterprise subtree
       exclude: ["1.3.6.1.4.1.9.9.666"]  # optional excludes
     sysdescr:
       include: ["IOS"]                  # substring (case-insensitive)

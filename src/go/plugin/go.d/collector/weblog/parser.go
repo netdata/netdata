@@ -72,53 +72,80 @@ var (
 	reJSON = regexp.MustCompile(`^[[:space:]]*{.*}[[:space:]]*$`)
 )
 
-func (c *Collector) newParser(record []byte) (logs.Parser, error) {
-	if c.ParserConfig.LogType == typeAuto {
-		c.Debugf("log_type is %s, will try format auto-detection", typeAuto)
-		if len(record) == 0 {
-			return nil, fmt.Errorf("empty line, can't auto-detect format (%s)", c.file.CurrentFilename())
-		}
-		return c.guessParser(record)
+// detectParser looks for a line that it can parse among the last ones of the log. It sets the parser, and leaves the
+// parsed line in c.line.
+func (c *Collector) detectParser() error {
+	c.Debug("starting parser creating")
+
+	const sampleLines = 100
+
+	file := c.file.CurrentFilename()
+	lines, err := logs.ReadLastLines(file, sampleLines)
+	if err != nil {
+		return fmt.Errorf("read the last lines of '%s': %w", file, err)
 	}
 
-	c.ParserConfig.CSV.Format = cleanApacheLogFormat(c.ParserConfig.CSV.Format)
-	c.Debugf("log_type is %s, skipping auto-detection", c.ParserConfig.LogType)
-	switch c.ParserConfig.LogType {
-	case logs.TypeCSV:
-		c.Debugf("config: %+v", c.ParserConfig.CSV)
-	case logs.TypeLTSV:
-		c.Debugf("config: %+v", c.ParserConfig.LogType)
-	case logs.TypeRegExp:
-		c.Debugf("config: %+v", c.ParserConfig.RegExp)
-	case logs.TypeJSON:
-		c.Debugf("config: %+v", c.ParserConfig.JSON)
+	var lastErr error
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if lastErr = c.tryParser([]byte(line)); lastErr == nil {
+			return nil
+		}
+		c.Debugf("line %d of the last %d: %v", i+1, len(lines), lastErr)
 	}
-	return logs.NewParser(c.ParserConfig, c.file)
+	if lastErr == nil {
+		return fmt.Errorf("cannot detect the format of '%s': the log is empty", file)
+	}
+	return fmt.Errorf("cannot parse the last lines of '%s' (log_type '%s'): %w", file, c.LogType, lastErr)
+}
+
+func (c *Collector) tryParser(record []byte) error {
+	parser, err := c.newParser(record)
+	if err != nil {
+		return fmt.Errorf("failed to create parser: %w", err)
+	}
+	c.line.reset()
+	if err := parser.Parse(record, c.line); err != nil {
+		return fmt.Errorf("failed to parse line: %w", err)
+	}
+	if err := c.line.verify(); err != nil {
+		return fmt.Errorf("failed to verify line: %w", err)
+	}
+	c.parser = parser
+	return nil
+}
+
+func (c *Collector) newParser(record []byte) (logs.Parser, error) {
+	if c.LogType == typeAuto {
+		return c.guessParser(record)
+	}
+	cfg := c.ParserConfig
+	cfg.CSV.Format = cleanApacheLogFormat(cfg.CSV.Format)
+	return logs.NewParser(cfg, c.file)
 }
 
 func (c *Collector) guessParser(record []byte) (logs.Parser, error) {
-	c.Debug("starting log type auto-detection")
 	if reLTSV.Match(record) {
 		c.Debug("log type is LTSV")
-		return logs.NewLTSVParser(c.ParserConfig.LTSV, c.file)
+		return logs.NewLTSVParser(c.LTSV, c.file)
 	}
 	if reJSON.Match(record) {
 		c.Debug("log type is JSON")
-		return logs.NewJSONParser(c.ParserConfig.JSON, c.file)
+		return logs.NewJSONParser(c.JSON, c.file)
 	}
 	c.Debug("log type is CSV")
 	return c.guessCSVParser(record)
 }
 
 func (c *Collector) guessCSVParser(record []byte) (logs.Parser, error) {
-	c.Debug("starting csv log format auto-detection")
-	c.Debugf("config: %+v", c.ParserConfig.CSV)
 	for _, format := range guessOrder {
-		format = cleanCSVFormat(format)
-		cfg := c.ParserConfig.CSV
-		cfg.Format = format
+		cfg := c.CSV
+		cfg.Format = cleanCSVFormat(format)
+		c.Debugf("trying format: '%s'", cfg.Format)
 
-		c.Debugf("trying format: '%s'", format)
 		parser, err := logs.NewCSVParser(cfg, c.file)
 		if err != nil {
 			return nil, err
@@ -130,7 +157,7 @@ func (c *Collector) guessCSVParser(record []byte) (logs.Parser, error) {
 			continue
 		}
 
-		if err = line.verify(); err != nil {
+		if err := line.verify(); err != nil {
 			c.Debug("verify: ", err)
 			continue
 		}

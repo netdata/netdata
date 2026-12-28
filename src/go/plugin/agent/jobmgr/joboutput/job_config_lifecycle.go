@@ -144,7 +144,12 @@ func (dcjc *DynCfgJobController) prepareJobConfigLifecycleReconcile(
 			if prepared.identity == next.identity && prepared.runtime != nil && postimage != nil && postimage.Status == dyncfg.StatusRunning.String() {
 				runtime = prepared.runtime
 			}
-			callJobConfigLifecycle(func() { next.hook.Reconcile(previous.identity, snapshot, runtime) })
+			predecessor := previous.identity
+			if previous.valid && configIdentity(previous.config) != configIdentity(next.config) {
+				callJobConfigLifecycle(func() { previous.hook.Remove(previous.identity) })
+				predecessor = collectorapi.JobConfigIdentity{}
+			}
+			callJobConfigLifecycle(func() { next.hook.Reconcile(predecessor, snapshot, runtime) })
 		}
 	}
 	if previous.valid && (!next.valid || next.identity != previous.identity) && previous.hook != nil {

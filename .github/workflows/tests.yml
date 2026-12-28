@@ -52,6 +52,9 @@ jobs:
           sudo apt-get install -y libjson-c-dev libyaml-dev libipmimonitoring-dev libcups2-dev libsnappy-dev \
                                   libprotobuf-dev libprotoc-dev libssl-dev protobuf-compiler \
                                   libnetfilter-acct-dev python3 gcc libc6-dev
+          # fakeroot simulates root ownership but cannot provision the install account.
+          sudo groupadd --system --force netdata
+          getent passwd netdata >/dev/null || sudo useradd --system --gid netdata --no-create-home --shell /usr/sbin/nologin netdata
       - name: Run ./tests/run-unit-tests.sh
         env:
           CFLAGS: "-O1 -DNETDATA_INTERNAL_CHECKS=1 -DNETDATA_VERIFY_LOCKS=1"

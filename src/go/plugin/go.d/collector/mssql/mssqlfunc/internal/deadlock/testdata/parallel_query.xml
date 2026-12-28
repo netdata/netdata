@@ -1,0 +1,75 @@
+<deadlock>
+ <victim-list>
+  <victimProcess id="processf0005b468"/>
+ </victim-list>
+ <process-list>
+  <process id="processf0005b468" taskpriority="0" logused="400" waitresource="KEY: 5:72057594043236352 (f2da2b9ab868)" waittime="2042" ownerId="2277" transactionname="user_transaction" lasttranstarted="2026-12-23T23:42:45.230" XDES="0xf02460460" lockMode="X" schedulerid="2" kpid="676" status="suspended" spid="52" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="2026-12-23T23:42:45.253" lastbatchcompleted="2026-12-23T23:42:45.233" lastattention="1900-01-01T00:00:00.233" clientapp="shop-web" hostname="web-01" hostpid="89204" loginname="web_app" isolationlevel="read committed (2)" xactid="2277" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtstart="40" stmtend="154" sqlhandle="0x02000000fdce640188dcb3504e268c8f4103c425d18a76f60000000000000000000000000000000000000000">
+unknown    </frame>
+    <frame procname="adhoc" line="1" stmtend="92" sqlhandle="0x02000000dcbcea07d873e0a57147926cf65d5b751994ee000000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+UPDATE dbo.customers SET balance=4 WHERE id=700; COMMIT   </inputbuf>
+  </process>
+  <process id="processf0007bc28" taskpriority="-5" logused="252" waitresource="KEY: 5:72057594043367424 (917de1877657)" waittime="2032" ownerId="2263" transactionname="user_transaction" lasttranstarted="2026-12-23T23:42:45.213" XDES="0xf0fdfca20" lockMode="S" schedulerid="6" kpid="944" status="suspended" spid="51" sbid="0" ecid="6" priority="5" trancount="0" lastbatchstarted="2026-12-23T23:42:45.233" lastbatchcompleted="2026-12-23T23:42:45.213" lastattention="1900-01-01T00:00:00.213" clientapp="report-tool" hostname="desk-07" hostpid="89204" isolationlevel="read committed (2)" xactid="2263" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtend="332" sqlhandle="0x020000002b00e418561f5b06943cf71125ef057a174495ea0000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+SELECT COUNT_BIG(*), SUM(o.status) FROM dbo.orders o WITH (REPEATABLEREAD) JOIN dbo.stock s ON s.id=o.id OPTION (USE HINT(&apos;ENABLE_PARALLEL_PLAN_PREFERENCE&apos;), MAXDOP 4); COMMIT   </inputbuf>
+  </process>
+  <process id="processf0072b088" taskpriority="-5" logused="10000" waittime="2046" schedulerid="9" kpid="640" status="suspended" spid="51" sbid="0" ecid="0" priority="5" trancount="1" lastbatchstarted="2026-12-23T23:42:45.233" lastbatchcompleted="2026-12-23T23:42:45.213" lastattention="1900-01-01T00:00:00.213" clientapp="report-tool" hostname="desk-07" hostpid="89204" loginname="reports" isolationlevel="read committed (2)" xactid="2263" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtend="332" sqlhandle="0x020000002b00e418561f5b06943cf71125ef057a174495ea0000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+SELECT COUNT_BIG(*), SUM(o.status) FROM dbo.orders o WITH (REPEATABLEREAD) JOIN dbo.stock s ON s.id=o.id OPTION (USE HINT(&apos;ENABLE_PARALLEL_PLAN_PREFERENCE&apos;), MAXDOP 4); COMMIT   </inputbuf>
+  </process>
+  <process id="processf00051848" taskpriority="-5" logused="10000" waittime="2031" schedulerid="1" kpid="684" status="suspended" spid="51" sbid="0" ecid="3" priority="5" trancount="0" lastbatchstarted="2026-12-23T23:42:45.233" lastbatchcompleted="2026-12-23T23:42:45.213" lastattention="1900-01-01T00:00:00.213" clientapp="report-tool" hostname="desk-07" hostpid="89204" isolationlevel="read committed (2)" xactid="2263" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="adhoc" line="1" stmtend="332" sqlhandle="0x020000002b00e418561f5b06943cf71125ef057a174495ea0000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+SELECT COUNT_BIG(*), SUM(o.status) FROM dbo.orders o WITH (REPEATABLEREAD) JOIN dbo.stock s ON s.id=o.id OPTION (USE HINT(&apos;ENABLE_PARALLEL_PLAN_PREFERENCE&apos;), MAXDOP 4); COMMIT   </inputbuf>
+  </process>
+ </process-list>
+ <resource-list>
+  <keylock hobtid="72057594043236352" dbid="5" objectname="shop.dbo.customers" indexname="pk_customers" id="lockf00ebf280" mode="X" associatedObjectId="72057594043236352">
+   <owner-list>
+    <owner id="processf0072b088" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="processf0005b468" mode="X" requestType="wait"/>
+   </waiter-list>
+  </keylock>
+  <keylock hobtid="72057594043367424" dbid="5" objectname="shop.dbo.orders" indexname="ix_orders_customer" id="lockf07399280" mode="X" associatedObjectId="72057594043367424">
+   <owner-list>
+    <owner id="processf0005b468" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="processf0007bc28" mode="S" requestType="wait"/>
+   </waiter-list>
+  </keylock>
+  <exchangeEvent id="Portf070e8400" WaitType="e_waitPortOpen" waiterType="Coordinator" nodeId="3" tid="0" ownerActivity="notYetOpened" waiterActivity="waitForAllOwnersToOpen">
+   <owner-list>
+    <owner id="processf00051848"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="processf0072b088"/>
+   </waiter-list>
+  </exchangeEvent>
+  <exchangeEvent id="Pipef1183ef00" WaitType="e_waitPipeGetRow" waiterType="Consumer" nodeId="9" tid="1" ownerActivity="sentData" waiterActivity="needMoreData" merging="false" spilling="false" waitingToClose="false">
+   <owner-list>
+    <owner id="processf0007bc28"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="processf00051848"/>
+   </waiter-list>
+  </exchangeEvent>
+ </resource-list>
+</deadlock>

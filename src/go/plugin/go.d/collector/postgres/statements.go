@@ -394,7 +394,7 @@ func (s *statementStats) emptyValues() {
 }
 
 // rankStatements selects the statements with their own charts by time spent since the last ranking. Netdata's own
-// statements (own) take no slot, so they get no charts and no Plan History capture.
+// statements (own) take no slot, so they get no charts and no Plan Changes capture.
 func (c *Collector) rankStatements(now time.Time, own map[statementKey]bool) {
 	s := &c.stmts
 	seconds := now.Sub(s.scoredAt).Seconds()

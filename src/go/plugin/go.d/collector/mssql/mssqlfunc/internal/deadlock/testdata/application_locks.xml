@@ -1,0 +1,49 @@
+<deadlock>
+ <victim-list>
+  <victimProcess id="process106b518ca8"/>
+ </victim-list>
+ <process-list>
+  <process id="process106b518ca8" taskpriority="0" logused="176" waitresource="APPLICATION: 5:0:[import-b]:(dda19f28)" waittime="69" ownerId="2355" transactionname="user_transaction" lasttranstarted="2026-12-23T23:48:08.307" XDES="0x1061100420" lockMode="X" schedulerid="8" kpid="636" status="suspended" spid="51" sbid="0" ecid="0" priority="0" trancount="1" lastbatchstarted="2026-12-23T23:48:08.330" lastbatchcompleted="2026-12-23T23:48:08.313" lastattention="1900-01-01T00:00:00.313" clientapp="shop-web" hostname="web-01" hostpid="90274" loginname="web_app" isolationlevel="read committed (2)" xactid="2355" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="mssqlsystemresource.sys.xp_userlock" line="1" stmtstart="-1" sqlhandle="0x0400ff7f8ed587d8010000000000000000000000000000000000000000000000000000000000000000000000">
+xp_userlock    </frame>
+    <frame procname="mssqlsystemresource.sys.sp_getapplock" line="56" stmtstart="2762" stmtend="2946" sqlhandle="0x0300ff7fbb63b9f64747060015b5000001000000000000000000000000000000000000000000000000000000">
+exec @result = sys.xp_userlock 0, @dbid, @DbPrincipal, @Resource, @mode, @owner, @LockTimeou    </frame>
+    <frame procname="adhoc" line="1" stmtstart="94" stmtend="226" sqlhandle="0x02000000b51f5034ee02875fddd3d15e871dccb2b85c7ff30000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+IF @@TRANCOUNT = 0 BEGIN TRAN; DECLARE @r int; EXEC @r = sp_getapplock @Resource=&apos;import-b&apos;, @LockMode=&apos;Exclusive&apos;; IF @r &lt; 0 BEGIN PRINT @r; ROLLBACK END   </inputbuf>
+  </process>
+  <process id="process106b02f088" taskpriority="0" logused="176" waitresource="APPLICATION: 5:0:[customer jane.roe]:(3991fcd2)" waittime="48" ownerId="2372" transactionname="user_transaction" lasttranstarted="2026-12-23T23:48:08.327" XDES="0x105d2a0040" lockMode="X" schedulerid="3" kpid="700" status="suspended" spid="52" sbid="0" ecid="0" priority="0" trancount="1" lastbatchstarted="2026-12-23T23:48:08.350" lastbatchcompleted="2026-12-23T23:48:08.330" lastattention="1900-01-01T00:00:00.330" clientapp="billing-job" hostname="batch-02" hostpid="90274" loginname="billing_app" isolationlevel="read committed (2)" xactid="2372" currentdb="5" currentdbname="shop" lockTimeout="4294967295" clientoption1="671088672" clientoption2="128056">
+   <executionStack>
+    <frame procname="mssqlsystemresource.sys.xp_userlock" line="1" stmtstart="-1" sqlhandle="0x0400ff7f8ed587d8010000000000000000000000000000000000000000000000000000000000000000000000">
+xp_userlock    </frame>
+    <frame procname="mssqlsystemresource.sys.sp_getapplock" line="56" stmtstart="2762" stmtend="2946" sqlhandle="0x0300ff7fbb63b9f64747060015b5000001000000000000000000000000000000000000000000000000000000">
+exec @result = sys.xp_userlock 0, @dbid, @DbPrincipal, @Resource, @mode, @owner, @LockTimeou    </frame>
+    <frame procname="adhoc" line="1" stmtstart="94" stmtend="244" sqlhandle="0x02000000e58dbe0bbe4cff76f4b66d8ef4411a2bb48be8540000000000000000000000000000000000000000">
+unknown    </frame>
+   </executionStack>
+   <inputbuf>
+IF @@TRANCOUNT = 0 BEGIN TRAN; DECLARE @r int; EXEC @r = sp_getapplock @Resource=&apos;customer jane.roe&apos;, @LockMode=&apos;Exclusive&apos;; IF @r &lt; 0 BEGIN PRINT @r; ROLLBACK END   </inputbuf>
+  </process>
+ </process-list>
+ <resource-list>
+  <applicationlock hash="import-bdda19f28" databasePrincipalId="0" dbid="5" id="lock105d0f2380" mode="X">
+   <owner-list>
+    <owner id="process106b02f088" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process106b518ca8" mode="X" requestType="wait"/>
+   </waiter-list>
+  </applicationlock>
+  <applicationlock hash="customer jane.roe3991fcd2" databasePrincipalId="0" dbid="5" id="lock106bce3000" mode="X">
+   <owner-list>
+    <owner id="process106b518ca8" mode="X"/>
+   </owner-list>
+   <waiter-list>
+    <waiter id="process106b02f088" mode="X" requestType="wait"/>
+   </waiter-list>
+  </applicationlock>
+ </resource-list>
+</deadlock>

@@ -44,6 +44,15 @@ func TestMissingBearerFileStopsScrapes(t *testing.T) {
 		c.BearerTokenFile = filepath.Join(t.TempDir(), "missing-token")
 		_, err := collecttest.CollectScalarSeries(c)
 		require.Error(t, err)
-		require.ErrorContains(t, c.Init(t.Context()), "bearer token file")
 	}
+}
+
+// An Init error is not retried, so a token file that appears after Netdata starts must fail Check instead.
+func TestCollector_MissingBearerTokenFile(t *testing.T) {
+	c := New()
+	c.BearerTokenFile = filepath.Join(t.TempDir(), "token")
+
+	require.NoError(t, c.Init(t.Context()))
+	defer c.Cleanup(t.Context())
+	require.ErrorContains(t, c.Check(t.Context()), "bearer token file")
 }

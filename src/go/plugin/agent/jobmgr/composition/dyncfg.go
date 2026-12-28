@@ -17,6 +17,7 @@ import (
 // dynCfgJobBinding seals the construction cycle between the immutable Function
 // catalog and the DynCfg controller whose factory consumes Function job hooks.
 type dynCfgJobBinding struct {
+	restore    bool
 	controller atomic.Pointer[joboutput.DynCfgJobController]
 }
 
@@ -77,7 +78,7 @@ func newDynCfgJobInitialRoute(
 	resource := functionadapter.DynCfgJobResource(0, prefix)
 	resource.CommandArgument = 1
 	resource.IndependentCommand = string(dyncfg.CommandRestart)
-	return functionadapter.InitialRoute{
+	route := functionadapter.InitialRoute{
 		Declaration: functionadapter.Declaration{
 			ID: "dyncfg/jobs",
 			Generation: &functionadapter.HandlerGenerationDeclaration{
@@ -105,5 +106,11 @@ func newDynCfgJobInitialRoute(
 			CooperativeDeadline: true,
 			RawPayload:          true,
 		},
-	}, nil
+	}
+	if binding.restore {
+		route.Declaration.Resource.RestoreJobs = true
+		txn := route.Declaration.Transaction
+		txn.Commands = append(txn.Commands, functionadapter.ResourceTransactionCommand{Name: "restore"})
+	}
+	return route, nil
 }

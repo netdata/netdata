@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
+)
+
+const usage = `java.plugin monitors local Java applications for Netdata.
+
+The Netdata Agent starts the plugin. Opt in through Dynamic Configuration or java/java.conf.
+
+java.plugin [OPTION]
+      --status    List running JVMs that need a restart to unload monitoring
+  -v, --version   Show the Netdata version
+  -h, --help      Show this help`
+
+type command int
+
+const (
+	commandRun command = iota
+	commandStatus
+	commandVersion
+	commandHelp
+)
+
+// parseCommand accepts a closed list of options instead of using cli.Parse.
+// Its -m, -c and -d would let the plugin instrument JVMs outside the Agent.
+// Any other arguments select commandRun, which only a compatible Agent can start.
+func parseCommand(args []string) command {
+	if len(args) != 2 {
+		return commandRun
+	}
+	switch args[1] {
+	case "--status":
+		return commandStatus
+	case "-v", "--version":
+		return commandVersion
+	case "-h", "--help":
+		return commandHelp
+	default:
+		return commandRun
+	}
+}
+
+func printStatus() error {
+	pids, err := host.LoadedPIDs(context.Background())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Running JVMs that need a restart to unload monitoring: %v\n", pids)
+	return nil
+}

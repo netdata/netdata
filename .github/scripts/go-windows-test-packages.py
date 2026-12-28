@@ -23,6 +23,9 @@ from pathlib import Path
 LINUX_ONLY = [
     'cmd/demplugin',  # ENABLE_PLUGIN_DEM requires OS_LINUX.
     'plugin/dem',
+    'cmd/javamonitor',  # ENABLE_PLUGIN_JAVA requires OS_LINUX.
+    'cmd/javaplugin',
+    'plugin/java',
 ]
 
 # Modules that pick their Windows code path inside themselves: a package importing one of their packages runs on

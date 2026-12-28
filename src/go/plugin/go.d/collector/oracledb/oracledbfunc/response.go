@@ -9,7 +9,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-const queryTextWarning = ". WARNING: Query text may contain unmasked literals (potential PII)."
+const queryTextWarning = " WARNING: Query text may contain unmasked literals (potential PII)."
 
 // tableResponse is the response with the rows of a Function. An empty table carries emptyMessage and no query text
 // warning.

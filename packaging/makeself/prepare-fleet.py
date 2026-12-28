@@ -27,7 +27,7 @@ CONF = 'usr/lib/netdata/conf.d/'
 # Only dedicated stock paths belong here. Shared helpers and unknown files survive.
 # Keep topology-ip-intel data for DEM/RUM even when NetFlow is removed.
 CAPS = {
-    'apps': ([PLUGIN + 'apps.plugin', CONF + 'apps_groups.conf'], []),
+    'apps': ([PLUGIN + 'apps.plugin', PLUGIN + 'apps-jvm-reader', CONF + 'apps_groups.conf'], []),
     'debugfs': ([PLUGIN + 'debugfs.plugin'], []),
     'network': ([PLUGIN + 'network-viewer.plugin'], ['apps']),
     'containers': ([PLUGIN + 'cgroup-name', PLUGIN + 'cgroup-network',
@@ -71,6 +71,7 @@ STOCK_ELF = {
 } | {'bin/bash', 'bin/curl', 'bin/nd-run', 'bin/netdatacli', 'bin/systemd-cat-native',
      'bin/srv/netdata', PLUGIN + 'ndsudo'}
 REQUIRED_COMPANIONS = {
+    'apps': [PLUGIN + 'apps-jvm-reader'],
     'containers': [PLUGIN + 'cgroup-network', PLUGIN + 'cgroup-network-helper.sh'],
     'go': [PLUGIN + 'local-listeners', PLUGIN + 'snmp-trap-profile-gen', CONF + 'go.d.conf', CONF + 'go.d'],
     'python': ['usr/libexec/netdata/python.d'],
@@ -397,13 +398,20 @@ def read_input(args, input_path, parent):
     return None, None, validate_members(tree_members(input_path)), None
 
 
-def validate_capability_bundle(name, available, records):
+def validate_capability_bundle(name, available, records, input_path, archive):
     for dependency in CAPS[name][1]:
         if dependency not in available:
             fail(f'incomplete capability {name}: missing dependency {dependency}')
     for companion in REQUIRED_COMPANIONS.get(name, []):
-        if not present(records, companion):
-            fail(f'incomplete capability {name}: missing {companion}')
+        if present(records, companion):
+            continue
+        if companion == PLUGIN + 'apps-jvm-reader':
+            # Pre-JVM packages have no reader permission rule in their bundled installer.
+            installer = 'system/install-or-update.sh'
+            with (archive.extractfile(records[installer]) if archive else (input_path / installer).open('rb')) as script:
+                if not any(companion.encode() in line for line in script):
+                    continue
+        fail(f'incomplete capability {name}: missing {companion}')
 
 
 def capability_present(name, records):
@@ -412,7 +420,7 @@ def capability_present(name, records):
     return any(present(records, path) for path in paths)
 
 
-def available_capabilities(keep, selected, records):
+def available_capabilities(keep, selected, records, input_path, archive):
     if keep != 'all':
         for name in selected:
             primary = CAPS[name][0][0]
@@ -420,12 +428,12 @@ def available_capabilities(keep, selected, records):
                 fail(f'requested capability {name} is absent ({primary})')
     available = {name for name in selected if capability_present(name, records)}
     for name in available:
-        validate_capability_bundle(name, available, records)
+        validate_capability_bundle(name, available, records, input_path, archive)
     return available
 
 
-def plan_package(args, input_path, records, requested, selected):
-    available = available_capabilities(args.keep, selected, records)
+def plan_package(args, input_path, archive, records, requested, selected):
+    available = available_capabilities(args.keep, selected, records, input_path, archive)
     omitted = [p for name, (paths, _) in CAPS.items() if name not in selected for p in paths]
     removed = sorted(p for p in records
                      if not (p in REQUIRED_EMPTY_DIRS and records[p].isdir())
@@ -670,7 +678,7 @@ def main():
     requested, selected = select_capabilities(args.keep)
     input_path, parent, output = preparation_paths(args)
     header, archive, records, work = read_input(args, input_path, parent)
-    report, omitted_capabilities = plan_package(args, input_path, records, requested, selected)
+    report, omitted_capabilities = plan_package(args, input_path, archive, records, requested, selected)
     show_plan(input_path, report, omitted_capabilities)
     if not args.apply:
         if args.verbose:

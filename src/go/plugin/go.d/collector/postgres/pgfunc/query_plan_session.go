@@ -74,7 +74,7 @@ func (r *Router) planGeneric(
 		return nil, resp
 	}
 	stmt.database = startup.databaseLabel
-	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
+	if _, err := conn.SimpleQuery(ctx, CatalogSearchPathSQL); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
 	session := &planSession{conn: conn, timeout: timeout, startup: startup}

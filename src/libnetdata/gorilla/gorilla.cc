@@ -255,8 +255,12 @@ uint32_t gorilla_writer_optimal_nbytes(const gorilla_writer_t *gw)
 
         if(next_gbuf)
             nbytes += RRDENG_GORILLA_32BIT_BUFFER_SIZE;
-        else
-            nbytes += gorilla_buffer_nbytes(__atomic_load_n(&curr_gbuf->header.nbits, __ATOMIC_ACQUIRE));
+        else {
+            // a buffer the writer has just linked may have no bits yet
+            uint32_t nbits = __atomic_load_n(&curr_gbuf->header.nbits, __ATOMIC_ACQUIRE);
+            if (nbits)
+                nbytes += gorilla_buffer_nbytes(nbits);
+        }
 
         curr_gbuf = next_gbuf;
     } while (curr_gbuf);
@@ -264,22 +268,59 @@ uint32_t gorilla_writer_optimal_nbytes(const gorilla_writer_t *gw)
     return nbytes;
 }
 
+#ifdef NETDATA_INTERNAL_CHECKS
+// -W unittest only: hooks that let the unittest act as the writer inside a window of a reader or of the serializer
+static void (*gorilla_reader_unittest_hook)(void) = nullptr;
+static void (*gorilla_serialize_unittest_hook)(void) = nullptr;
+
+static void gorilla_unittest_pause(void (**hookp)(void))
+{
+    void (*hook)(void) = __atomic_load_n(hookp, __ATOMIC_RELAXED);
+    if (unlikely(hook))
+        hook();
+}
+#endif
+
+// Copies the chain into dst, one RRDENG_GORILLA_32BIT_BUFFER_SIZE block per buffer. At shutdown a collector may still
+// be appending, so each copied header is a snapshot taken before the buffer's data is read: next first (a linked
+// buffer is final), then entries (the bits of every counted value are published before it), then nbits. The copy
+// holds every value its headers count; values appended after the snapshot are left out. If the chain has grown past
+// dst_size since the page was sized, the copy ends at the last buffer that fits. dst may be unaligned.
+// Returns false only when dst cannot hold a single buffer.
 bool gorilla_writer_serialize(const gorilla_writer_t *gw, uint8_t *dst, uint32_t dst_size) {
-    const gorilla_buffer_t *curr_gbuf = gw->head_buffer;
+    constexpr size_t header_bytes = sizeof(gorilla_header_t);
+    constexpr size_t data_words = (RRDENG_GORILLA_32BIT_BUFFER_SIZE - header_bytes) / sizeof(uint32_t);
+    static_assert(header_bytes + data_words * sizeof(uint32_t) == RRDENG_GORILLA_32BIT_BUFFER_SIZE,
+                  "a gorilla buffer is its header and whole data words");
 
-    do {
-        const gorilla_buffer_t *next_gbuf = curr_gbuf->header.next;
+    if (dst_size < RRDENG_GORILLA_32BIT_BUFFER_SIZE)
+        return false;
 
-        size_t bytes = RRDENG_GORILLA_32BIT_BUFFER_SIZE;
-        if (bytes > dst_size)
-            return false;   
+    const gorilla_buffer_t *curr_gbuf = __atomic_load_n(&gw->head_buffer, __ATOMIC_ACQUIRE);
+    while (curr_gbuf) {
+        gorilla_header_t hdr;
+        hdr.next = __atomic_load_n(&curr_gbuf->header.next, __ATOMIC_ACQUIRE);
+        hdr.entries = __atomic_load_n(&curr_gbuf->header.entries, __ATOMIC_ACQUIRE);
+#ifdef NETDATA_INTERNAL_CHECKS
+        // -W unittest: the writer appends here, so a copy that read nbits before entries would fail the tests
+        gorilla_unittest_pause(&gorilla_serialize_unittest_hook);
+#endif
+        hdr.nbits = __atomic_load_n(&curr_gbuf->header.nbits, __ATOMIC_ACQUIRE);
 
-        memcpy(dst, curr_gbuf, bytes);
-        dst += bytes;
-        dst_size -= bytes;
+        // the next buffer does not fit: this copy is the last one
+        if (dst_size < 2 * RRDENG_GORILLA_32BIT_BUFFER_SIZE)
+            hdr.next = NULL;
 
-        curr_gbuf = next_gbuf;
-    } while (curr_gbuf);
+        memcpy(dst, &hdr, header_bytes);
+        for (size_t i = 0; i < data_words; i++) {
+            uint32_t word = gorilla_data_word_load(&curr_gbuf->data[i]);
+            memcpy(dst + header_bytes + i * sizeof(word), &word, sizeof(word));
+        }
+
+        dst += RRDENG_GORILLA_32BIT_BUFFER_SIZE;
+        dst_size -= RRDENG_GORILLA_32BIT_BUFFER_SIZE;
+        curr_gbuf = hdr.next;
+    }
 
     return true;
 }
@@ -352,19 +393,6 @@ gorilla_reader_t gorilla_reader_init(gorilla_buffer_t *gbuf)
     };
 }
 
-#ifdef NETDATA_INTERNAL_CHECKS
-// -W unittest only: runs inside a reader that ran out of entries, between its
-// reload of the buffer's entries and its load of the next buffer
-static void (*gorilla_reader_unittest_hook)(void) = nullptr;
-
-static void gorilla_reader_unittest_pause(void)
-{
-    void (*hook)(void) = __atomic_load_n(&gorilla_reader_unittest_hook, __ATOMIC_RELAXED);
-    if (unlikely(hook))
-        hook();
-}
-#endif
-
 static bool gorilla_reader_read_bits(gorilla_reader_t *gr, const uint32_t *data, uint32_t *number, size_t nbits)
 {
     if (unlikely(gr->position > gr->capacity || nbits > gr->capacity - gr->position))
@@ -391,7 +419,8 @@ extern "C" {
             // check if it has a pointer to a next buffer.
             if (gr->index + 1 > gr->entries) {
 #ifdef NETDATA_INTERNAL_CHECKS
-                gorilla_reader_unittest_pause();
+                // -W unittest: the writer acts between the entries reload above and the load of next below
+                gorilla_unittest_pause(&gorilla_reader_unittest_hook);
 #endif
                 gorilla_buffer_t *next_buffer = __atomic_load_n(&gr->buffer->header.next, __ATOMIC_ACQUIRE);
 
@@ -481,7 +510,8 @@ void gorilla_writer_aral_unmark(const gorilla_writer_t *gw, struct aral *ar)
 
 /*
  * -W unittest: a reader of a hot page must not skip the values the writer
- * appends to a buffer right before it links the next one.
+ * appends to a buffer right before it links the next one, and a page copied
+ * for flushing while the writer appends must still be a valid disk image.
  */
 
 #include <memory>
@@ -496,13 +526,17 @@ struct gorilla_unittest_buffer_delete {
 };
 
 struct gorilla_unittest_hot_page {
-    static constexpr size_t slots = 8; // tiny buffers, so the writer links new ones often
+    const size_t slots;
 
     // zeroed raw buffers, as the dbengine allocates them
     std::vector<std::unique_ptr<gorilla_buffer_t, gorilla_unittest_buffer_delete>> storage;
     std::vector<uint32_t> written;
     gorilla_writer_t gw{};
     uint32_t next_value = 1000;
+
+    explicit gorilla_unittest_hot_page(size_t buffer_slots) : slots(buffer_slots) {
+        gw = gorilla_writer_init(new_buffer(), slots);
+    }
 
     gorilla_buffer_t *new_buffer() {
         size_t bytes = slots * sizeof(uint32_t);
@@ -530,6 +564,18 @@ struct gorilla_unittest_hot_page {
         while (storage.size() == buffers)
             write_one();
     }
+
+    // a chain of full buffers, ending in a buffer that holds a few values
+    void fill(size_t full_buffers) {
+        for (size_t i = 0; i < full_buffers; i++)
+            write_until_new_buffer();
+        write_one();
+        write_one();
+    }
+
+    std::vector<uint32_t> first_written(size_t n) const {
+        return std::vector<uint32_t>(written.begin(), written.begin() + (ptrdiff_t)n);
+    }
 };
 
 gorilla_unittest_hot_page *gorilla_unittest_page = nullptr;
@@ -539,15 +585,42 @@ void gorilla_unittest_writer_in_window(void) {
     __atomic_store_n(&gorilla_reader_unittest_hook, (void (*)(void)) nullptr, __ATOMIC_RELAXED);
     gorilla_unittest_page->write_until_new_buffer();
 }
+
+// the serializer calls the hook once per buffer, between its entries and nbits loads, before the copy:
+// act once, when it reaches the buffer that was the tail when the hook was armed
+size_t gorilla_unittest_serialize_calls = 0;
+size_t gorilla_unittest_serialize_act_at = 0;
+bool gorilla_unittest_serialize_links = false;
+
+void gorilla_unittest_serializer_in_window(void) {
+    if (++gorilla_unittest_serialize_calls != gorilla_unittest_serialize_act_at)
+        return;
+
+    __atomic_store_n(&gorilla_serialize_unittest_hook, (void (*)(void)) nullptr, __ATOMIC_RELAXED);
+    if (gorilla_unittest_serialize_links)
+        gorilla_unittest_page->write_until_new_buffer();
+    else
+        gorilla_unittest_page->write_one();
+}
+
+void gorilla_unittest_arm_serializer(gorilla_unittest_hot_page *page, bool links) {
+    gorilla_unittest_page = page;
+    gorilla_unittest_serialize_calls = 0;
+    gorilla_unittest_serialize_act_at = page->storage.size();
+    gorilla_unittest_serialize_links = links;
+    __atomic_store_n(&gorilla_serialize_unittest_hook, &gorilla_unittest_serializer_in_window, __ATOMIC_RELAXED);
+}
+
+void gorilla_unittest_disarm_serializer(void) {
+    __atomic_store_n(&gorilla_serialize_unittest_hook, (void (*)(void)) nullptr, __ATOMIC_RELAXED);
+    gorilla_unittest_page = nullptr;
+}
 #endif
 
-} // namespace
-
-extern "C" int gorilla_unittest(void)
+int gorilla_unittest_hot_reader(void)
 {
-    gorilla_unittest_hot_page page;
+    gorilla_unittest_hot_page page(8); // tiny buffers, so the writer links new ones often
     gorilla_unittest_page = &page;
-    page.gw = gorilla_writer_init(page.new_buffer(), gorilla_unittest_hot_page::slots);
     page.write_one();
 
     gorilla_reader_t gr = gorilla_writer_get_reader(&page.gw);
@@ -583,6 +656,148 @@ extern "C" int gorilla_unittest(void)
             page.storage.size(), page.written.size(), got.size(), same, ok ? "OK" : "FAILED");
 
     return ok ? 0 : 1;
+}
+
+// serializes the page into dst_size bytes at a byte offset, then loads the image as pgd_create_from_disk_data()
+// does: copy to aligned memory, patch the chain, read the values
+int gorilla_unittest_serialize_check(const char *name, gorilla_unittest_hot_page &page, uint32_t dst_size,
+                                     size_t offset, const std::vector<uint32_t> &expected)
+{
+    std::vector<uint64_t> raw((offset + dst_size) / sizeof(uint64_t) + 1, 0);
+    uint8_t *dst = reinterpret_cast<uint8_t *>(raw.data()) + offset;
+    bool serialized = gorilla_writer_serialize(&page.gw, dst, dst_size);
+
+    std::vector<uint64_t> disk(dst_size / sizeof(uint64_t) + 1, 0);
+    std::memcpy(disk.data(), dst, dst_size);
+    auto *gbuf = reinterpret_cast<gorilla_buffer_t *>(disk.data());
+
+    uint32_t entries = 0;
+    bool patched = gorilla_buffer_patch(gbuf, dst_size / RRDENG_GORILLA_32BIT_BUFFER_SIZE, &entries);
+
+    std::vector<uint32_t> got;
+    if (patched) {
+        gorilla_reader_t gr = gorilla_reader_init(gbuf);
+        uint32_t value;
+        while (got.size() <= expected.size() && gorilla_reader_read(&gr, &value))
+            got.push_back(value);
+    }
+
+    bool ok = serialized && patched && entries == expected.size() && got == expected;
+    fprintf(stderr, "gorilla: serialize %s: %s, %s, header entries %u, read %zu values, expected %zu: %s\n",
+            name, serialized ? "copied" : "copy failed", patched ? "patched" : "patch rejected",
+            entries, got.size(), expected.size(), ok ? "OK" : "FAILED");
+
+    return ok ? 0 : 1;
+}
+
+int gorilla_unittest_serialize(void)
+{
+    constexpr size_t slots = RRDENG_GORILLA_32BIT_BUFFER_SLOTS;  // the serializer copies whole disk buffers
+    constexpr uint32_t buffer_size = RRDENG_GORILLA_32BIT_BUFFER_SIZE;
+    int errors = 0;
+
+    {
+        gorilla_unittest_hot_page page(slots);
+        page.fill(3);
+        errors += gorilla_unittest_serialize_check("whole chain", page, page.storage.size() * buffer_size, 0,
+                                                   page.written);
+        errors += gorilla_unittest_serialize_check("whole chain into an unaligned dst", page,
+                                                   page.storage.size() * buffer_size, 3, page.written);
+
+        // the chain grew since it was sized: the copy is the buffers that fit, ending at the last of them
+        size_t fit = page.storage.size() - 1;
+        size_t fit_entries = 0;
+        for (size_t i = 0; i < fit; i++)
+            fit_entries += page.storage[i]->header.entries;
+        errors += gorilla_unittest_serialize_check("chain longer than dst", page, fit * buffer_size, 0,
+                                                   page.first_written(fit_entries));
+        errors += gorilla_unittest_serialize_check("chain longer than an unaligned dst", page, fit * buffer_size, 3,
+                                                   page.first_written(fit_entries));
+
+        // not even one buffer fits: nothing is written
+        std::vector<uint8_t> small(buffer_size + 16, 0xA5);
+        bool serialized = gorilla_writer_serialize(&page.gw, small.data() + 3, buffer_size - 1);
+        bool untouched = true;
+        for (uint8_t b : small)
+            untouched = untouched && b == 0xA5;
+        bool ok = !serialized && untouched;
+        fprintf(stderr, "gorilla: serialize into a dst smaller than a buffer: %s, %s: %s\n",
+                serialized ? "copied" : "refused", untouched ? "dst untouched" : "dst written", ok ? "OK" : "FAILED");
+        errors += ok ? 0 : 1;
+    }
+
+#ifdef NETDATA_INTERNAL_CHECKS
+    {
+        // the writer appends one value to the tail between the serializer's entries and nbits loads:
+        // the copy is the page as it was before the append
+        gorilla_unittest_hot_page page(slots);
+        page.fill(3);
+        size_t buffers = page.storage.size();
+        std::vector<uint32_t> before = page.written;
+
+        gorilla_unittest_arm_serializer(&page, false);
+        errors += gorilla_unittest_serialize_check("with a value appended during the copy", page, buffers * buffer_size,
+                                                   3, before);
+        gorilla_unittest_disarm_serializer();
+
+        if (page.storage.size() != buffers || page.written.size() != before.size() + 1) {
+            fprintf(stderr, "gorilla: serialize with a value appended during the copy: "
+                            "the writer did not append in place: FAILED\n");
+            errors++;
+        }
+    }
+
+    {
+        // the writer fills the tail and links a new buffer between the serializer's entries and nbits loads:
+        // the copy must end at the old tail, as it was before the appends
+        gorilla_unittest_hot_page page(slots);
+        page.fill(3);
+        size_t buffers = page.storage.size();
+        std::vector<uint32_t> before = page.written;
+
+        gorilla_unittest_arm_serializer(&page, true);
+        errors += gorilla_unittest_serialize_check("with a buffer linked during the copy", page, buffers * buffer_size,
+                                                   3, before);
+        gorilla_unittest_disarm_serializer();
+
+        if (page.storage.size() != buffers + 1) {
+            fprintf(stderr, "gorilla: serialize with a buffer linked during the copy: "
+                            "the writer did not link a buffer: FAILED\n");
+            errors++;
+        }
+    }
+#else
+    fprintf(stderr, "gorilla: serialize with appends during the copy: skipped, needs NETDATA_INTERNAL_CHECKS\n");
+#endif
+
+    {
+        // the flush statistics walk can see a buffer the writer has just linked and not written to yet
+        gorilla_unittest_hot_page page(slots);
+        page.fill(2);
+        gorilla_writer_add_buffer(&page.gw, page.new_buffer(), slots);
+        size_t buffers = page.storage.size();
+
+        uint32_t optimal = gorilla_writer_optimal_nbytes(&page.gw);
+        bool ok = optimal == (buffers - 1) * buffer_size;
+        fprintf(stderr, "gorilla: optimal bytes with an empty tail buffer: %u, expected %zu: %s\n",
+                optimal, (buffers - 1) * buffer_size, ok ? "OK" : "FAILED");
+        errors += ok ? 0 : 1;
+
+        errors += gorilla_unittest_serialize_check("with an empty tail buffer", page, buffers * buffer_size, 0,
+                                                   page.written);
+    }
+
+    return errors ? 1 : 0;
+}
+
+} // namespace
+
+extern "C" int gorilla_unittest(void)
+{
+    // both run, so one failing does not hide the other
+    int errors = gorilla_unittest_hot_reader();
+    errors += gorilla_unittest_serialize();
+    return errors ? 1 : 0;
 }
 
 /*

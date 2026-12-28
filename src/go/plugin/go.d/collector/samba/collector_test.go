@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build linux || freebsd || openbsd || netbsd || dragonfly || darwin
+
 package samba
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -18,323 +26,286 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataSmbStatusProfile, _ = os.ReadFile("testdata/smbstatus-profile.txt")
+	// The report of Samba 4.24.5 after a client read a file.
+	dataProfile, _ = os.ReadFile("testdata/smbstatus-profile.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"dataConfigJSON":       dataConfigJSON,
-		"dataConfigYAML":       dataConfigYAML,
-		"dataSmbStatusProfile": dataSmbStatusProfile,
+		"dataConfigJSON": dataConfigJSON,
+		"dataConfigYAML": dataConfigYAML,
+		"dataProfile":    dataProfile,
 	} {
-		require.NotNil(t, data, name)
-
+		require.NotEmpty(t, data, name)
 	}
 }
 
-func TestCollector_Configuration(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-	}
+	c := New()
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+	require.NoError(t, c.Init(t.Context()))
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	assert.Equal(t, &ndsudoSmbstatus{
+		Logger:  c.Logger,
+		timeout: 2 * time.Second,
+	}, c.smbstatus)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOk()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOk()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollectorCharts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockSmbStatusBinary
-		wantFail    bool
+		smbstatus mockSmbstatus
+		wantErr   error
 	}{
-		"success case": {
-			prepareMock: prepareMockOk,
-			wantFail:    false,
+		"profile": {
+			smbstatus: mockSmbstatus{
+				output: string(dataProfile),
+			},
 		},
-		"error on exec": {
-			prepareMock: prepareMockErr,
-			wantFail:    true,
+		"smbstatus fails": {
+			smbstatus: mockSmbstatus{
+				err: errSmbstatus,
+			},
+			wantErr: errSmbstatus,
 		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantFail:    true,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantFail:    true,
+		"no output": {
+			wantErr: errNoCounters,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			c := New()
+			c.smbstatus = &test.smbstatus
 
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Check(t.Context())
+
+			if test.wantErr != nil {
+				assert.ErrorIs(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq, "Check must not write metrics")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		output: `
+syscall_openat_count: 6
+syscall_asys_pread_count: 1
+syscall_asys_pread_bytes: 4
+smb2_read_count: 1
+smb2_read_inbytes: 113
+smb2_read_outbytes: 84
+smb2_write_count: 0
+smb2_write_inbytes: 0
+smb2_write_outbytes: 0
+`,
+	}
+
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{
+		`syscall_calls{syscall="openat"}`:     6,
+		`syscall_calls{syscall="asys_pread"}`: 1,
+		`syscall_bytes{syscall="asys_pread"}`: 4,
+		`smb2_calls{smb2call="read"}`:         1,
+		`smb2_bytes_in{smb2call="read"}`:      113,
+		`smb2_bytes_out{smb2call="read"}`:     84,
+	}, got)
+}
+
+func TestCollector_CollectCompleteProfile(t *testing.T) {
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		output: string(dataProfile),
+	}
+
+	plan := collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+	series, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	var dimensions int
+	for _, action := range plan.Actions {
+		if _, ok := action.(chartengine.CreateDimensionAction); ok {
+			dimensions++
+		}
+	}
+	assert.NotEmpty(t, series)
+	assert.Len(t, series, dimensions, "every metric must have a dimension")
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+// Samba reports only zeros while profiling is off. The job must run anyway, to show the first calls when they come.
+func TestCollector_CollectBeforeFirstCall(t *testing.T) {
+	var logs bytes.Buffer
+	c := New()
+	c.Logger = logger.NewWithWriter(&logs)
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_openat_count: 0\nsmb2_read_count: 0\nsmb2_read_inbytes: 0\n",
+	}
+	require.NoError(t, c.Check(t.Context()))
+
+	for range 2 {
+		got, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	}
+	assert.Equal(t, 1, strings.Count(logs.String(), "Samba has not counted any calls"))
+
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_openat_count: 3\nsmb2_read_count: 0\nsmb2_read_inbytes: 0\n",
+	}
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{`syscall_calls{syscall="openat"}`: 3}, got)
+}
+
+func TestCollector_CollectAfterSambaRestart(t *testing.T) {
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		output: "smb2_read_count: 9\nsmb2_write_count: 0\n",
+	}
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	c.smbstatus = &mockSmbstatus{
+		output: "smb2_read_count: 0\nsmb2_write_count: 0\n",
+	}
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{`smb2_calls{smb2call="read"}`: 0}, got)
+}
+
+// An upgrade of Samba can add and remove calls while the job runs.
+func TestCollector_CollectAfterSambaUpgrade(t *testing.T) {
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_seekdir_count: 3\nsyscall_openat_count: 6\n",
+	}
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	c.smbstatus = &mockSmbstatus{
+		output: "syscall_openat_count: 1\nsyscall_unlinkat_count: 2\n",
+	}
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]metrix.SampleValue{
+		`syscall_calls{syscall="openat"}`:   1,
+		`syscall_calls{syscall="unlinkat"}`: 2,
+	}, got)
+}
+
+// A failed collection leaves a gap: it reports neither zeros nor the previous totals.
+func TestCollector_CollectFailure(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockSmbStatusBinary
-		wantMetrics map[string]int64
-		wantCharts  int
+		smbstatus mockSmbstatus
+		wantErr   error
 	}{
-		"success case": {
-			prepareMock: prepareMockOk,
-			wantCharts:  53 /*syscall count*/ + 8 /*syscall bytes*/ + (19 * 2), /*smb2calls count and bytes*/
-			wantMetrics: map[string]int64{
-				"smb2_break_count":              0,
-				"smb2_break_inbytes":            0,
-				"smb2_break_outbytes":           0,
-				"smb2_cancel_count":             0,
-				"smb2_cancel_inbytes":           0,
-				"smb2_cancel_outbytes":          0,
-				"smb2_close_count":              0,
-				"smb2_close_inbytes":            0,
-				"smb2_close_outbytes":           0,
-				"smb2_create_count":             0,
-				"smb2_create_inbytes":           0,
-				"smb2_create_outbytes":          0,
-				"smb2_find_count":               0,
-				"smb2_find_inbytes":             0,
-				"smb2_find_outbytes":            0,
-				"smb2_flush_count":              0,
-				"smb2_flush_inbytes":            0,
-				"smb2_flush_outbytes":           0,
-				"smb2_getinfo_count":            0,
-				"smb2_getinfo_inbytes":          0,
-				"smb2_getinfo_outbytes":         0,
-				"smb2_ioctl_count":              0,
-				"smb2_ioctl_inbytes":            0,
-				"smb2_ioctl_outbytes":           0,
-				"smb2_keepalive_count":          0,
-				"smb2_keepalive_inbytes":        0,
-				"smb2_keepalive_outbytes":       0,
-				"smb2_lock_count":               0,
-				"smb2_lock_inbytes":             0,
-				"smb2_lock_outbytes":            0,
-				"smb2_logoff_count":             0,
-				"smb2_logoff_inbytes":           0,
-				"smb2_logoff_outbytes":          0,
-				"smb2_negprot_count":            0,
-				"smb2_negprot_inbytes":          0,
-				"smb2_negprot_outbytes":         0,
-				"smb2_notify_count":             0,
-				"smb2_notify_inbytes":           0,
-				"smb2_notify_outbytes":          0,
-				"smb2_read_count":               0,
-				"smb2_read_inbytes":             0,
-				"smb2_read_outbytes":            0,
-				"smb2_sesssetup_count":          0,
-				"smb2_sesssetup_inbytes":        0,
-				"smb2_sesssetup_outbytes":       0,
-				"smb2_setinfo_count":            0,
-				"smb2_setinfo_inbytes":          0,
-				"smb2_setinfo_outbytes":         0,
-				"smb2_tcon_count":               0,
-				"smb2_tcon_inbytes":             0,
-				"smb2_tcon_outbytes":            0,
-				"smb2_tdis_count":               0,
-				"smb2_tdis_inbytes":             0,
-				"smb2_tdis_outbytes":            0,
-				"smb2_write_count":              0,
-				"smb2_write_inbytes":            0,
-				"smb2_write_outbytes":           0,
-				"syscall_asys_fsync_bytes":      0,
-				"syscall_asys_fsync_count":      0,
-				"syscall_asys_getxattrat_bytes": 0,
-				"syscall_asys_getxattrat_count": 0,
-				"syscall_asys_pread_bytes":      0,
-				"syscall_asys_pread_count":      0,
-				"syscall_asys_pwrite_bytes":     0,
-				"syscall_asys_pwrite_count":     0,
-				"syscall_brl_cancel_count":      0,
-				"syscall_brl_lock_count":        0,
-				"syscall_brl_unlock_count":      0,
-				"syscall_chdir_count":           0,
-				"syscall_chmod_count":           0,
-				"syscall_close_count":           0,
-				"syscall_closedir_count":        0,
-				"syscall_createfile_count":      0,
-				"syscall_fallocate_count":       0,
-				"syscall_fchmod_count":          0,
-				"syscall_fchown_count":          0,
-				"syscall_fcntl_count":           0,
-				"syscall_fcntl_getlock_count":   0,
-				"syscall_fcntl_lock_count":      0,
-				"syscall_fdopendir_count":       0,
-				"syscall_fntimes_count":         0,
-				"syscall_fstat_count":           0,
-				"syscall_fstatat_count":         0,
-				"syscall_ftruncate_count":       0,
-				"syscall_get_alloc_size_count":  0,
-				"syscall_get_quota_count":       0,
-				"syscall_get_sd_count":          0,
-				"syscall_getwd_count":           0,
-				"syscall_lchown_count":          0,
-				"syscall_linkat_count":          0,
-				"syscall_linux_setlease_count":  0,
-				"syscall_lseek_count":           0,
-				"syscall_lstat_count":           0,
-				"syscall_mkdirat_count":         0,
-				"syscall_mknodat_count":         0,
-				"syscall_open_count":            0,
-				"syscall_openat_count":          0,
-				"syscall_opendir_count":         0,
-				"syscall_pread_bytes":           0,
-				"syscall_pread_count":           0,
-				"syscall_pwrite_bytes":          0,
-				"syscall_pwrite_count":          0,
-				"syscall_readdir_count":         0,
-				"syscall_readlinkat_count":      0,
-				"syscall_realpath_count":        0,
-				"syscall_recvfile_bytes":        0,
-				"syscall_recvfile_count":        0,
-				"syscall_renameat_count":        0,
-				"syscall_rewinddir_count":       0,
-				"syscall_seekdir_count":         0,
-				"syscall_sendfile_bytes":        0,
-				"syscall_sendfile_count":        0,
-				"syscall_set_quota_count":       0,
-				"syscall_set_sd_count":          0,
-				"syscall_stat_count":            0,
-				"syscall_symlinkat_count":       0,
-				"syscall_telldir_count":         0,
-				"syscall_unlinkat_count":        0,
+		"smbstatus fails": {
+			smbstatus: mockSmbstatus{
+				output: "syscall_openat_count: 8\n",
+				err:    errSmbstatus,
 			},
+			wantErr: errSmbstatus,
 		},
-		"error on exec": {
-			prepareMock: prepareMockErr,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
+		"no output": {
+			wantErr: errNoCounters,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Len(t, *collr.Charts(), test.wantCharts, "want charts")
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			labels := metrix.Labels{
+				"syscall": "openat",
 			}
+			c := New()
+			c.smbstatus = &mockSmbstatus{
+				output: "syscall_openat_count: 7\n",
+			}
+			_, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+
+			c.smbstatus = &test.smbstatus
+			_, err = collecttest.CollectScalarSeries(c)
+
+			assert.ErrorIs(t, err, test.wantErr)
+			_, ok := c.MetricStore().Read().Value("syscall_calls", labels)
+			assert.False(t, ok, "a failed collection must not report a total")
+
+			c.smbstatus = &mockSmbstatus{
+				output: "syscall_openat_count: 9\n",
+			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]metrix.SampleValue{`syscall_calls{syscall="openat"}`: 9}, got)
 		})
 	}
 }
 
-func prepareMockOk() *mockSmbStatusBinary {
-	return &mockSmbStatusBinary{
-		data: dataSmbStatusProfile,
+func TestCollector_ContextCanceledBeforeCommand(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := New()
+	c.smbstatus = &mockSmbstatus{
+		onRun: func() { t.Error("a canceled collection must not run smbstatus") },
+	}
+
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
+}
+
+func TestCollector_ContextCanceledDuringCommand(t *testing.T) {
+	tests := map[string]func(*Collector, context.Context) error{
+		"check":   (*Collector).Check,
+		"collect": (*Collector).Collect,
+	}
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := New()
+			c.smbstatus = &mockSmbstatus{
+				output: "syscall_openat_count: 7\n",
+				onRun:  cancel,
+			}
+
+			assert.ErrorIs(t, run(c, ctx), context.Canceled)
+		})
 	}
 }
 
-func prepareMockErr() *mockSmbStatusBinary {
-	return &mockSmbStatusBinary{
-		err: true,
+var errSmbstatus = errors.New("smbstatus failed")
+
+type mockSmbstatus struct {
+	output string
+	err    error
+	onRun  func()
+}
+
+func (m *mockSmbstatus) profile() ([]byte, error) {
+	if m.onRun != nil {
+		m.onRun()
 	}
-}
-
-func prepareMockEmptyResponse() *mockSmbStatusBinary {
-	return &mockSmbStatusBinary{}
-}
-
-func prepareMockUnexpectedResponse() *mockSmbStatusBinary {
-	return &mockSmbStatusBinary{
-		data: []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`),
-	}
-}
-
-type mockSmbStatusBinary struct {
-	err  bool
-	data []byte
-}
-
-func (m *mockSmbStatusBinary) profile() ([]byte, error) {
-	if m.err {
-		return nil, errors.New("mock.profile() error")
-	}
-	return m.data, nil
+	return []byte(m.output), m.err
 }

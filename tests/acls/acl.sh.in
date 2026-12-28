@@ -143,6 +143,29 @@ run_mcp_acl_tests() {
     echo -e "${GREEN}MCP ACL checks passed for $URL (${EXPECTED_MCP_HTTP}/${EXPECTED_SSE}/${EXPECTED_WS}) ${NOCOLOR}"
 }
 
+# Without an SSE stream on GET /mcp, the MCP specification requires 405.
+# An ACL denial takes precedence and must not reveal the allowed methods.
+run_mcp_get_test() {
+    URL="$1"
+    EXPECTED="$2"
+
+    MCP_GET_CODE=$(curl -sS -k --tls-max 1.2 --max-time 10 --create-dirs -o mcp_get.txt -D mcp_get_headers.txt \
+        -w "%{http_code}" \
+        -H "Accept: text/event-stream" \
+        "$URL/mcp" 2> log_mcp_get.txt || true)
+    MCP_GET_ALLOW=$(grep -i "^Allow:" mcp_get_headers.txt | tr -d '\r')
+
+    EXPECTED_ALLOW=""
+    [ "$EXPECTED" = "405" ] && EXPECTED_ALLOW="Allow: POST, OPTIONS"
+
+    [ "$MCP_GET_CODE" = "$EXPECTED" ] ||
+        fail "Unexpected GET /mcp response ($MCP_GET_CODE), expected $EXPECTED on $URL"
+    [ "$MCP_GET_ALLOW" = "$EXPECTED_ALLOW" ] ||
+        fail "Unexpected GET /mcp Allow header ($MCP_GET_ALLOW), expected ($EXPECTED_ALLOW) on $URL"
+
+    echo -e "${GREEN}GET /mcp check passed for $URL ($EXPECTED) ${NOCOLOR}"
+}
+
 run_api_bearer_tests() {
     URL="$1"
     EXPECTED="$2"
@@ -214,6 +237,7 @@ else
 fi
 run_acl_tests "$TOKEN" "$BASICURL:19999" 5 0
 run_mcp_acl_tests "$BASICURL:19999" 200 200 101
+run_mcp_get_test "$BASICURL:19999" 405
 stop_netdata
 
 change_ssl_file "$CONF" "    bind to = *=dashboard|registry|badges|management|netdata.conf *:20000=dashboard|registry|badges|management *:20001=dashboard|registry|netdata.conf^SSL=optional *:20002=dashboard|registry" "$SSL_DIR" "netdata.conf.test1"
@@ -273,6 +297,7 @@ change_file_with_mcp_acl "$CONF" "    bind to = *" "10.*" "$CWD" "netdata.conf.t
 start_netdata "netdata.conf.test4"
 run_acl_tests "$TOKEN" "$BASICURL:19999" 5 0
 run_mcp_acl_tests "$BASICURL:19999" 451 451 451
+run_mcp_get_test "$BASICURL:19999" 451
 stop_netdata
 
 # Bearer protection: the ordinary API and every MCP transport,
@@ -296,6 +321,7 @@ change_file_with_bearer_protection "$CONF" "    bind to = *" "$LIB_DIR" "netdata
 start_netdata "netdata.conf.test5"
 run_api_bearer_tests "$BASICURL:19999" 412
 run_mcp_acl_tests "$BASICURL:19999" 412 412 412
+run_mcp_get_test "$BASICURL:19999" 405
 run_api_bearer_tests "$BASICURL:19999" 412 "$BAD_TOKEN"
 run_mcp_acl_tests "$BASICURL:19999" 412 412 412 "$BAD_TOKEN"
 # the MCP API key opens MCP only; the ordinary API still needs a Cloud-issued bearer token

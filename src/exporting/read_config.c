@@ -159,10 +159,6 @@ EXPORTING_CONNECTOR_TYPE exporting_select_type(const char *type)
         !strcmp(type, "prometheus_remote_write:http") ||
         !strcmp(type, "prometheus_remote_write:https")) {
         return EXPORTING_CONNECTOR_TYPE_PROMETHEUS_REMOTE_WRITE;
-    } else if (!strcmp(type, "kinesis") || !strcmp(type, "kinesis:plaintext")) {
-        return EXPORTING_CONNECTOR_TYPE_KINESIS;
-    } else if (!strcmp(type, "pubsub") || !strcmp(type, "pubsub:plaintext")) {
-        return EXPORTING_CONNECTOR_TYPE_PUBSUB;
     } else if (!strcmp(type, "mongodb") || !strcmp(type, "mongodb:plaintext"))
         return EXPORTING_CONNECTOR_TYPE_MONGODB;
 
@@ -319,7 +315,6 @@ struct engine *read_exporting_config()
     while (tmp_ci_list) {
         struct instance *tmp_instance;
         char *instance_name;
-        char *default_destination = "localhost";
 
         netdata_log_info("Instance %s on %s", tmp_ci_list->local_ci.instance_name, tmp_ci_list->local_ci.connector_name);
 
@@ -331,20 +326,6 @@ struct engine *read_exporting_config()
 #ifndef ENABLE_PROMETHEUS_REMOTE_WRITE
         if (tmp_ci_list->exporting_type == EXPORTING_CONNECTOR_TYPE_PROMETHEUS_REMOTE_WRITE) {
             netdata_log_error("Prometheus Remote Write support isn't compiled");
-            goto next_connector_instance;
-        }
-#endif
-
-#ifndef HAVE_KINESIS
-        if (tmp_ci_list->exporting_type == EXPORTING_CONNECTOR_TYPE_KINESIS) {
-            netdata_log_error("AWS Kinesis support isn't compiled");
-            goto next_connector_instance;
-        }
-#endif
-
-#ifndef ENABLE_EXPORTING_PUBSUB
-        if (tmp_ci_list->exporting_type == EXPORTING_CONNECTOR_TYPE_PUBSUB) {
-            netdata_log_error("Google Cloud Pub/Sub support isn't compiled");
             goto next_connector_instance;
         }
 #endif
@@ -424,33 +405,6 @@ struct engine *read_exporting_config()
                 strdupz(exporter_get(instance_name, "remote write URL path", "/receive"));
         }
 
-        if (tmp_instance->config.type == EXPORTING_CONNECTOR_TYPE_KINESIS) {
-            struct aws_kinesis_specific_config *connector_specific_config =
-                callocz(1, sizeof(struct aws_kinesis_specific_config));
-
-            default_destination = "us-east-1";
-
-            tmp_instance->config.connector_specific_config = connector_specific_config;
-
-            connector_specific_config->stream_name = strdupz(exporter_get(instance_name, "stream name", ""));
-
-            connector_specific_config->auth_key_id = strdupz(exporter_get(instance_name, "aws_access_key_id", ""));
-            connector_specific_config->secure_key = strdupz(exporter_get(instance_name, "aws_secret_access_key", ""));
-        }
-
-        if (tmp_instance->config.type == EXPORTING_CONNECTOR_TYPE_PUBSUB) {
-            struct pubsub_specific_config *connector_specific_config =
-                callocz(1, sizeof(struct pubsub_specific_config));
-
-            default_destination = "pubsub.googleapis.com";
-
-            tmp_instance->config.connector_specific_config = connector_specific_config;
-
-            connector_specific_config->credentials_file = strdupz(exporter_get(instance_name, "credentials file", ""));
-            connector_specific_config->project_id = strdupz(exporter_get(instance_name, "project id", ""));
-            connector_specific_config->topic_id = strdupz(exporter_get(instance_name, "topic id", ""));
-        }
-
         if (tmp_instance->config.type == EXPORTING_CONNECTOR_TYPE_MONGODB) {
             struct mongodb_specific_config *connector_specific_config =
                 callocz(1, sizeof(struct mongodb_specific_config));
@@ -464,7 +418,7 @@ struct engine *read_exporting_config()
                 instance_name, "collection", ""));
         }
 
-        tmp_instance->config.destination = strdupz(exporter_get(instance_name, "destination", default_destination));
+        tmp_instance->config.destination = strdupz(exporter_get(instance_name, "destination", "localhost"));
 
         tmp_instance->config.username = strdupz(exporter_get(instance_name, "username", ""));
 

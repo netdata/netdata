@@ -31,7 +31,7 @@ var replicationStates = stateCodes{
 	{6, "failed"},
 }
 
-// The queries replace NULL with -1. A code without a name sets no state.
+// The availability group queries replace NULL with -1. A code without a name sets no state.
 var (
 	agSyncHealthStates   = stateCodes{{0, "not_healthy"}, {1, "partially_healthy"}, {2, "healthy"}}
 	agReplicaRoles       = stateCodes{{0, "resolving"}, {1, "primary"}, {2, "secondary"}, {-1, "unknown"}}

@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0020
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -238,17 +238,14 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
-  --enable-exporting-kinesis Enable AWS Kinesis exporting connector. Default: enable it when libaws_cpp_sdk_kinesis
-                             and its dependencies are available.
-  --disable-exporting-kinesis Explicitly disable AWS Kinesis exporting connector.
+  --enable-plugin-java       Build experimental live Java monitoring (Linux x86-64 glibc). Default: disabled.
+                             Installation does not grant permission to instrument JVMs.
+  --disable-plugin-java      Skip building the Java monitoring plugin.
   --enable-exporting-prometheus-remote-write Enable Prometheus remote write exporting connector. Default: enable it
                              when libprotobuf and libsnappy are available.
   --disable-exporting-prometheus-remote-write Explicitly disable Prometheus remote write exporting connector.
   --enable-exporting-mongodb Enable MongoDB exporting connector. Default: enable it when libmongoc is available.
   --disable-exporting-mongodb Explicitly disable MongoDB exporting connector.
-  --enable-exporting-pubsub  Enable Google Cloud PubSub exporting connector. Default: enable it when
-                             libgoogle_cloud_cpp_pubsub_protos and its dependencies are available.
-  --disable-exporting-pubsub Explicitly disable Google Cloud PubSub exporting connector.
   --enable-lto               Enable link-time optimization. Default: disabled.
   --disable-lto              Explicitly disable link-time optimization.
   --enable-ml                Enable anomaly detection with machine learning. Default: autodetect.
@@ -292,6 +289,7 @@ ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
+ENABLE_JAVA=0
 ENABLE_DEM=0
 [ "$(uname -s)" = Linux ] && ENABLE_DEM=1
 FORCE_LEGACY_CXX=0
@@ -333,6 +331,7 @@ while [ -n "${1}" ]; do
       ENABLE_HA=0
       ENABLE_WMI=0
       ENABLE_IPMI=0
+      ENABLE_JAVA=0
       ENABLE_DEM=0
       ;;
     "--enable-plugin-python") ENABLE_PYTHON=1 ;;
@@ -364,21 +363,17 @@ while [ -n "${1}" ]; do
     "--disable-plugin-wmi") ENABLE_WMI=0 ;;
     "--enable-plugin-ipmi") ENABLE_IPMI=1 ;;
     "--disable-plugin-ipmi") ENABLE_IPMI=0 ;;
-    "--enable-exporting-kinesis" | "--enable-backend-kinesis")
-      # TODO: Needs CMake Support
-      ;;
-    "--disable-exporting-kinesis" | "--disable-backend-kinesis")
-      # TODO: Needs CMake Support
+    "--enable-plugin-java") ENABLE_JAVA=1 ;;
+    "--disable-plugin-java") ENABLE_JAVA=0 ;;
+    "--enable-exporting-kinesis" | "--enable-backend-kinesis" | "--disable-exporting-kinesis" | "--disable-backend-kinesis")
+      warning "The AWS Kinesis exporting connector has been removed. Ignoring ${1}."
       ;;
     "--enable-exporting-prometheus-remote-write" | "--enable-backend-prometheus-remote-write") EXPORTER_PROMETHEUS=1 ;;
     "--disable-exporting-prometheus-remote-write" | "--disable-backend-prometheus-remote-write") EXPORTER_PROMETHEUS=0 ;;
     "--enable-exporting-mongodb" | "--enable-backend-mongodb") EXPORTER_MONGODB=1 ;;
     "--disable-exporting-mongodb" | "--disable-backend-mongodb") EXPORTER_MONGODB=0 ;;
-    "--enable-exporting-pubsub")
-      # TODO: Needs CMake support
-      ;;
-    "--disable-exporting-pubsub")
-      # TODO: Needs CMake support
+    "--enable-exporting-pubsub" | "--disable-exporting-pubsub")
+      warning "The Google Cloud Pub/Sub exporting connector has been removed. Ignoring ${1}."
       ;;
     "--enable-ml") NETDATA_ENABLE_ML=1 ;;
     "--disable-ml") NETDATA_ENABLE_ML=0 ;;
@@ -624,7 +619,7 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_JAVA}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
@@ -639,6 +634,10 @@ if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
 
   progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
+    if [ "${ENABLE_JAVA}" -eq 1 ]; then
+      trap - EXIT
+      fatal "The explicitly enabled java.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0019
+    fi
     if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
       trap - EXIT
       fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
@@ -1013,6 +1012,21 @@ if [ "$(id -u)" -eq 0 ]; then
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*plugin -exec chown :${NETDATA_GROUP} {} \;
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*plugin -exec chmod 0750 {} \;
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*.sh -exec chmod 0755 {} \;
+
+  if [ "${ENABLE_JAVA}" -eq 1 ]; then
+    # The helper re-executes itself after dropping to the application UID.
+    run chmod 0755 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-java-monitor" || exit 1
+    # The receiver uses a port that ordinary accounts cannot open. The plugin raises
+    # the capability itself, so it also starts where the capability is not allowed.
+    if ! run setcap cap_net_bind_service=p "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/java.plugin"; then
+      warning "Could not grant java.plugin permission to bind its reserved port, so it cannot monitor Java applications."
+    fi
+  fi
+
+  if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" ]; then
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1
+  fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps.plugin" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps.plugin"

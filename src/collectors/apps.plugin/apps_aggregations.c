@@ -25,7 +25,15 @@ static size_t zero_all_targets(struct target *root) {
 #if (PROCESSES_HAVE_FDS == 1)
         // zero file counters
         if(w->target_fds) {
-            memset(w->target_fds, 0, sizeof(int) * w->target_fds_size);
+            if(likely(enable_file_charts))
+                memset(w->target_fds, 0, sizeof(int) * w->target_fds_size);
+            else {
+                // file charts were disabled at runtime, this array is no longer used
+                freez(w->target_fds);
+                w->target_fds = NULL;
+                w->target_fds_size = 0;
+            }
+
             w->openfds.files = 0;
             w->openfds.pipes = 0;
             w->openfds.sockets = 0;

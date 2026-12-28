@@ -82,16 +82,18 @@ type attempt struct {
 	target    uint64
 	started   time.Time
 
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	timer    *time.Timer
-	state    attemptState
-	admitted bool
-	result   error
-	fence    func(error)
-	fenceErr error
-	settled  chan struct{}
-	released chan struct{}
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	timer     *time.Timer // fuse until the cut, then stop grace
+	state     attemptState
+	admitted  bool
+	result    error
+	fence     func(error)
+	fenceErr  error
+	stopGrace time.Duration
+	onStuck   func() bool
+	settled   chan struct{}
+	released  chan struct{}
 }
 
 func NewAuthority(diagnostics jobmgr.DiagnosticObserver) (*Authority, error) {
@@ -116,7 +118,8 @@ func newAuthority(diagnostics jobmgr.DiagnosticObserver, policy policy) (*Author
 
 // start reserves identity before starting exactly one worker.
 func (a *Authority) start(ctx context.Context, plan jobmgr.ProcessAttemptPlan) (*attempt, error) {
-	if a == nil || ctx == nil || !plan.Identity.Valid() || plan.Work == nil {
+	if a == nil || ctx == nil || !plan.Identity.Valid() || plan.Work == nil ||
+		plan.StopGrace < 0 || plan.StopGrace == 0 && plan.OnStuck != nil {
 		return nil, errors.New("jobmgr containment: invalid attempt plan")
 	}
 	a.mu.Lock()
@@ -151,6 +154,8 @@ func (a *Authority) start(ctx context.Context, plan jobmgr.ProcessAttemptPlan) (
 		cancel:    cancel,
 		state:     attemptStateProbing,
 		fence:     plan.OnContainment,
+		stopGrace: plan.StopGrace,
+		onStuck:   plan.OnStuck,
 		settled:   make(chan struct{}),
 		released:  make(chan struct{}),
 	}
@@ -274,6 +279,9 @@ func (a *Authority) cut(attempt *attempt, cause error, probingOnly bool) bool {
 		attempt.fenceErr = fenceErr
 		attempt.result = errors.Join(cause, fenceErr)
 	}
+	if attempt.stopGrace > 0 {
+		attempt.timer = time.AfterFunc(attempt.stopGrace, attempt.reportStuck)
+	}
 	close(attempt.settled)
 	census := a.census
 	age := time.Since(attempt.started)
@@ -286,7 +294,7 @@ func (a *Authority) cut(attempt *attempt, cause error, probingOnly bool) bool {
 		diagnosticErr = errors.Join(diagnosticErr, fenceErr)
 	}
 	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
-		Level:      cutDiagnosticLevel(cause, fenceErr),
+		Level:      attempt.cutDiagnosticLevel(cause, fenceErr),
 		Name:       "job manager attempt contained",
 		Resource:   identity.Resource,
 		State:      identity.Namespace.String(),
@@ -298,8 +306,49 @@ func (a *Authority) cut(attempt *attempt, cause error, probingOnly bool) bool {
 	return true
 }
 
-func cutDiagnosticLevel(cause, fenceErr error) jobmgr.DiagnosticLevel {
-	if fenceErr == nil && errors.Is(cause, jobmgr.ErrProcessAttemptRetired) {
+// reportStuck runs when the stop grace of a cut attempt has passed.
+func (at *attempt) reportStuck() {
+	a := at.authority
+	a.mu.Lock()
+	if at.state != attemptStateContained {
+		a.mu.Unlock()
+		return
+	}
+	first := true
+	var fenceErr error
+	if at.onStuck != nil {
+		fenceErr = callContainmentFence(func(error) { first = at.onStuck() }, nil)
+		at.fenceErr = errors.Join(at.fenceErr, fenceErr)
+	}
+	census := a.census
+	age := time.Since(at.started)
+	a.mu.Unlock()
+
+	level := jobmgr.DiagnosticError
+	if !first {
+		level = jobmgr.DiagnosticInfo
+	}
+	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		Level:      level,
+		Name:       "job manager contained attempt is stuck",
+		Resource:   at.identity.Resource,
+		State:      at.identity.Namespace.String(),
+		Generation: at.target,
+		Count:      census.Active,
+		Age:        age,
+		Err:        fenceErr,
+	})
+}
+
+func (at *attempt) cutDiagnosticLevel(cause, fenceErr error) jobmgr.DiagnosticLevel {
+	if fenceErr != nil {
+		return jobmgr.DiagnosticError
+	}
+	if errors.Is(cause, jobmgr.ErrProcessAttemptRetired) {
+		return jobmgr.DiagnosticInfo
+	}
+	// A caller that stops waiting says nothing about the worker. A stop grace reports the worker that does not stop.
+	if at.stopGrace > 0 && (errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)) {
 		return jobmgr.DiagnosticInfo
 	}
 	return jobmgr.DiagnosticError

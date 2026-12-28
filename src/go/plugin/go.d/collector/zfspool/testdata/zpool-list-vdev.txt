@@ -1,5 +1,21 @@
-NAME                    SIZE          ALLOC           FREE  CKPOINT  EXPANDSZ   FRAG    CAP  DEDUP    HEALTH  ALTROOT
-rpool          3985729650688  1647130456064  2338599194624        -         -     55     41   1.00    ONLINE  -
-  mirror-0     3985729650688  1647130456064  2338599194624        -         -     55     41      -    ONLINE
-    nvme2n1p3  4000249020416      -      -        -         -      -      -      -    ONLINE
-    nvme0n1p3  4000249020416      -      -        -         -      -      -      -    ONLINE
+NAME                SIZE   ALLOC       FREE  CKPOINT  EXPANDSZ   FRAG    CAP  DEDUP    HEALTH  ALTROOT
+tank           352321536  202752  352118784        -         -      0      0   1.00  DEGRADED  -
+  mirror-0     117440512      0  117440512        -         -      0      0      -  DEGRADED
+    loop101    134217728      -      -        -         -      -      -      -    ONLINE
+    spare-1        -      -      -        -         -      -      -      -  DEGRADED
+      loop102      -      -      -        -         -      -      -      -   OFFLINE
+      loop109  134217728      -      -        -         -      -      -      -    ONLINE
+dedup              -      -      -        -         -      -      -      -         -
+  loop105      134217728      0  117440512        -         -      0      0      -    ONLINE
+special            -      -      -        -         -      -      -      -         -
+  mirror-1     117440512  202752  117237760        -         -      4      0      -    ONLINE
+    loop103    134217728      -      -        -         -      -      -      -    ONLINE
+    loop104    134217728      -      -        -         -      -      -      -    ONLINE
+logs               -      -      -        -         -      -      -      -         -
+  mirror-3     117440512      0  117440512        -         -      0      0      -    ONLINE
+    loop106    134217728      -      -        -         -      -      -      -    ONLINE
+    loop107    134217728      -      -        -         -      -      -      -    ONLINE
+cache              -      -      -        -         -      -      -      -         -
+  loop108          -      -      -        -         -      -      -      -   UNAVAIL
+spare              -      -      -        -         -      -      -      -         -
+  loop109      134217728      -      -        -         -      -      -      -     INUSE

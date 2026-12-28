@@ -100,7 +100,7 @@ about what is "too few" or "too many."
 You can also edit this file directly with `edit-config`:
 
 ```bash
-./edit-config health.d/weblog.conf
+./edit-config health.d/web_log.conf
 ```
 
 For more information about editing the defaults or writing new alert entities, see our

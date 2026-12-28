@@ -104,6 +104,7 @@ flowchart LR
 | Long-running work | `Run()` binds the prepared UDP endpoints and starts the listener. `Cleanup()` joins its goroutines. |
 | `Check()` | Checks that `Init()` prepared the candidate. `Run()` owns the actual bind. |
 | `update_every` | Paces `Collect()` snapshots only; packet processing is instant and independent of it |
+| Startup retry | A temporary startup failure (`lifecycleError`: bind, engine state, log directory, OTLP preflight) is retried every 60 seconds by default (`autodetection_retry`); a configuration error is permanent. `ApplyDefaults` replaces 0 with the default, so the retry cannot be turned off. When no other trap job runs, each attempt loads the profile catalog again: the last lease drops the epoch |
 | Auto-detection | None. `name` is mandatory; the stock config ships with all jobs commented out |
 | `Collect()` | A pure reader: snapshots atomic counters into `metrix` and sweeps the rate limiter |
 
@@ -495,7 +496,9 @@ journal store `src/go/plugin/go.d/pkg/eventjournal`, which owns the files, the w
 | Format | Pure-Go systemd journal *files* via `systemd-journal-sdk` — no journald, no sockets, works on any platform; a missing log root is a startup error, not a silent fallback (the SDK is opened with `LogOpenEager` and `LogIdentityStrict`; both are required). Writing files directly is what lets the entry carry the *device* as `_HOSTNAME`: journald (`sd_journal_sendv`) would stamp the agent host instead |
 | Location | `<log-dir>/traps/<job>/<machine-id>/*.journal` — the job name is a filesystem path segment (hence its strict charset) |
 | Writing | Async: bounded queue (10 000), one worker owning the single reusable serializer (the only `AppendRaw` caller), per-entry append, **fsync batched on a 1 s ticker** and pending entries are synced on close |
-| Failure | **Sticky and terminal**: the first write/sync error stops the worker, subsequent writes fail fast, and only a job restart recovers. The terminal outcome is reported once, without double-counting per-entry failures |
+| Failure | The first worker failure stops the journal. `journal_write_failed` counts refused records, the failed record, discarded queue entries and unconfirmed writes. A successful archive sync confirms the old file before the next append. Only normal trap failures increase `pipeline_write_failed`. Decode errors and deduplication summaries contribute only to the backend error counter |
+| Recovery | A write triggers a reopen. After a failed storage attempt or another failure just after a reopen, the first write after the 10-second wait retries. The listener starts on temporary storage failures (`eventjournal.IsStorageFailure`), including Windows sharing conflicts. A locked header delays journal open and retention. Journal writes fail until the retry succeeds. Other initial open errors fail startup. An SNMPv3 job must also save `engine-boots` on the state filesystem at startup |
+| Damaged file | The writer verifies every readable online candidate. Damaged files become `*.journal~`. The Function still reads them and retention deletes them first. Recovery includes their tail sequence numbers across failed opens and archives stale active files before continuing the sequence |
 | Retention | `max_size` (default 10 GB), `max_duration`, `rotation_size`, `rotation_duration` — enforced on the job's current machine-ID chain. Older machine-ID journals remain readable |
 | Injection defense | Values containing newlines/control bytes/invalid UTF-8 are stored as journald binary fields, so `MESSAGE=real\nFAKE_FIELD=x` cannot be queried as `FAKE_FIELD` (CWE-117); the count of such fields is a telemetry gauge |
 
@@ -580,10 +583,12 @@ the listener, journal, and SNMPv3 engine state to the active runtime. Rejected p
 running.
 
 After the predecessor finishes cleanup, `CollectorV2Runner.Run` binds the UDP endpoints, acquires the job's
-journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. It attaches telemetry, starts
-outputs and dedup, and starts the receiver last. Only then can it signal readiness. An accepted DynCfg update
+journal and its exclusive lease when enabled, and prepares SNMPv3 engine state. It attaches telemetry before the
+journal, which can report a failure as soon as it is open, and starts OTLP and dedup after it. It starts the
+receiver last. Only then can it signal readiness. An accepted DynCfg update
 returns **202** before activation settles. An activation failure reports **Failed** and uses configured startup
-retries. UDP packets sent between the old and new listeners can be lost.
+retries. A full journal filesystem alone allows activation. SNMPv3 startup also requires a writable state
+directory. UDP packets sent between the old and new listeners can be lost.
 
 `Bind` returns nonfatal buffer events so the job can replay them after attaching telemetry. Once acquisition
 succeeds, the collector commits its catalog manager. It takes the journal's host identity from `Fresh()` at
@@ -614,7 +619,7 @@ below). Highlights only — see `config.go` and the schema for the full surface:
 
 | Tab | Options | Notes |
 | --- | --- | --- |
-| Base | `name` (required), `update_every`, `vnode` | `name` is a filesystem path segment: `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`, ≤ 64 chars |
+| Base | `name` (required), `update_every`, `vnode`; `autodetection_retry` in the file only | `name` is a filesystem path segment: `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`, ≤ 64 chars |
 | Listener | `listen.endpoints[]`, `listen.receive_buffer` | UDP only; port 162 needs `CAP_NET_BIND_SERVICE` |
 | SNMP | `versions`, `communities`, `usm_users[]`, `engine_id_whitelist`, `local_engine_id`, `dynamic_engine_id_discovery`, `dynamic_engine_id_max_pairs` | Default versions `[v1, v2c]`; empty communities = accept any; whitelist and dynamic discovery are mutually exclusive |
 | Filtering | `allowlist.source_cidrs`, `source.trusted_relays`, `rate_limit.*`, `dedup.*` | Defaults: allow-all CIDRs, no relays, rate limit off, dedup off |
@@ -721,7 +726,7 @@ OTLP varbind list, and the dedup fingerprint — all routed through the single `
 | `internal/attribution` | Metric source identity: vnode host scope vs salted-hash fallback, ambiguity demotion, route-transition tracking |
 | `internal/dedup` | Fingerprinting, windowed suppression, periodic and final summaries, rollback, bounded cache |
 | `internal/output` | Sink coordination (primary/secondary, authority), backend-neutral value/varbind projection |
-| `internal/output/journal` | The `TRAP_*` serializer as the encoder of the shared `pkg/eventjournal` writer (pure-Go journal files, async worker, batched fsync, sticky terminal failure, retention, binary-field injection defense, host identity), the trap error contract and the `traps` log layout |
+| `internal/output/journal` | The `TRAP_*` serializer as the encoder of the shared `pkg/eventjournal` writer (pure-Go journal files, async worker, batched fsync, recovery after a failure, retention, binary-field injection defense, host identity), the trap error contract and the `traps` log layout |
 | `internal/output/otlp` | OTLP/gRPC logs: preflight, batching with retry-by-retention, the semconv attribute mapping |
 | `internal/profilemetrics` | Trap-derived time-series: rule compilation, predicates, runtime with fixed cardinality caps, per-cycle collection, chart-template generation |
 | `internal/telemetry` | Self-metrics: 40 atomic counters, identity-aware job handle registry |

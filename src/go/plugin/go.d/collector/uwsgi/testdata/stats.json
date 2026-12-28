@@ -1,117 +1,205 @@
 {
-  "version": "2.1.21-debian",
-  "listen_queue": 1,
-  "listen_queue_errors": 1,
-  "signal_queue": 1,
-  "load": 1,
-  "pid": 859919,
-  "uid": 1111,
-  "gid": 1111,
-  "cwd": "/home/ilyam",
-  "locks": [
-    {
-      "user 1": 1
-    },
-    {
-      "signal": 1
-    },
-    {
-      "filemon": 1
-    },
-    {
-      "timer": 1
-    },
-    {
-      "rbtimer": 1
-    },
-    {
-      "cron": 1
-    },
-    {
-      "rpc": 1
-    },
-    {
-      "snmp": 1
-    }
-  ],
-  "sockets": [
-    {
-      "name": ":3131",
-      "proto": "uwsgi",
-      "queue": 1,
-      "max_queue": 111,
-      "shared": 1,
-      "can_offload": 1
-    }
-  ],
-  "workers": [
-    {
-      "id": 1,
-      "pid": 859911,
-      "accepting": 1,
-      "requests": 1,
-      "delta_requests": 1,
-      "exceptions": 1,
-      "harakiri_count": 1,
-      "signals": 1,
-      "signal_queue": 1,
-      "status": "idle",
-      "rss": 1,
-      "vsz": 1,
-      "running_time": 1,
-      "last_spawn": 1723542786,
-      "respawn_count": 1,
-      "tx": 1,
-      "avg_rt": 1,
-      "apps": [],
-      "cores": [
-        {
-          "id": 1,
-          "requests": 1,
-          "static_requests": 1,
-          "routed_requests": 1,
-          "offloaded_requests": 1,
-          "write_errors": 1,
-          "read_errors": 1,
-          "in_request": 1,
-          "vars": [],
-          "req_info": {}
-        }
-      ]
-    },
-    {
-      "id": 2,
-      "pid": 859911,
-      "accepting": 1,
-      "requests": 1,
-      "delta_requests": 1,
-      "exceptions": 1,
-      "harakiri_count": 1,
-      "signals": 1,
-      "signal_queue": 1,
-      "status": "idle",
-      "rss": 1,
-      "vsz": 1,
-      "running_time": 1,
-      "last_spawn": 1723542786,
-      "respawn_count": 1,
-      "tx": 1,
-      "avg_rt": 1,
-      "apps": [],
-      "cores": [
-        {
-          "id": 1,
-          "requests": 1,
-          "static_requests": 1,
-          "routed_requests": 1,
-          "offloaded_requests": 1,
-          "write_errors": 1,
-          "read_errors": 1,
-          "in_request": 1,
-          "vars": [],
-          "req_info": {}
-        }
-      ]
-    }
-  ]
+	"version":"2.0.28-debian",
+	"listen_queue":0,
+	"listen_queue_errors":0,
+	"signal_queue":0,
+	"load":0,
+	"pid":15487,
+	"uid":33,
+	"gid":33,
+	"cwd":"/srv/app",
+	"locks":[
+		{
+			"user 0":0
+		},
+		{
+			"signal":0
+		},
+		{
+			"filemon":0
+		},
+		{
+			"timer":0
+		},
+		{
+			"rbtimer":0
+		},
+		{
+			"cron":0
+		},
+		{
+			"rpc":0
+		},
+		{
+			"snmp":0
+		}
+	],
+	"sockets":[
+		{
+			"name":"127.0.0.1:18026",
+			"proto":"http",
+			"queue":0,
+			"max_queue":100,
+			"shared":0,
+			"can_offload":0
+		}
+	],
+	"workers":[
+		{
+			"id":1,
+			"pid":15530,
+			"accepting":1,
+			"requests":18,
+			"delta_requests":0,
+			"exceptions":3,
+			"harakiri_count":1,
+			"signals":1,
+			"signal_queue":0,
+			"status":"sig17",
+			"rss":0,
+			"vsz":0,
+			"running_time":21213,
+			"last_spawn":1798104273,
+			"respawn_count":2,
+			"tx":720,
+			"avg_rt":2608,
+			"apps":[
+				{
+					"id":0,
+					"modifier1":0,
+					"mountpoint":"",
+					"startup_time":0,
+					"requests":19,
+					"exceptions":3,
+					"chdir":""
+				}
+			],
+			"cores":[
+				{
+					"id":0,
+					"requests":18,
+					"static_requests":0,
+					"routed_requests":0,
+					"offloaded_requests":0,
+					"write_errors":0,
+					"read_errors":0,
+					"in_request":0,
+					"vars":[
+
+					],
+					"req_info":					{
+
+					}
+				}
+			]
+		},
+		{
+			"id":2,
+			"pid":15490,
+			"accepting":1,
+			"requests":15,
+			"delta_requests":15,
+			"exceptions":2,
+			"harakiri_count":0,
+			"signals":0,
+			"signal_queue":0,
+			"status":"busy",
+			"rss":13623296,
+			"vsz":31399936,
+			"running_time":423991,
+			"last_spawn":1798104267,
+			"respawn_count":1,
+			"tx":624,
+			"avg_rt":75921,
+			"apps":[
+				{
+					"id":0,
+					"modifier1":0,
+					"mountpoint":"",
+					"startup_time":0,
+					"requests":16,
+					"exceptions":2,
+					"chdir":""
+				}
+			],
+			"cores":[
+				{
+					"id":0,
+					"requests":15,
+					"static_requests":0,
+					"routed_requests":0,
+					"offloaded_requests":0,
+					"write_errors":0,
+					"read_errors":0,
+					"in_request":1,
+					"vars":[
+"REQUEST_METHOD=GET",
+"REQUEST_URI=/long",
+"PATH_INFO=/long",
+"QUERY_STRING=",
+"SERVER_PROTOCOL=HTTP/1.1",
+"SCRIPT_NAME=",
+"SERVER_NAME=app.example",
+"SERVER_PORT=18026",
+"REMOTE_ADDR=127.0.0.1",
+"HTTP_HOST=127.0.0.1:18026",
+"HTTP_USER_AGENT=curl/8.14.1",
+"HTTP_ACCEPT=*/*",
+""
+					],
+					"req_info":					{
+						"request_start":1798104274
+					}
+				}
+			]
+		},
+		{
+			"id":0,
+			"pid":0,
+			"accepting":0,
+			"requests":0,
+			"delta_requests":0,
+			"exceptions":0,
+			"harakiri_count":0,
+			"signals":0,
+			"signal_queue":0,
+			"status":"cheap",
+			"rss":0,
+			"vsz":0,
+			"running_time":0,
+			"last_spawn":0,
+			"respawn_count":0,
+			"tx":0,
+			"avg_rt":0,
+			"apps":[
+				{
+					"id":0,
+					"modifier1":0,
+					"mountpoint":"",
+					"startup_time":0,
+					"requests":0,
+					"exceptions":0,
+					"chdir":""
+				}
+			],
+			"cores":[
+				{
+					"id":0,
+					"requests":0,
+					"static_requests":0,
+					"routed_requests":0,
+					"offloaded_requests":0,
+					"write_errors":0,
+					"read_errors":0,
+					"in_request":0,
+					"vars":[
+
+					],
+					"req_info":					{
+
+					}
+				}
+			]
+		}
+	]
 }

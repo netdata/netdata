@@ -6,13 +6,17 @@ modules:
       module_name: powerdns
       monitored_instance:
         name: PowerDNS Authoritative Server
+        description: "Monitor PowerDNS Authoritative Server queries and answers over UDP and TCP, cache hits and misses, cache sizes, and answer latency."
         link: https://doc.powerdns.com/authoritative/
         icon_filename: powerdns.svg
         categories:
           - data-collection.networking
       keywords:
         - powerdns
+        - pdns
         - dns
+        - dns server
+        - authoritative dns
       related_resources:
         integrations:
           list: []
@@ -21,35 +25,77 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors PowerDNS Authoritative Server instances.
-          It collects metrics from [the internal webserver](https://doc.powerdns.com/authoritative/http-api/index.html#webserver).
-          
-          Used endpoints:
-          
-          - [`/api/v1/servers/localhost/statistics`](https://doc.powerdns.com/authoritative/http-api/statistics.html)
-        method_description: ""
+          Monitor the queries that a PowerDNS Authoritative Server receives and answers, how well its caches work, and how fast it answers.
+
+          You see how many queries arrive and how many answers PowerDNS sends per second, over UDP and over TCP. You also see the hits and misses of the packet cache, which holds complete answers, and of the query cache, which holds results from the backend, and how many entries these two caches, the key cache, and the metadata cache hold.
+
+          The answer latency is the moving average that PowerDNS calculates for queries over UDP. Each query counts for 0.1% of it, so on a quiet server the value follows changes slowly.
+
+          The values cover the whole server, with all its zones and backends together. For PowerDNS Recursor, use the [PowerDNS Recursor collector](/src/go/plugin/go.d/collector/powerdns_recursor/integrations/powerdns_recursor.md).
+        method_description: |
+          Every time Netdata collects data, it sends one request to the HTTP API of PowerDNS, usually on port 8081: `GET /api/v1/servers/localhost/statistics?includerings=false`. The request carries the PowerDNS API key in the `X-API-Key` header. Netdata only reads the statistics and changes nothing in PowerDNS.
+
+          The API is off by default, accepts connections only from the same host, and serves plain HTTP. Prerequisites show how to enable it.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | PowerDNS API key | Always. PowerDNS has one key for the whole API, so it also permits changes to zones. |
+          | The address that Netdata connects from, in `webserver-allow-from` | When it is not `127.0.0.1` or `::1`: Netdata runs on another host or in a container with its own network, or PowerDNS runs in a container. |
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one: the `net_listeners` discoverer matches a `pdns_server` process that listens on port 8081, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+
+            The discovered job sends the placeholder API key `secret`, so PowerDNS rejects it with HTTP 401 unless that is your key. To use your key, add a job named `local` with it to `go.d/powerdns.conf`; it replaces the discovered job.
         limits:
           description: ""
         performance_impact:
-          description: ""
+          description: |
+            PowerDNS answers one small request every second by default. To reduce the requests, raise `update_every`.
     setup:
       prerequisites:
         list:
-          - title: Enable webserver
+          - title: Enable the PowerDNS HTTP API
             description: |
-              Follow [webserver](https://doc.powerdns.com/authoritative/http-api/index.html#webserver) documentation.
-          - title: Enable HTTP API
-            description: |
-              Follow [HTTP API](https://doc.powerdns.com/authoritative/http-api/index.html#enabling-the-api) documentation.
+              Netdata reads the statistics from the HTTP API of PowerDNS, which is off by default.
+
+              1. Enable the API and set a key in `pdns.conf`, usually in `/etc/powerdns` or `/etc/pdns`:
+
+                 ```ini
+                 api=yes
+                 api-key=YOUR_API_KEY
+                 ```
+
+                 PowerDNS then listens on `127.0.0.1:8081` and accepts requests only from `127.0.0.1` and `::1`. If Netdata runs on another host or in a container with its own network, listen on an address that Netdata can reach, and allow the address of Netdata:
+
+                 ```ini
+                 webserver-address=0.0.0.0
+                 webserver-allow-from=127.0.0.1,::1,192.0.2.10
+                 ```
+
+                 If PowerDNS runs in a container and Netdata on its host, use `webserver-address=0.0.0.0` and allow the container network, for example `172.16.0.0/12`. Requests to `127.0.0.1` and a published port reach PowerDNS from the network gateway, such as `172.17.0.1`. Requests from other hosts keep the address of the host. The official images do this for you when you set the key in the `PDNS_AUTH_API_KEY` environment variable; they then allow every address, so publish the port only where you need it, for example with `-p 127.0.0.1:8081:8081`.
+
+              2. Restart PowerDNS:
+
+                 ```bash
+                 sudo systemctl restart pdns
+                 ```
+
+              3. Request the statistics from the Netdata host. The answer must be a JSON list with items such as `"udp-queries"`.
+
+                 ```bash
+                 curl -H 'X-API-Key: YOUR_API_KEY' 'http://127.0.0.1:8081/api/v1/servers/localhost/statistics?includerings=false'
+                 ```
+
+                 `Unauthorized` means that PowerDNS does not accept the key. `Not Found` means that the API is not enabled. `Empty reply from server` means that `webserver-allow-from` does not allow your address.
+
+              See the PowerDNS documentation of the [web server](https://doc.powerdns.com/authoritative/http-api/index.html#webserver) and the [API](https://doc.powerdns.com/authoritative/http-api/index.html#enabling-the-api) for the other settings.
       configuration:
         file:
           name: go.d/powerdns.conf
@@ -60,109 +106,104 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the PowerDNS built-in web server.
               default_value: http://127.0.0.1:8081
               required: true
               group: Target
+              detailed_description: |
+                The address in the PowerDNS `webserver-address` and `webserver-port` settings. Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS under one. PowerDNS serves plain HTTP: start the URL with `https://` only for a reverse proxy that adds TLS.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
+            - name: headers
+              description: HTTP headers to add to every request. Set the PowerDNS API key in `X-API-Key`, and refer to it as `${env:VARIABLE}` instead of entering its value.
+              default_value: ""
+              required: false
+              group: Auth
+              detailed_description: |
+                A map of header names and values. PowerDNS requires its API key (the `api-key` setting) in the `X-API-Key` header:
+
+                ```yaml
+                headers:
+                  X-API-Key: ${env:PDNS_API_KEY}
+                ```
+
+                If `api-key` holds a hash from `pdnsutil hash-password`, set the original key here, not the hash.
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Set `username` and `password` only for a reverse proxy that requires a login. PowerDNS itself does not accept them for its statistics, not even its `webserver-password`: set the API key in `headers`.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
               required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
               required: false
-              group: Request
-            - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
-              default_value: ""
-              required: false
-              group: Request
-            - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
-              default_value: no
-              required: false
-              group: Request
+              group: Collection
+              detailed_description: |
+                Set a retry if Netdata can start before PowerDNS accepts connections. Without retries, a job that fails to start stays failed until you restart it.
+
+                Jobs that service discovery creates never retry. To give one a retry, add a job with the same name, its `url`, and `autodetection_retry` to `go.d/powerdns.conf`; it replaces the discovered job.
 
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -179,34 +220,158 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: An example configuration.
+              description: PowerDNS on the same host, with the API key from Prerequisites. The key comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8081
-            - name: HTTP authentication
-              description: Basic HTTP authentication.
+                    headers:
+                      X-API-Key: ${env:PDNS_API_KEY}
+            - name: Reverse proxy with HTTPS and a login
+              description: PowerDNS behind a reverse proxy that adds TLS, so the API key does not cross the network in plain text. The user name and password are for the proxy; PowerDNS still needs its API key.
               config: |
                 jobs:
-                  - name: local
-                    url: http://127.0.0.1:8081
-                    username: admin
-                    password: password
+                  - name: ns1
+                    url: https://ns1.example.com
+                    username: netdata
+                    password: ${env:PDNS_PROXY_PASSWORD}
+                    headers:
+                      X-API-Key: ${env:PDNS_API_KEY}
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
-                
-                Local and remote instances.
+
+                Collecting metrics from local and remote instances.
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8081
-                
+                    headers:
+                      X-API-Key: ${env:PDNS_API_KEY}
+
                   - name: remote
-                    url: http://203.0.113.0:8081
+                    url: http://192.0.2.1:8081
+                    headers:
+                      X-API-Key: ${env:PDNS_REMOTE_API_KEY}
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: PowerDNS is down, its API is not enabled or listens on another address, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Check that `pdns.conf` has `api=yes`, find the address that PowerDNS listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep pdns_server
+              ```
+
+              If PowerDNS starts later than Netdata, also set `autodetection_retry`.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": EOF"
+            cause: |
+              PowerDNS closed the connection without an answer, because `webserver-allow-from` does not allow the address that the request comes from. By default it allows only `127.0.0.1` and `::1`, so it rejects:
+
+              - Netdata on another host, or in a container with its own network.
+              - Netdata on the host of a PowerDNS container. Its requests to `127.0.0.1` reach PowerDNS from the container network gateway, such as `172.17.0.1`.
+            fix: |
+              The PowerDNS log shows the rejected address: `Webserver closing socket: remote (...) does not match the set ACL(...)`. Add it, or the container network, to `pdns.conf`, and restart PowerDNS:
+
+              ```ini
+              webserver-allow-from=127.0.0.1,::1,192.0.2.10,172.16.0.0/12
+              ```
+
+              Then restart Netdata.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              PowerDNS did not answer within `timeout`. The message can also start with `net/http: request canceled`. The address is wrong, a firewall drops the requests, or `url` has the DNS port of PowerDNS instead of the web server port.
+            fix: |
+              Send the request from the Netdata host, and see how long it takes:
+
+              ```bash
+              curl -o /dev/null -w '%{time_total}\n' -H 'X-API-Key: YOUR_API_KEY' 'http://127.0.0.1:8081/api/v1/servers/localhost/statistics?includerings=false'
+              ```
+
+              If it succeeds but slowly, increase `timeout`. If it never finishes, check the address, the port, and the firewall.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": http: server gave HTTP response to HTTPS client"
+            cause: |
+              `url` starts with `https://`, but PowerDNS serves plain HTTP.
+            fix: |
+              Start `url` with `http://`. To encrypt the requests, put a reverse proxy with TLS in front of PowerDNS and set `url` to its address.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The reverse proxy in front of PowerDNS uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the proxy certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of the proxy.
+          - error: "error on HTTP request to '`url`/api/v1/servers/localhost/statistics?includerings=false': Get \"`url`/api/v1/servers/localhost/statistics?includerings=false\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host.
+            fix: |
+              Correct the host name, or use the IP address of PowerDNS.
+          - error: "PowerDNS rejected the API key, or a proxy in front of it rejected the login (HTTP 401 Unauthorized): GET '`url`/api/v1/servers/localhost/statistics?includerings=false' returned HTTP status code: 401"
+            cause: |
+              The request has no API key or a wrong one, or a reverse proxy requires a login:
+
+              - The job has no `X-API-Key` header, or the key differs from `api-key` in the PowerDNS configuration. The job that service discovery creates sends the placeholder key `secret`.
+              - The job sends the hash of the key. If `api-key` holds a hash from `pdnsutil hash-password`, the job needs the original key.
+              - The job sets only `username` and `password`. PowerDNS does not accept them: it needs the API key in the `X-API-Key` header.
+              - PowerDNS has no `api-key`. It then rejects every request, and logs `API Key missing in config`.
+              - The key is in `url` as `?api-key=`. PowerDNS 5.1 and later do not read it there.
+              - A reverse proxy in front of PowerDNS rejects `username` and `password`.
+
+              A job that takes the key from a secret reference, such as `${env:PDNS_API_KEY}`, logs the message only up to `(HTTP 401 Unauthorized)`.
+            fix: |
+              Check the key with the `curl` command from Prerequisites, and set it in `headers` as `X-API-Key`. For a reverse proxy, correct `username` and `password`. If PowerDNS has no `api-key`, set one and restart PowerDNS. Then restart Netdata.
+          - error: "the server has no PowerDNS statistics at the configured URL (HTTP 404 Not Found): GET '`url`/api/v1/servers/localhost/statistics?includerings=false' returned HTTP status code: 404"
+            cause: |
+              - PowerDNS has `webserver=yes` but not `api=yes`.
+              - `url` has a path, such as `/api/v1`. Netdata adds the whole path itself.
+              - `url` points at another web server.
+
+              A job that uses a secret reference logs the message only up to `(HTTP 404 Not Found)`.
+            fix: |
+              Set `api=yes` and `api-key` in `pdns.conf`, and restart PowerDNS. Set `url` to the address of its web server without a path, for example `http://127.0.0.1:8081`.
+          - error: "the server is PowerDNS Recursor, not PowerDNS Authoritative Server"
+            cause: |
+              `url` points at a PowerDNS Recursor, which serves its own statistics at the same path.
+            fix: |
+              Set `url` to the address of the Authoritative Server. To monitor the Recursor, use the [PowerDNS Recursor collector](/src/go/plugin/go.d/collector/powerdns_recursor/integrations/powerdns_recursor.md).
+          - error: "the response has no PowerDNS Authoritative Server statistics"
+            cause: |
+              Another server answered with a list of other statistics. DNSdist, for example, has its own statistics at the same path.
+            fix: |
+              Set `url` to the address of the Authoritative Server. To monitor DNSdist, use the [DNSdist collector](/src/go/plugin/go.d/collector/dnsdist/integrations/dnsdist.md).
+          - error: "error on parsing response from '`url`/api/v1/servers/localhost/statistics?includerings=false': invalid character `'<'` looking for beginning of value"
+            cause: |
+              Another web server answered with an HTML page instead of the statistics: `url` points at a server other than PowerDNS, or a proxy between them returned its own page, such as a login page.
+            fix: |
+              Run the `curl` command from Prerequisites with the address in `url`. If the answer is not a JSON list with items such as `"udp-queries"`, set `url` to the address of the PowerDNS web server.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8081`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`?includerings=false': Get \"`url`?includerings=false\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8081`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8081`.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8081`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PDNS_API_KEY}`. Netdata replaces the messages of such a job with this line when they can contain the secret. Only some fixed messages stay visible: a rejected API key or login, a URL without PowerDNS statistics, and a server that is PowerDNS Recursor.
+            fix: |
+              To see the full message, copy the job to `go.d/powerdns.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              A made-up key makes the copy fail with HTTP 401, which is expected. If the copy fails only with HTTP 401, Netdata reaches PowerDNS: run the `curl` command from Prerequisites with the real key and the address in `url` to see what PowerDNS answers.
     metrics:
       folding:
         title: Metrics
@@ -215,7 +380,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: These metrics refer to the whole PowerDNS server.
           labels: []
           metrics:
             - name: powerdns.questions_in
@@ -239,8 +404,8 @@ modules:
               dimensions:
                 - name: query-cache-hit
                 - name: query-cache-miss
-                - name: packetcache-hit
-                - name: packetcache-miss
+                - name: packet-cache-hit
+                - name: packet-cache-miss
             - name: powerdns.cache_size
               description: Cache Size
               unit: entries

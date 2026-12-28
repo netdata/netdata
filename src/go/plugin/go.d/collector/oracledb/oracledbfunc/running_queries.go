@@ -11,7 +11,7 @@ import (
 
 const (
 	runningQueriesMethodID = "running-queries"
-	runningQueriesHelp     = "Currently running SQL statements from V$SESSION"
+	runningQueriesHelp     = "Currently running SQL statements from V$SESSION."
 )
 
 // runningQueriesSQL has verbs for the select list and the sort column, and one for the row limit.

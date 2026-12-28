@@ -184,6 +184,9 @@ func TestFuncTopQueries_RowIDFollowsTheView(t *testing.T) {
 				expectStatsSource(mock, d.src)
 				expectViewColumns(mock, d.src, d.cols)
 				mock.ExpectQuery(d.rowID).WillReturnRows(sqlmock.NewRows(names))
+				if d.src == pgsmSource {
+					expectRetainedBuckets(mock, 600)
+				}
 			}
 
 			for range 2 {

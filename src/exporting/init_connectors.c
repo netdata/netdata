@@ -9,14 +9,6 @@
 #include "prometheus/remote_write/remote_write.h"
 #endif
 
-#if HAVE_KINESIS
-#include "aws_kinesis/aws_kinesis.h"
-#endif
-
-#ifdef ENABLE_EXPORTING_PUBSUB
-#include "pubsub/pubsub.h"
-#endif
-
 #ifdef HAVE_MONGOC
 #include "mongodb/mongodb.h"
 #endif
@@ -36,12 +28,6 @@ static const struct {
 #ifdef ENABLE_PROMETHEUS_REMOTE_WRITE
     [EXPORTING_CONNECTOR_TYPE_PROMETHEUS_REMOTE_WRITE] =
         { "PrometheusRemoteWrite", "EXPPRW", init_prometheus_remote_write_instance },
-#endif
-#if HAVE_KINESIS
-    [EXPORTING_CONNECTOR_TYPE_KINESIS]        = { "Kinesis",      "EXPKINS", init_aws_kinesis_instance },
-#endif
-#if ENABLE_EXPORTING_PUBSUB
-    [EXPORTING_CONNECTOR_TYPE_PUBSUB]         = { "Pubsub",       "EXPPUBS", init_pubsub_instance },
 #endif
 #ifdef HAVE_MONGOC
     [EXPORTING_CONNECTOR_TYPE_MONGODB]        = { "MongoDB",      "EXPMNG",  init_mongodb_instance },

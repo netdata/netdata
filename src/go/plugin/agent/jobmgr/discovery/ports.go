@@ -24,6 +24,8 @@ type SourceCandidate struct {
 // Empty candidates and sources together are an explicit removal observation.
 type SourceInventory struct {
 	FullName   string
+	Module     string
+	Name       string
 	Version    uint64
 	Candidates []SourceCandidate
 	Sources    map[string]uint64 // observed per-source membership lifetimes, including malformed replacements
@@ -31,7 +33,7 @@ type SourceInventory struct {
 }
 
 // SourceInventoryBatch preserves ordered source facts from one complete Apply.
-// Only its final observation authorizes source selection and execution.
+// The batch commits together for all jobs sharing one output name.
 type SourceInventoryBatch struct {
 	FullName     string
 	Observations []SourceInventory

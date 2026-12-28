@@ -3,37 +3,47 @@
 package unbound
 
 import (
-	"os"
-	"slices"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-// The integration page documents every chart the collector can create in its default mode, with per-thread charts
-// shown for a thread named "thread", and the stock alerts read documented dimensions.
 func TestArtifacts(t *testing.T) {
-	read := func(path string) []byte { data, err := os.ReadFile(path); require.NoError(t, err); return data }
-	metadata := read("metadata.yaml")
-	health := read("../../../../../health/health.d/unbound.conf")
+	metadata := readFile(t, "metadata.yaml")
+	health := readFile(t, "../../../../../health/health.d/unbound.conf")
 
-	cumulative := New().Cumulative
-	charts, err := collecttest.V1ChartsByContext(slices.Concat(
-		*charts(cumulative),
-		*extendedCharts(cumulative),
-		*threadCharts("thread", cumulative),
-	))
-	require.NoError(t, err)
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
+
+	// The page has the units of the default mode, and the charts of one thread without its number.
+	c := newTestCollector(t, newFakeUnbound(t, ""), defaultConfig().Cumulative)
+	charts := make(map[string]charttpl.Chart)
+	for _, entry := range append(c.ChartTemplateSet().Entries(), threadTemplate(c.charts.Groups[0], "thread")) {
+		for _, group := range entry.Groups {
+			for _, chart := range group.Charts {
+				charts[entry.ContextNamespace+"."+chart.Context] = chart
+			}
+		}
+	}
 
 	module, err := collecttest.DecodeMetadataModule(metadata, "")
 	require.NoError(t, err)
 	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, charts, nil))
+	require.NoError(t, collecttest.CheckHealthAlertsTargetCharts(
+		collecttest.ParseHealthAlerts(health),
+		charts,
+		collecttest.HealthAlertsCheck{},
+	))
 	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
 }
 
-// The DynCfg form and the integration page describe every option with the same text, and the form tabs match the
-// documented option groups.
-func TestConfigSchemaMatchesMetadata(t *testing.T) {
-	collecttest.AssertConfigSchemaMatchesMetadata(t, "config_schema.json", "metadata.yaml")
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["unbound"], New().Config)
 }

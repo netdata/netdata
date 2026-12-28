@@ -1,0 +1,247 @@
+version: v1
+context_namespace: squidlog
+
+groups:
+  - family: requests
+    metrics:
+      - requests
+      - unmatched
+      - req_type
+    charts:
+      - id: requests
+        context: requests
+        title: Total Requests
+        units: requests/s
+        dimensions:
+          - selector: requests
+            name: requests
+      - id: excluded_requests
+        context: excluded_requests
+        title: Excluded Requests
+        units: requests/s
+        priority: 70001
+        dimensions:
+          - selector: unmatched
+            name: unmatched
+      - id: requests_by_type
+        context: type_requests
+        title: Requests By Type
+        units: requests/s
+        type: stacked
+        priority: 70002
+        dimensions:
+          - selector: req_type{type="success"}
+            name: success
+          - selector: req_type{type="bad"}
+            name: bad
+          - selector: req_type{type="redirect"}
+            name: redirect
+          - selector: req_type{type="error"}
+            name: error
+
+  - family: http code
+    metrics:
+      - http_resp_2xx
+      - http_resp_5xx
+      - http_resp_3xx
+      - http_resp_4xx
+      - http_resp_1xx
+      - http_resp_0xx
+      - http_resp_6xx
+      - http_resp_code
+    charts:
+      - id: responses_by_http_status_code_class
+        context: http_status_code_class_responses
+        title: Responses By HTTP Status Code Class
+        units: responses/s
+        type: stacked
+        priority: 70003
+        dimensions:
+          - selector: http_resp_2xx
+            name: 2xx
+          - selector: http_resp_5xx
+            name: 5xx
+          - selector: http_resp_3xx
+            name: 3xx
+          - selector: http_resp_4xx
+            name: 4xx
+          - selector: http_resp_1xx
+            name: 1xx
+          - selector: http_resp_0xx
+            name: 0xx
+          - selector: http_resp_6xx
+            name: 6xx
+      - id: responses_by_http_status_code
+        context: http_status_code_responses
+        title: Responses By HTTP Status Code
+        units: responses/s
+        type: stacked
+        priority: 70004
+        dimensions:
+          - selector: http_resp_code
+            name_from_label: code
+
+  - family: clients
+    metrics:
+      - uniq_clients
+    charts:
+      - id: uniq_clients
+        context: uniq_clients
+        title: Unique Clients
+        units: clients/s
+        priority: 70005
+        dimensions:
+          - selector: uniq_clients
+            name: clients
+
+  - family: bandwidth
+    metrics:
+      - bytes_sent
+    charts:
+      - id: bandwidth
+        context: bandwidth
+        title: Bandwidth
+        units: kilobits/s
+        priority: 70006
+        dimensions:
+          - selector: bytes_sent
+            name: sent
+            options: {multiplier: 8, divisor: 1000}
+
+  - family: timings
+    metrics:
+      - resp_time_min
+      - resp_time_max
+      - resp_time_avg
+    charts:
+      - id: response_time
+        context: response_time
+        title: Response Time
+        units: milliseconds
+        priority: 70007
+        dimensions:
+          - selector: resp_time_min
+            name: min
+            options: {divisor: 1000}
+          - selector: resp_time_max
+            name: max
+            options: {divisor: 1000}
+          - selector: resp_time_avg
+            name: avg
+            options: {divisor: 1000}
+
+  - family: cache result
+    metrics:
+      - cache_result_code
+      - cache_transport_tag
+      - cache_handling_tag
+      - cache_object_tag
+      - cache_load_source_tag
+      - cache_error_tag
+    charts:
+      - id: requests_by_cache_result_code
+        context: cache_result_code_requests
+        title: Requests By Cache Result Code
+        units: requests/s
+        type: stacked
+        priority: 70008
+        dimensions:
+          - selector: cache_result_code
+            name_from_label: code
+      - id: requests_by_cache_result_code_transport_tag
+        context: cache_result_code_transport_tag_requests
+        title: Requests By Cache Result Delivery Transport Tag
+        units: requests/s
+        type: stacked
+        priority: 70009
+        dimensions:
+          - selector: cache_transport_tag
+            name_from_label: tag
+      - id: requests_by_cache_result_code_handling_tag
+        context: cache_result_code_handling_tag_requests
+        title: Requests By Cache Result Handling Tag
+        units: requests/s
+        type: stacked
+        priority: 70010
+        dimensions:
+          - selector: cache_handling_tag
+            name_from_label: tag
+      - id: requests_by_cache_code_object_tag
+        context: cache_code_object_tag_requests
+        title: Requests By Cache Result Produced Object Tag
+        units: requests/s
+        type: stacked
+        priority: 70011
+        dimensions:
+          - selector: cache_object_tag
+            name_from_label: tag
+      - id: requests_by_cache_code_load_source_tag
+        context: cache_code_load_source_tag_requests
+        title: Requests By Cache Result Load Source Tag
+        units: requests/s
+        type: stacked
+        priority: 70012
+        dimensions:
+          - selector: cache_load_source_tag
+            name_from_label: tag
+      - id: requests_by_cache_code_error_tag
+        context: cache_code_error_tag_requests
+        title: Requests By Cache Result Errors Tag
+        units: requests/s
+        type: stacked
+        priority: 70013
+        dimensions:
+          - selector: cache_error_tag
+            name_from_label: tag
+
+  - family: http method
+    metrics:
+      - req_method
+    charts:
+      - id: requests_by_http_method
+        context: http_method_requests
+        title: Requests By HTTP Method
+        units: requests/s
+        type: stacked
+        priority: 70014
+        dimensions:
+          - selector: req_method
+            name_from_label: method
+
+  - family: hierarchy
+    metrics:
+      - hier_code
+      - server_address
+    charts:
+      - id: requests_by_hier_code
+        context: hier_code_requests
+        title: Requests By Hierarchy Code
+        units: requests/s
+        type: stacked
+        priority: 70015
+        dimensions:
+          - selector: hier_code
+            name_from_label: code
+      - id: forwarded_requests_by_server_address
+        context: server_address_forwarded_requests
+        title: Forwarded Requests By Server Address
+        units: requests/s
+        type: stacked
+        priority: 70016
+        dimensions:
+          - selector: server_address
+            name_from_label: address
+
+  - family: mime type
+    metrics:
+      - mime_type
+    charts:
+      - id: requests_by_mime_type
+        context: mime_type_requests
+        title: Requests By MIME Type
+        units: requests/s
+        type: stacked
+        priority: 70017
+        dimensions:
+          - selector: mime_type
+            name_from_label: type

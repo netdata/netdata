@@ -15,6 +15,7 @@ import (
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
@@ -33,7 +34,10 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires Linux host-prefix identity files")
 	}
-	const crashObservedEnv = "NETDATA_TEST_HISTORY_CHAIN_CRASH_OBSERVED"
+	const (
+		crashObservedEnv = "NETDATA_TEST_HISTORY_CHAIN_CRASH_OBSERVED"
+		crashLogDirEnv   = "NETDATA_TEST_HISTORY_CHAIN_CRASH_LOG_DIR"
+	)
 	policy, err := (HistoryConfig{}).policy()
 	require.NoError(t, err)
 	transaction := func(i int, observed int64) native.Event {
@@ -42,6 +46,7 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	if value := os.Getenv(crashObservedEnv); value != "" {
 		observed, err := strconv.ParseInt(value, 10, 64)
 		require.NoError(t, err)
+		buildinfo.LogDir = os.Getenv(crashLogDirEnv)
 		store, _ := startHistoryStore(t)
 		beginHistoryCapture(t, store, policy).Record(transaction(0, observed))
 		coverage := store.Coverage(t.Context(), observed, observed+1)
@@ -59,7 +64,7 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	observed := time.Now().UnixMicro()
 	require.NoError(t, os.WriteFile(machineIDPath, []byte(firstMachine.String()+"\n"), 0600))
 	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHistoryFunctionPagesAcrossMachineIDChanges$")
-	child.Env = append(os.Environ(), fmt.Sprintf("%s=%d", crashObservedEnv, observed))
+	child.Env = append(os.Environ(), fmt.Sprintf("%s=%d", crashObservedEnv, observed), crashLogDirEnv+"="+buildinfo.LogDir)
 	output, err := child.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 	firstActive := filepath.Join(NewHistory().Dir(), firstMachine.String(), dnshistory.Source+".journal")

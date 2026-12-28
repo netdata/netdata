@@ -13,13 +13,13 @@ import (
 
 // Plan history is one journal stream that every postgres job writes, under <log dir>/postgres/plan-history.
 const (
-	PlanHistoryMethodID  = "plan-history"
+	PlanChangesMethodID  = "plan-changes"
 	PlanHistoryNamespace = "postgres"
 	PlanHistoryOwner     = "plan-history"
-	planHistoryFunction  = "postgres:" + PlanHistoryMethodID
+	planChangesFunction  = "postgres:" + PlanChangesMethodID
 )
 
-const planHistoryHelp = "The plans of the statements postgres jobs chart, captured every five minutes by jobs with " +
+const planChangesHelp = "The plans of the statements postgres jobs chart, captured every five minutes by jobs with " +
 	"functions.query_plan.history: an observed event when a plan is in use, at most once a day per plan, and a " +
 	"changed event when a statement's plan differs from its plan in the last capture that found one, naming both " +
 	"plans. Estimated generic plans are the plans PostgreSQL chooses now for unknown parameter values; executions " +
@@ -52,8 +52,8 @@ const (
 	fieldMeanTime            = "PGPLAN_MEAN_TIME_MS"
 )
 
-// planHistoryFieldNames are the names the dashboard shows for the journal fields of an event.
-var planHistoryFieldNames = map[string]string{
+// planChangesFieldNames are the names the dashboard shows for the journal fields of an event.
+var planChangesFieldNames = map[string]string{
 	"MESSAGE":                "Message",
 	fieldJob:                 "Job",
 	fieldDatabase:            "Database",
@@ -75,9 +75,9 @@ var planHistoryFieldNames = map[string]string{
 	fieldMeanTime:            "Mean Time (ms)",
 }
 
-// planHistoryRowLinks open the statement of an event in Query Plan, on the job that captured it. An event written
+// planChangesRowLinks open the statement of an event in Query Plan, on the job that captured it. An event written
 // before events carried the statement ID has none.
-var planHistoryRowLinks = []funcapi.RowLink{{
+var planChangesRowLinks = []funcapi.RowLink{{
 	Name:     "Query Plan",
 	Help:     "Show the current plans of this statement",
 	Function: queryPlanFunction,
@@ -93,14 +93,14 @@ const (
 	priorityInfo   = "6"
 )
 
-// PlanHistoryFunctionConfig declares the Plan History logs Function. available reports whether the stream exists.
-func PlanHistoryFunctionConfig(available func() bool) funcapi.FunctionConfig {
+// PlanChangesFunctionConfig declares the Plan Changes logs Function. available reports whether the stream exists.
+func PlanChangesFunctionConfig(available func() bool) funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
-		ID:           PlanHistoryMethodID,
-		FunctionName: planHistoryFunction,
-		Name:         "Plan History",
+		ID:           PlanChangesMethodID,
+		FunctionName: planChangesFunction,
+		Name:         "Plan Changes",
 		UpdateEvery:  10,
-		Help:         planHistoryHelp,
+		Help:         planChangesHelp,
 		RequireCloud: true,
 		Tags:         "logs",
 		ResponseType: "logs",
@@ -109,15 +109,15 @@ func PlanHistoryFunctionConfig(available func() bool) funcapi.FunctionConfig {
 	}
 }
 
-// NewPlanHistoryHandler answers Plan History requests over root, the postgres namespace directory.
-func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
+// NewPlanChangesHandler answers Plan Changes requests over root, the postgres namespace directory.
+func NewPlanChangesHandler(root string) *eventjournal.LogsHandler {
 	return eventjournal.NewLogsHandler(eventjournal.LogsConfig{
 		Dir:                root,
-		Method:             PlanHistoryMethodID,
-		FunctionName:       planHistoryFunction,
-		SourceSelectorName: "Plan History Sources",
-		SourceSelectorHelp: "Select the plan history streams to query",
-		Help:               planHistoryHelp,
+		Method:             PlanChangesMethodID,
+		FunctionName:       planChangesFunction,
+		SourceSelectorName: "Plan Changes Sources",
+		SourceSelectorHelp: "Select the plan change streams to query",
+		Help:               planChangesHelp,
 		DefaultFacets: []string{
 			fieldJob,
 			fieldDatabase,
@@ -153,9 +153,9 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 		// A changed event carries both plans; the dashboard offers to compare them in the expanded row.
 		CompareColumns: map[string]string{fieldPlan: fieldPreviousPlan},
 		SQLColumns:     []string{fieldStatement},
-		FieldNames:     planHistoryFieldNames,
-		RowLinks:       planHistoryRowLinks,
-		Subject:        "PostgreSQL plan history",
+		FieldNames:     planChangesFieldNames,
+		RowLinks:       planChangesRowLinks,
+		Subject:        "PostgreSQL plan changes",
 	})
 }
 

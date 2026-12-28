@@ -64,6 +64,30 @@ func TestScanTypedRows(t *testing.T) {
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("null kept on request", func(t *testing.T) {
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery("SELECT test").
+			WillReturnRows(sqlmock.NewRows([]string{"s", "i", "f"}).
+				AddRow(nil, nil, nil).
+				AddRow("", int64(0), float64(0)))
+
+		rows, err := db.Query("SELECT test")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+
+		data, err := ScanTypedRows(rows, []ScanColumnSpec{
+			{Type: ScanValueString, KeepNull: true},
+			{Type: ScanValueInteger, KeepNull: true},
+			{Type: ScanValueFloat, KeepNull: true},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, [][]any{{nil, nil, nil}, {"", int64(0), float64(0)}}, data)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("transform on non-null only", func(t *testing.T) {
 		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 		require.NoError(t, err)

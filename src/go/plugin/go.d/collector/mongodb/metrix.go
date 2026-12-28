@@ -2,23 +2,17 @@
 
 package mongodb
 
-import (
-	"math"
-
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-)
+import "github.com/netdata/netdata/go/plugins/pkg/metrix"
 
 // collectorMetrics groups the values that one part of a reply reports together. charts.yaml selects a value by the
 // name of its group and field, for example operations_insert.
 type collectorMetrics struct {
-	meter metrix.SnapshotMeter
-
 	// serverStatus values that every server reports.
 	operations         metrix.SnapshotMeasureSetCounter
-	connections        gaugeSet
+	connections        metrix.SnapshotMeasureSetGauge
 	connectionsCreated metrix.SnapshotCounter
 	network            metrix.SnapshotMeasureSetCounter
-	memory             gaugeSet
+	memory             metrix.SnapshotMeasureSetGauge
 	memoryPageFaults   metrix.SnapshotCounter
 	asserts            metrix.SnapshotMeasureSetCounter
 
@@ -28,32 +22,32 @@ type collectorMetrics struct {
 	indexesScanned   metrix.SnapshotCounter
 
 	// serverStatus sections that depend on the server version and role.
-	latency              optionalGaugeSet
-	networkSlowDNS       optionalGaugeSet
-	networkSlowSSL       optionalGaugeSet
-	cursorsOpen          optionalGaugeSet
-	cursorsOpenNoTimeout optionalGaugeSet
-	cursorsOpened        optionalGaugeSet
-	cursorsTimedOut      optionalGaugeSet
-	cursorLifespan       optionalGaugeSet
-	transactions         optionalGaugeSet
-	transactionCommits   [len(commitTypes)]optionalGaugeSet
-	globalLock           optionalGaugeSet
-	locks                [len(lockTypes)]optionalGaugeSet
-	tcmalloc             optionalGaugeSet
-	tcmallocCPUCache     optionalGaugeSet
-	tickets              optionalGaugeSet
-	wiredTiger           optionalGaugeSet
+	latency              metrix.SnapshotMeasureSetGauge
+	networkSlowDNS       metrix.SnapshotMeasureSetGauge
+	networkSlowSSL       metrix.SnapshotMeasureSetGauge
+	cursorsOpen          metrix.SnapshotMeasureSetGauge
+	cursorsOpenNoTimeout metrix.SnapshotMeasureSetGauge
+	cursorsOpened        metrix.SnapshotMeasureSetGauge
+	cursorsTimedOut      metrix.SnapshotMeasureSetGauge
+	cursorLifespan       metrix.SnapshotMeasureSetGauge
+	transactions         metrix.SnapshotMeasureSetGauge
+	transactionCommits   [len(commitTypes)]metrix.SnapshotMeasureSetGauge
+	globalLock           metrix.SnapshotMeasureSetGauge
+	locks                [len(lockTypes)]metrix.SnapshotMeasureSetGauge
+	tcmalloc             metrix.SnapshotMeasureSetGauge
+	tcmallocCPUCache     metrix.SnapshotMeasureSetGauge
+	tickets              metrix.SnapshotMeasureSetGauge
+	wiredTiger           metrix.SnapshotMeasureSetGauge
 
-	database gaugeSet
+	database *metrix.Rows[string]
 
-	member gaugeSet
-	peer   gaugeSet
+	member *metrix.Rows[string]
+	peer   *metrix.Rows[string]
 
-	shardNodes       gaugeSet
-	shardDatabases   gaugeSet
-	shardCollections gaugeSet
-	shard            gaugeSet
+	shardNodes       metrix.SnapshotMeasureSetGauge
+	shardDatabases   metrix.SnapshotMeasureSetGauge
+	shardCollections metrix.SnapshotMeasureSetGauge
+	shard            *metrix.Rows[string]
 }
 
 // lockTypes are the charted locks by the value of their lock_type label.
@@ -104,13 +98,9 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 	meter := store.Write().SnapshotMeter("")
 
 	m := collectorMetrics{
-		meter: meter,
-
 		operations: meter.MeasureSetCounter("operations",
 			measureFields("insert", "query", "update", "delete", "getmore", "command")),
-		connections: newGaugeSet(
-			meter,
-			"connections",
+		connections: meter.MeasureSetGauge("connections", measureFields(
 			"available",
 			"current",
 			"active",
@@ -118,10 +108,10 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 			"exhaust_is_master",
 			"exhaust_hello",
 			"awaiting_topology_changes",
-		),
+		)),
 		connectionsCreated: meter.Counter("connections_created"),
 		network:            meter.MeasureSetCounter("network", measureFields("bytes_in", "bytes_out", "requests")),
-		memory:             newGaugeSet(meter, "memory", "resident", "virtual"),
+		memory:             meter.MeasureSetGauge("memory", measureFields("resident", "virtual")),
 		memoryPageFaults:   meter.Counter("memory_page_faults"),
 		asserts: meter.MeasureSetCounter("asserts",
 			measureFields("regular", "warning", "msg", "user", "tripwire", "rollovers")),
@@ -131,39 +121,39 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 		documentsScanned: meter.Counter("documents_scanned"),
 		indexesScanned:   meter.Counter("indexes_scanned"),
 
-		latency: newOptionalGaugeSet(meter, "latency",
-			"reads_ops", "writes_ops", "commands_ops", "reads_micros", "writes_micros", "commands_micros"),
-		networkSlowDNS:       newOptionalGaugeSet(meter, "network_slow_dns", "value"),
-		networkSlowSSL:       newOptionalGaugeSet(meter, "network_slow_ssl", "value"),
-		cursorsOpen:          newOptionalGaugeSet(meter, "cursors_open", "value"),
-		cursorsOpenNoTimeout: newOptionalGaugeSet(meter, "cursors_open_no_timeout", "value"),
-		cursorsOpened:        newOptionalGaugeSet(meter, "cursors_opened", "value"),
-		cursorsTimedOut:      newOptionalGaugeSet(meter, "cursors_timed_out", "value"),
-		cursorLifespan: newOptionalGaugeSet(meter, "cursor_lifespan",
-			"le_1s", "1s_5s", "5s_15s", "15s_30s", "30s_1m", "1m_10m", "ge_10m"),
-		transactions: newOptionalGaugeSet(meter, "transactions",
+		latency: meter.MeasureSetGauge("latency", measureFields(
+			"reads_ops", "writes_ops", "commands_ops", "reads_micros", "writes_micros", "commands_micros")),
+		networkSlowDNS:       meter.MeasureSetGauge("network_slow_dns", measureFields("value")),
+		networkSlowSSL:       meter.MeasureSetGauge("network_slow_ssl", measureFields("value")),
+		cursorsOpen:          meter.MeasureSetGauge("cursors_open", measureFields("value")),
+		cursorsOpenNoTimeout: meter.MeasureSetGauge("cursors_open_no_timeout", measureFields("value")),
+		cursorsOpened:        meter.MeasureSetGauge("cursors_opened", measureFields("value")),
+		cursorsTimedOut:      meter.MeasureSetGauge("cursors_timed_out", measureFields("value")),
+		cursorLifespan: meter.MeasureSetGauge("cursor_lifespan", measureFields(
+			"le_1s", "1s_5s", "5s_15s", "15s_30s", "30s_1m", "1m_10m", "ge_10m")),
+		transactions: meter.MeasureSetGauge("transactions", measureFields(
 			"active", "inactive", "open", "prepared",
-			"total_started", "total_aborted", "total_committed", "total_prepared"),
-		globalLock: newOptionalGaugeSet(meter, "global_lock",
-			"active_readers", "active_writers", "queued_readers", "queued_writers"),
-		tcmalloc: newOptionalGaugeSet(meter, "tcmalloc",
-			"allocated", "central_cache", "transfer_cache", "thread_cache", "pageheap_free", "pageheap_unmapped"),
-		tcmallocCPUCache: newOptionalGaugeSet(meter, "tcmalloc_cpu_cache", "value"),
-		tickets: newOptionalGaugeSet(meter, "tickets",
-			"read_available", "read_out", "write_available", "write_out"),
-		wiredTiger: newOptionalGaugeSet(meter, "wiredtiger",
-			"cache_used", "cache_dirty", "pages_read", "pages_written", "unmodified_evicted", "modified_evicted"),
+			"total_started", "total_aborted", "total_committed", "total_prepared")),
+		globalLock: meter.MeasureSetGauge("global_lock", measureFields(
+			"active_readers", "active_writers", "queued_readers", "queued_writers")),
+		tcmalloc: meter.MeasureSetGauge("tcmalloc", measureFields(
+			"allocated", "central_cache", "transfer_cache", "thread_cache", "pageheap_free", "pageheap_unmapped")),
+		tcmallocCPUCache: meter.MeasureSetGauge("tcmalloc_cpu_cache", measureFields("value")),
+		tickets: meter.MeasureSetGauge("tickets", measureFields(
+			"read_available", "read_out", "write_available", "write_out")),
+		wiredTiger: meter.MeasureSetGauge("wiredtiger", measureFields(
+			"cache_used", "cache_dirty", "pages_read", "pages_written", "unmodified_evicted", "modified_evicted")),
 
-		database: newGaugeSet(meter, "database",
+		database: metrix.NewRows[string](meter, "database",
 			"collections", "indexes", "views", "documents", "data_size", "index_size", "storage_size"),
 
-		member: newGaugeSet(meter, "member", memberFields()...),
-		peer:   newGaugeSet(meter, "peer", "uptime", "heartbeat_latency", "ping_rtt"),
+		member: metrix.NewRows[string](meter, "member", memberFields()...),
+		peer:   metrix.NewRows[string](meter, "peer", "uptime", "heartbeat_latency", "ping_rtt"),
 
-		shardNodes:       newGaugeSet(meter, "shard_nodes", "aware", "unaware"),
-		shardDatabases:   newGaugeSet(meter, "shard_databases", "partitioned", "unpartitioned"),
-		shardCollections: newGaugeSet(meter, "shard_collections", "partitioned"),
-		shard:            newGaugeSet(meter, "shard", "chunks"),
+		shardNodes:       meter.MeasureSetGauge("shard_nodes", measureFields("aware", "unaware")),
+		shardDatabases:   meter.MeasureSetGauge("shard_databases", measureFields("partitioned", "unpartitioned")),
+		shardCollections: meter.MeasureSetGauge("shard_collections", measureFields("partitioned")),
+		shard:            metrix.NewRows[string](meter, "shard", "chunks"),
 	}
 
 	for i, commit := range commitTypes {
@@ -171,14 +161,14 @@ func newCollectorMetrics(store metrix.CollectorStore) collectorMetrics {
 			Key:   "commit_type",
 			Value: commit.label,
 		}))
-		m.transactionCommits[i] = newOptionalGaugeSet(labeled, "commit", "success", "fail", "duration_micros")
+		m.transactionCommits[i] = labeled.MeasureSetGauge("commit", measureFields("success", "fail", "duration_micros"))
 	}
 	for i, lock := range lockTypes {
 		labeled := meter.WithLabelSet(meter.LabelSet(metrix.Label{
 			Key:   "lock_type",
 			Value: lock.label,
 		}))
-		m.locks[i] = newOptionalGaugeSet(labeled, "lock", "shared", "exclusive", "intent_shared", "intent_exclusive")
+		m.locks[i] = labeled.MeasureSetGauge("lock", measureFields("shared", "exclusive", "intent_shared", "intent_exclusive"))
 	}
 
 	return m
@@ -190,65 +180,6 @@ func memberFields() []string {
 		fields = append(fields, state.name)
 	}
 	return fields
-}
-
-// gaugeSet is a group of gauges that can have a gap: without a value its charts stay, which plain gauges and counters
-// cannot do. It also holds totals for that reason, so their charts set the incremental algorithm in charts.yaml.
-type gaugeSet struct {
-	metrix.SnapshotMeasureSetGauge
-	gap metrix.MeasureSetPoint
-}
-
-func newGaugeSet(meter metrix.SnapshotMeter, name string, fields ...string) gaugeSet {
-	gap := make([]metrix.SampleValue, len(fields))
-	for i := range gap {
-		gap[i] = math.NaN()
-	}
-	return gaugeSet{
-		SnapshotMeasureSetGauge: meter.MeasureSetGauge(name, measureFields(fields...)),
-		gap: metrix.MeasureSetPoint{
-			Values: gap,
-		},
-	}
-}
-
-// observe publishes values, or a gap in every field when values is nil.
-func (g *gaugeSet) observe(values map[string]metrix.SampleValue, labels ...metrix.LabelSet) {
-	if values == nil {
-		g.ObservePoint(g.gap, labels...)
-		return
-	}
-	g.ObserveFields(values, labels...)
-}
-
-// optionalGaugeSet is a gaugeSet for a section that some servers never report. It stays silent until the server
-// reports the section for the first time, and has gaps when the section is missing after that.
-type optionalGaugeSet struct {
-	gaugeSet
-	reported bool
-}
-
-func newOptionalGaugeSet(meter metrix.SnapshotMeter, name string, fields ...string) optionalGaugeSet {
-	return optionalGaugeSet{
-		gaugeSet: newGaugeSet(meter, name, fields...),
-	}
-}
-
-// note remembers that the server reports the section, which it does when at least one value is not a gap.
-func (g *optionalGaugeSet) note(values map[string]metrix.SampleValue) {
-	for _, value := range values {
-		if !math.IsNaN(value) {
-			g.reported = true
-			return
-		}
-	}
-}
-
-func (g *optionalGaugeSet) observe(values map[string]metrix.SampleValue) {
-	g.note(values)
-	if g.reported {
-		g.gaugeSet.observe(values)
-	}
 }
 
 func measureFields(names ...string) metrix.InstrumentOption {

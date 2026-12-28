@@ -1,0 +1,53 @@
+version: v1
+context_namespace: spigotmc
+
+groups:
+  - family: players
+    metrics: [players]
+    charts:
+      - id: players
+        context: players
+        title: Active Players
+        units: players
+        dimensions:
+          - selector: players
+            name: players
+
+  - family: ticks
+    chart_defaults:
+      priority: 70001
+    metrics: [tps_1min, tps_5min, tps_15min]
+    charts:
+      - id: avg_tps
+        context: avg_tps
+        title: Average Ticks Per Second
+        units: ticks
+        dimensions:
+          - selector: tps_1min
+            name: 1min
+            options:
+              divisor: 100
+          - selector: tps_5min
+            name: 5min
+            options:
+              divisor: 100
+          - selector: tps_15min
+            name: 15min
+            options:
+              divisor: 100
+
+  - family: mem
+    chart_defaults:
+      priority: 70002
+    metrics: [mem_used, mem_alloc]
+    charts:
+      - id: memory
+        context: memory
+        title: Memory Usage
+        units: bytes
+        type: area
+        dimensions:
+          - selector: mem_used
+            name: used
+          - selector: mem_alloc
+            name: alloc

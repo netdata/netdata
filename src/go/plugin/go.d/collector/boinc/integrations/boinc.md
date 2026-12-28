@@ -534,4 +534,4 @@ The job failed, and it takes its `password` from a secret reference such as `${e
 
 To see the full message, copy the job under another name without `password`, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
 
-If the copy fails only with `the BOINC client requires a GUI RPC password, and none is set`, Netdata reaches the client, and the password is the problem.
+If the copy fails only with `the BOINC client requires a GUI RPC password, and none is set`, Netdata reaches the client, and the original job fails after that point for another reason. If the client holds many tasks, raise `timeout`: every collection reads the list of all of them.

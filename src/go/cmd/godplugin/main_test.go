@@ -18,12 +18,14 @@ func TestProcessServices(t *testing.T) {
 		terminal bool
 		want     []composition.ProcessService
 	}{
-		{"all", false, []composition.ProcessService{shared.PlanHistory, shared.SNMPPublisher}},
-		{"", false, []composition.ProcessService{shared.PlanHistory, shared.SNMPPublisher}},
+		{"all", false, []composition.ProcessService{shared.PlanHistory, shared.SessionHistory, shared.SNMPPublisher}},
+		{"", false, []composition.ProcessService{shared.PlanHistory, shared.SessionHistory, shared.SNMPPublisher}},
+		{"mssql", false, []composition.ProcessService{shared.SessionHistory, shared.SNMPPublisher}},
 		{"postgres", false, []composition.ProcessService{shared.PlanHistory, shared.SNMPPublisher}},
 		{"redis", false, []composition.ProcessService{shared.SNMPPublisher}},
 		{"all", true, []composition.ProcessService{shared.PlanHistory}},
 		{"postgres", true, []composition.ProcessService{shared.PlanHistory}},
+		{"mssql", true, nil},
 		{"redis", true, nil},
 	} {
 		assert.Equal(t, tc.want, processServices(shared, tc.module, tc.terminal), "module=%q terminal=%v", tc.module, tc.terminal)

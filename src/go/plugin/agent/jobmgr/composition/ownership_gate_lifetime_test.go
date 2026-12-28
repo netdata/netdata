@@ -92,13 +92,14 @@ func (h *gateHarness) observeCandidates(version uint64, candidates ...joboutput.
 // autoEnable enables the job the way a discovery source does.
 func (h *gateHarness) observeInventory(version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
 	h.t.Helper()
-	h.observeInventoryOf(gateJobID, version, autoEnable, candidates...)
+	h.observeInventoryOf("test", "job", version, autoEnable, candidates...)
 }
 
 // observeInventoryOf commits one inventory of the discovered candidates of
 // the job id.
-func (h *gateHarness) observeInventoryOf(id string, version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
+func (h *gateHarness) observeInventoryOf(module, name string, version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
 	h.t.Helper()
+	id := (confgroup.Config{"module": module, "name": name}).FullName()
 	sources := map[string]uint64{}
 	for _, candidate := range candidates {
 		sources[candidate.Source] = 1
@@ -107,6 +108,8 @@ func (h *gateHarness) observeInventoryOf(id string, version uint64, autoEnable b
 		FullName: id,
 		Observations: []joboutput.DiscoveredJobInventory{{
 			FullName:   id,
+			Module:     module,
+			Name:       name,
 			Version:    version,
 			Sources:    sources,
 			Candidates: candidates,

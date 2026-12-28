@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/receiver"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_traps/internal/telemetry"
+	"github.com/stretchr/testify/assert"
 )
 
 func assertSeverityCounters(t *testing.T, job *telemetry.Job, jobName string, want map[string]uint64) {
@@ -303,8 +304,11 @@ func TestJobHandleDatagramDedupRollsBackFingerprintAfterWriteFailure(t *testing.
 	index := setSingleTestTrap(t, trap)
 	writer := &mockTrapWriter{err: errors.New("write failed")}
 	c, metrics := newDedupTestV2Job(t, jobName, writer, index)
+	var log logRecorder
+	c.deps.Log = log.logger()
 
 	c.handleDatagram(testDatagram(packet.Payload, packet.Peer, nil, nil))
+	assert.Equal(t, []string{`SNMP trap journal of job "` + jobName + `" does not record traps: write failed`}, log.lines)
 	assertJobMetric(t, metrics, jobName, "snmp_trap_errors_journal_write_failed", 1)
 	store := collectJobMetricsForTest(t, metrics)
 	jobLabels := metrix.Labels{"job_name": jobName}

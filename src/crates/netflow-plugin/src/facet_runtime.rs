@@ -507,8 +507,18 @@ impl FacetRuntime {
     }
 
     pub(crate) fn observe_rotation(&self, archived_path: &Path, active_path: &Path) -> Result<()> {
+        self.finalize_active_path(archived_path, Some(active_path))
+    }
+
+    /// The writer finalized a file but has no successor yet, for example on a
+    /// full disk. A later `observe_active_path_created` reports the next file.
+    pub(crate) fn observe_archived(&self, archived_path: &Path) -> Result<()> {
+        self.finalize_active_path(archived_path, None)
+    }
+
+    fn finalize_active_path(&self, archived_path: &Path, active_path: Option<&Path>) -> Result<()> {
         let archived_path_str = archived_path.to_string_lossy().to_string();
-        let active_path_str = active_path.to_string_lossy().to_string();
+        let active_path_str = active_path.map(|path| path.to_string_lossy().to_string());
         let (sidecar_write, persist_snapshot) = {
             let mut state = self
                 .state
@@ -516,11 +526,12 @@ impl FacetRuntime {
                 .map_err(|_| anyhow::anyhow!("facet runtime lock poisoned"))?;
             mark_topology_changed(&mut state);
 
-            let contribution = state
-                .active_contributions
-                .remove(&archived_path_str)
-                .or_else(|| state.active_contributions.remove(&active_path_str));
-            ensure_active_contribution_entry(&mut state, &active_path_str);
+            let mut contribution = state.active_contributions.remove(&archived_path_str);
+            if let Some(active_path_str) = &active_path_str {
+                contribution =
+                    contribution.or_else(|| state.active_contributions.remove(active_path_str));
+                ensure_active_contribution_entry(&mut state, active_path_str);
+            }
             if let Some(contribution) = contribution {
                 merge_global_contribution(&mut state.archived_fields, &contribution);
                 rebuild_published_fields(&mut state);
@@ -798,6 +809,24 @@ impl FacetRuntime {
             }
         }
         Ok(matched)
+    }
+
+    /// Active and archived journal paths.
+    #[cfg(test)]
+    pub(crate) fn tracked_paths(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let state = self.state.lock().expect("lock facet state");
+        (
+            state
+                .active_contributions
+                .keys()
+                .map(PathBuf::from)
+                .collect(),
+            state
+                .indexed_archived_paths
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        )
     }
 
     fn mark_ready(&self) {

@@ -97,8 +97,9 @@ Runtime facts:
 - Matching is by dimension ID or name in the alert's own chart. go.d sends each dimension's name as its ID
   (`jobruntime/job_v1_render.go`, `chartemit/apply.go`), so a go.d collector's internal metric key never resolves;
   use the dimension name the chart and `metadata.yaml` show (`${failed volumes}` when it contains a space).
-- The default dimension value is `collector.last_stored_value`: the latest database-stored value after interpolation, not
-  a database-window aggregate and not necessarily the raw last collector sample.
+- A dimension resolves to its latest stored value after interpolation (`collector.last_stored_value`). Dividing
+  a window minimum by a changing limit applies the latest limit to the whole window. For sustained utilization,
+  store the ratio per sample, look up its minimum and test a limit change within the window.
 - A missing dimension makes the expression fail with an unknown variable and the alert value become `NaN`.
 - Prefer explicit non-finite guards when `UNDEFINED` is the required missing-input state; do not rely on arithmetic or
   comparisons to preserve `NaN`.
@@ -208,6 +209,10 @@ Important rules:
   loop eventually skips evaluation when the newest stored point is too old for the requested window plus its bounded
   update-interval tolerance. Skipping evaluation preserves the prior alert state; it is different from evaluating an
   all-null result to `UNDEFINED`.
+- **A fixed lookup window can still yield a new alert state.** Without an `at` offset, the query uses the latest
+  stored timestamp as its reference before alignment (`before_wanted == 0` in `src/web/api/queries/query-window.c`).
+  During a gap, a runnable alert can evaluate those samples for the first time. Even with an unchanged lookup result,
+  `calc`, `warn` or `crit` can depend on changing inputs such as `$now`.
 - **Obsoletion ends the instance alert.** Once the collector knows an entity is gone and obsoletes its RRDSET, the health
   rule no longer evaluates that instance. Do not attempt to emulate an infrastructure-level continuation in another
   alert; collect a source-owned aggregate instance if that is the required product signal.

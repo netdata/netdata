@@ -12,6 +12,8 @@ import (
 )
 
 type snapshotSeriesIndex struct {
+	// Only flattened indexes can share the immutable identities of measure-set fields.
+	measures               *measureLayout
 	hostScopes             []HostScope
 	freshVisibleHostScopes []HostScope
 	defaultScope           snapshotScopeIndex

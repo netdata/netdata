@@ -362,9 +362,15 @@ cleanup_and_fail:
 #endif
 }
 
+// set when a cgroup.procs or tasks file is a symbolic link (the open is refused by O_NOFOLLOW)
+static bool cgroup_file_is_link = false;
+
 pid_t read_pid_from_cgroup_file(const char *filename) {
     int fd = open(filename, procfile_open_flags);
     if(fd == -1) {
+        if (errno == ELOOP)
+            cgroup_file_is_link = true;
+
         if (errno != ENOENT)
             nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot open pid_from_cgroup() file '%s'.", filename);
         return 0;
@@ -831,8 +837,15 @@ int main(int argc, const char **argv) {
         snprintfz(env_netdata_log_format, sizeof(env_netdata_log_format) - 1, "NETDATA_LOG_FORMAT=%s", s);
 
     s = getenv("NETDATA_LOG_LEVEL");
-    if (s)
-        snprintfz(env_netdata_log_level, sizeof(env_netdata_log_level) - 1, "NETDATA_LOG_LEVEL=%s", s);
+    if (s) {
+        // the helper can be made quieter than its default level, not more verbose
+        ND_LOG_FIELD_PRIORITY level = nd_log_priority2id(s);
+        if (level > NDLP_INFO)
+            level = NDLP_INFO;
+
+        snprintfz(env_netdata_log_level, sizeof(env_netdata_log_level) - 1,
+                  "NETDATA_LOG_LEVEL=%s", nd_log_id2priority(level));
+    }
 
     // ------------------------------------------------------------------------
 
@@ -873,7 +886,10 @@ int main(int argc, const char **argv) {
         }
 
         pid = read_pid_from_cgroup(cgroup);
-        if(helper) call_the_helper(pid, cgroup);
+
+        // cgroup.procs and tasks are never symbolic links in a real cgroup,
+        // so do not let the helper read this directory
+        if(helper && !cgroup_file_is_link) call_the_helper(pid, cgroup);
 
         if(pid <= 0 && !detected_devices) {
             errno_clear();

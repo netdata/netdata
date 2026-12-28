@@ -3,15 +3,26 @@
 package vcsa
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
-
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
 var (
@@ -33,273 +44,343 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 }
 
 func TestCollector_Init(t *testing.T) {
-	collr := prepareVCSA()
+	tests := map[string]struct {
+		prepare    func(*Config)
+		wantErr    string
+		wantPublic bool
+	}{
+		"URL and credentials": {
+			prepare: func(*Config) {},
+		},
+		"HTTP/2": {
+			prepare: func(cfg *Config) { cfg.ForceHTTP2 = true },
+		},
+		"no URL": {
+			prepare:    func(cfg *Config) { cfg.URL = "" },
+			wantErr:    "'url' not set",
+			wantPublic: true,
+		},
+		"URL that cannot be parsed": {
+			prepare:    func(cfg *Config) { cfg.URL = "https://jdoe:x9%k4@127.0.0.1" },
+			wantErr:    "the URL cannot be parsed",
+			wantPublic: true,
+		},
+		"no username": {
+			prepare:    func(cfg *Config) { cfg.Username = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
+		},
+		"no password": {
+			prepare:    func(cfg *Config) { cfg.Password = "" },
+			wantErr:    "'username' and 'password' are required",
+			wantPublic: true,
+		},
+		"missing CA file": {
+			prepare: func(cfg *Config) { cfg.TLSCA = "testdata/missing" },
+			wantErr: "init HTTP client",
+		},
+	}
 
-	assert.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.client)
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.URL = "https://127.0.0.1"
+			c.Username = "user"
+			c.Password = "password"
+			test.prepare(&c.Config)
+			defer c.Cleanup(t.Context())
 
-func TestCollector_InitErrorOnValidatingInitParameters(t *testing.T) {
-	collr := New()
+			err := c.Init(t.Context())
 
-	assert.Error(t, collr.Init(context.Background()))
-}
-
-func TestCollector_InitErrorOnCreatingClient(t *testing.T) {
-	collr := prepareVCSA()
-	collr.ClientConfig.TLSConfig.TLSCA = "testdata/tls"
-
-	assert.Error(t, collr.Init(context.Background()))
+			if test.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.wantErr)
+			for _, secret := range []string{"jdoe", "x9", "k4"} {
+				assert.NotContains(t, err.Error(), secret)
+			}
+			_, public := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+		})
+	}
 }
 
 func TestCollector_Check(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockVCenterHealthClient{}
-
-	assert.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_CheckErrorOnLogin(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	collr.client = &mockVCenterHealthClient{
-		login: func() error { return errors.New("login mock error") },
+	tests := map[string]struct {
+		appliance   *fakeAppliance
+		wantErr     string
+		wantLogouts int32
+	}{
+		"all components have a state": {
+			appliance:   &fakeAppliance{},
+			wantLogouts: 1,
+		},
+		"one component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(component string) bool { return component != "swap" },
+			},
+			wantLogouts: 1,
+		},
+		"no component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(string) bool { return true },
+			},
+			wantErr:     "all health requests failed: GET 'http://",
+			wantLogouts: 1,
+		},
+		"login fails": {
+			appliance: &fakeAppliance{
+				failSession: true,
+			},
+			wantErr: "log in: ",
+		},
 	}
 
-	assert.Error(t, collr.Check(context.Background()))
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.appliance)
+
+			err := c.Check(t.Context())
+
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				require.ErrorContains(t, err, "503")
+			} else {
+				require.NoError(t, err)
+			}
+
+			c.Cleanup(t.Context())
+			assert.Equal(t, test.wantLogouts, test.appliance.logouts.Load())
+		})
+	}
 }
 
-func TestCollector_CheckEnsureLoggedIn(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
+func TestCollector_CleanupClosesConnections(t *testing.T) {
+	var open atomic.Int32
+	srv := httptest.NewUnstartedServer(&fakeAppliance{})
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	c := newTestCollectorWithURL(t, srv.URL)
+	require.NoError(t, c.Check(t.Context()))
+	require.Positive(t, open.Load())
 
-	assert.NoError(t, collr.Check(context.Background()))
-	assert.True(t, mock.loginCalls == 1)
-}
+	c.Cleanup(t.Context())
 
-func TestCollector_Cleanup(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-	collr.Cleanup(context.Background())
-
-	assert.True(t, mock.logoutCalls == 1)
-}
-
-func TestCollector_CleanupWithNilClient(t *testing.T) {
-	collr := prepareVCSA()
-
-	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	assert.Eventually(t, func() bool { return open.Load() == 0 }, time.Second, 10*time.Millisecond)
 }
 
 func TestCollector_Collect(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-
-	expected := map[string]int64{
-		"applmgmt_status_gray":             0,
-		"applmgmt_status_green":            1,
-		"applmgmt_status_orange":           0,
-		"applmgmt_status_red":              0,
-		"applmgmt_status_unknown":          0,
-		"applmgmt_status_yellow":           0,
-		"database_storage_status_gray":     0,
-		"database_storage_status_green":    1,
-		"database_storage_status_orange":   0,
-		"database_storage_status_red":      0,
-		"database_storage_status_unknown":  0,
-		"database_storage_status_yellow":   0,
-		"load_status_gray":                 0,
-		"load_status_green":                1,
-		"load_status_orange":               0,
-		"load_status_red":                  0,
-		"load_status_unknown":              0,
-		"load_status_yellow":               0,
-		"mem_status_gray":                  0,
-		"mem_status_green":                 1,
-		"mem_status_orange":                0,
-		"mem_status_red":                   0,
-		"mem_status_unknown":               0,
-		"mem_status_yellow":                0,
-		"software_packages_status_gray":    0,
-		"software_packages_status_green":   1,
-		"software_packages_status_orange":  0,
-		"software_packages_status_red":     0,
-		"software_packages_status_unknown": 0,
-		"storage_status_gray":              0,
-		"storage_status_green":             1,
-		"storage_status_orange":            0,
-		"storage_status_red":               0,
-		"storage_status_unknown":           0,
-		"storage_status_yellow":            0,
-		"swap_status_gray":                 0,
-		"swap_status_green":                1,
-		"swap_status_orange":               0,
-		"swap_status_red":                  0,
-		"swap_status_unknown":              0,
-		"swap_status_yellow":               0,
-		"system_status_gray":               0,
-		"system_status_green":              1,
-		"system_status_orange":             0,
-		"system_status_red":                0,
-		"system_status_unknown":            0,
-		"system_status_yellow":             0,
+	tests := map[string]struct {
+		appliance   *fakeAppliance
+		wantActive  []string
+		wantMissing []string
+	}{
+		"every state": {
+			appliance: &fakeAppliance{
+				states: map[string]string{
+					"system":           "green",
+					"applmgmt":         "red",
+					"load":             "yellow",
+					"mem":              "orange",
+					"swap":             "gray",
+					"database-storage": "unexpected",
+					"storage":          "red",
+					// Software updates do not have this state, unlike the other components.
+					"software-packages": "yellow",
+				},
+			},
+			wantActive: []string{
+				"system_status_green",
+				"applmgmt_status_red",
+				"load_status_yellow",
+				"mem_status_orange",
+				"swap_status_gray",
+				"database_storage_status_unknown",
+				"storage_status_red",
+				"software_packages_status_unknown",
+			},
+		},
+		"one request fails": {
+			appliance: &fakeAppliance{
+				failHealth: func(component string) bool { return component == "software-packages" },
+			},
+			wantActive: []string{
+				"system_status_green",
+				"applmgmt_status_green",
+				"load_status_green",
+				"mem_status_green",
+				"swap_status_green",
+				"database_storage_status_green",
+				"storage_status_green",
+			},
+			wantMissing: []string{
+				"software_packages_status_green",
+				"software_packages_status_red",
+				"software_packages_status_orange",
+				"software_packages_status_gray",
+				"software_packages_status_unknown",
+			},
+		},
 	}
 
-	assert.Equal(t, expected, collr.Collect(context.Background()))
-}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, test.appliance)
 
-func TestCollector_CollectEnsurePingIsCalled(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{}
-	collr.client = mock
-	collr.Collect(context.Background())
+			series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
+			require.NoError(t, err)
 
-	assert.True(t, mock.pingCalls == 1)
-}
-
-func TestCollector_CollectErrorOnPing(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{
-		ping: func() error { return errors.New("ping mock error") },
+			var active, missing []string
+			for key, value := range series {
+				name, _, _ := strings.Cut(key, "{")
+				switch {
+				case math.IsNaN(value):
+					missing = append(missing, name)
+				case value == 1:
+					active = append(active, name)
+				default:
+					assert.Zero(t, value, name)
+				}
+			}
+			assert.ElementsMatch(t, test.wantActive, active)
+			assert.ElementsMatch(t, test.wantMissing, missing)
+		})
 	}
-	collr.client = mock
-
-	assert.Zero(t, collr.Collect(context.Background()))
 }
 
-func TestCollector_CollectErrorOnHealthCalls(t *testing.T) {
-	collr := prepareVCSA()
-	require.NoError(t, collr.Init(context.Background()))
-	mock := &mockVCenterHealthClient{
-		applMgmt:         func() (string, error) { return "", errors.New("applMgmt mock error") },
-		databaseStorage:  func() (string, error) { return "", errors.New("databaseStorage mock error") },
-		load:             func() (string, error) { return "", errors.New("load mock error") },
-		mem:              func() (string, error) { return "", errors.New("mem mock error") },
-		softwarePackages: func() (string, error) { return "", errors.New("softwarePackages mock error") },
-		storage:          func() (string, error) { return "", errors.New("storage mock error") },
-		swap:             func() (string, error) { return "", errors.New("swap mock error") },
-		system:           func() (string, error) { return "", errors.New("system mock error") },
+func TestCollector_WarnsOncePerFailedComponent(t *testing.T) {
+	failed := map[string]bool{"load": true}
+	c := newTestCollector(t, &fakeAppliance{
+		failHealth: func(component string) bool { return failed[component] },
+	})
+	var log bytes.Buffer
+	c.Logger = logger.NewWithWriter(&log)
+
+	for range 3 {
+		_, err := collecttest.CollectScalarSeries(c)
+		require.NoError(t, err)
 	}
-	collr.client = mock
+	failed["mem"] = true
+	_, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
 
-	assert.Zero(t, collr.Collect(context.Background()))
+	assert.Equal(t, 1, strings.Count(log.String(), "no health data for 'load'"))
+	assert.Equal(t, 1, strings.Count(log.String(), "no health data for 'mem'"))
 }
 
-func prepareVCSA() *Collector {
-	vc := New()
-	vc.URL = "https://127.0.0.1:38001"
-	vc.Username = "user"
-	vc.Password = "pass"
-
-	return vc
-}
-
-type mockVCenterHealthClient struct {
-	login            func() error
-	logout           func() error
-	ping             func() error
-	applMgmt         func() (string, error)
-	databaseStorage  func() (string, error)
-	load             func() (string, error)
-	mem              func() (string, error)
-	softwarePackages func() (string, error)
-	storage          func() (string, error)
-	swap             func() (string, error)
-	system           func() (string, error)
-	loginCalls       int
-	logoutCalls      int
-	pingCalls        int
-}
-
-func (m *mockVCenterHealthClient) Login(ctx context.Context) error {
-	m.loginCalls += 1
-	if m.login == nil {
-		return nil
+func TestCollector_CollectRecoversFromFailure(t *testing.T) {
+	tests := map[string]struct {
+		appliance *fakeAppliance
+		cancel    bool
+		wantErr   string
+	}{
+		"session check fails": {
+			appliance: &fakeAppliance{
+				failSession: true,
+			},
+			wantErr: "check session: ",
+		},
+		"no component has a state": {
+			appliance: &fakeAppliance{
+				failHealth: func(string) bool { return true },
+			},
+			wantErr: "all health requests failed: ",
+		},
+		"canceled while reading the health": {
+			appliance: &fakeAppliance{},
+			cancel:    true,
+			wantErr:   context.Canceled.Error(),
+		},
 	}
-	return m.login()
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test.cancel {
+				test.appliance.failHealth = func(component string) bool {
+					if component == "load" {
+						cancel()
+					}
+					return false
+				}
+			}
+			test.appliance.recovered.Store(true)
+			c := newTestCollector(t, test.appliance)
+			require.NoError(t, c.Check(t.Context()))
+
+			test.appliance.recovered.Store(false)
+			require.ErrorContains(t, c.Collect(ctx), test.wantErr)
+
+			test.appliance.recovered.Store(true)
+			collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c))
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		})
+	}
 }
 
-func (m *mockVCenterHealthClient) Logout(ctx context.Context) error {
-	m.logoutCalls += 1
-	if m.logout == nil {
-		return nil
-	}
-	return m.logout()
+// fakeAppliance reports every component as "green", unless states has another one.
+type fakeAppliance struct {
+	states      map[string]string
+	failSession bool // fails the login and the session check
+	failHealth  func(component string) bool
+	recovered   atomic.Bool // turns the failures off
+
+	logouts atomic.Int32
 }
 
-func (m *mockVCenterHealthClient) Ping(ctx context.Context) error {
-	m.pingCalls += 1
-	if m.ping == nil {
-		return nil
+func (a *fakeAppliance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/rest/com/vmware/cis/session" {
+		switch {
+		case r.Method == http.MethodDelete:
+			a.logouts.Add(1)
+		case a.failSession && !a.recovered.Load():
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			_, _ = io.WriteString(w, `{"value":"session"}`)
+		}
+		return
 	}
-	return m.ping()
+
+	component, ok := strings.CutPrefix(r.URL.Path, "/rest/appliance/health/")
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if a.failHealth != nil && !a.recovered.Load() && a.failHealth(component) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	state := a.states[component]
+	if state == "" {
+		state = "green"
+	}
+	_, _ = io.WriteString(w, `{"value":"`+state+`"}`)
 }
 
-func (m *mockVCenterHealthClient) ApplMgmt(ctx context.Context) (string, error) {
-	if m.applMgmt == nil {
-		return "green", nil
-	}
-	return m.applMgmt()
+func newTestCollector(t *testing.T, appliance *fakeAppliance) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(appliance)
+	t.Cleanup(srv.Close)
+	return newTestCollectorWithURL(t, srv.URL)
 }
 
-func (m *mockVCenterHealthClient) DatabaseStorage(ctx context.Context) (string, error) {
-	if m.databaseStorage == nil {
-		return "green", nil
-	}
-	return m.databaseStorage()
-}
-
-func (m *mockVCenterHealthClient) Load(ctx context.Context) (string, error) {
-	if m.load == nil {
-		return "green", nil
-	}
-	return m.load()
-}
-
-func (m *mockVCenterHealthClient) Mem(ctx context.Context) (string, error) {
-	if m.mem == nil {
-		return "green", nil
-	}
-	return m.mem()
-}
-
-func (m *mockVCenterHealthClient) SoftwarePackages(ctx context.Context) (string, error) {
-	if m.softwarePackages == nil {
-		return "green", nil
-	}
-	return m.softwarePackages()
-}
-
-func (m *mockVCenterHealthClient) Storage(ctx context.Context) (string, error) {
-	if m.storage == nil {
-		return "green", nil
-	}
-	return m.storage()
-}
-
-func (m *mockVCenterHealthClient) Swap(ctx context.Context) (string, error) {
-	if m.swap == nil {
-		return "green", nil
-	}
-	return m.swap()
-}
-
-func (m *mockVCenterHealthClient) System(ctx context.Context) (string, error) {
-	if m.system == nil {
-		return "green", nil
-	}
-	return m.system()
+func newTestCollectorWithURL(t *testing.T, url string) *Collector {
+	t.Helper()
+	c := New()
+	c.URL = url
+	c.Username = "user"
+	c.Password = "password"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

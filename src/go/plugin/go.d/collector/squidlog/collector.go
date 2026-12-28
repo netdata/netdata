@@ -5,8 +5,8 @@ package squidlog
 import (
 	"context"
 	_ "embed"
-	"fmt"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
@@ -14,10 +14,13 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("squidlog", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
@@ -33,32 +36,26 @@ func New() *Collector {
 					FieldsPerRecord:  -1,
 					Delimiter:        " ",
 					TrimLeadingSpace: true,
-					Format:           "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type",
+					Format:           nativeFormat,
 					CheckField:       checkCSVFormatField,
+					LazyQuotes:       true, // Squid does not escape quotes in URLs and MIME types
 				},
 			},
 		},
+		store: metrix.NewCollectorStore(),
 	}
-}
-
-type Config struct {
-	UpdateEvery       int    `yaml:"update_every,omitempty" json:"update_every"`
-	Path              string `yaml:"path" json:"path"`
-	ExcludePath       string `yaml:"exclude_path,omitempty" json:"exclude_path"`
-	logs.ParserConfig `yaml:",inline" json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
-
 	file   *logs.Reader
 	parser logs.Parser
 	line   *logLine
 
-	mx *metricsData
+	store   metrix.CollectorStore
+	metrics *collectorMetrics
 }
 
 func (c *Collector) Configuration() any {
@@ -67,45 +64,32 @@ func (c *Collector) Configuration() any {
 
 func (c *Collector) Init(context.Context) error {
 	c.line = newEmptyLogLine()
-	c.mx = newMetricsData()
 	return nil
 }
 
+// Check opens the log and finds a line that the configured format fits. It starts over on every call, because a failed
+// Check is repeated when autodetection_retry is set.
 func (c *Collector) Check(context.Context) error {
-	// Note: these inits are here to make auto-detection retry working
-	if err := c.createLogReader(); err != nil {
-		return fmt.Errorf("failed to create log reader: %v", err)
+	if err := c.openLog(); err != nil {
+		return err
 	}
-
-	if err := c.createParser(); err != nil {
-		return fmt.Errorf("failed to create log parser: %v", err)
+	if err := c.initParser(); err != nil {
+		return err
 	}
-
-	if err := c.createCharts(c.line); err != nil {
-		return fmt.Errorf("failed to create log charts: %v", err)
-	}
-
+	c.metrics = newCollectorMetrics(c.store)
+	// The charts of this line's fields start now, even if the log gets no new lines for a while.
+	c.metrics.addFields(c.line)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
+func (c *Collector) Collect(ctx context.Context) error {
+	return c.collect(ctx)
 }
 
 func (c *Collector) Cleanup(context.Context) {
-	if c.file != nil {
-		_ = c.file.Close()
-	}
+	c.closeLog()
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

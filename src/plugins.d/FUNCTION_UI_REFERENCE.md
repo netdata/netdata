@@ -391,6 +391,13 @@ Any other value, including `error`, renders as `normal`. A different column key 
 around the object disables the styling. See
 [Row Coloring by Severity](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-coloring-by-severity).
 
+### Historical Charts for a Row
+
+An optional `row_charts` declaration connects row details to stored charts on the source node.
+It names the exact chart label, its value column and an array column of contexts. An optional
+title column provides a readable heading. See
+[Historical charts for a row](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#historical-charts-for-a-row).
+
 ### Row Links and Comparisons
 
 `row_links` at the data response root offers actions that open another Function of the same node with selections
@@ -690,8 +697,11 @@ For specialized visualizations beyond standard chart types, some functions may u
 
 Charts are computed from table data:
 1. Frontend groups data by selected column
-2. Applies aggregation function (sum, count, avg, etc.)
-3. Renders chart with grouped results
+2. Aggregates each column of the chart by the column's own `summary` (sum, count, mean, etc.)
+3. Renders chart with grouped results. A bar chart stacks the columns of the chart in one bar per group
+
+Chart only columns that add up, such as totals and counts. A chart that also has an average, a minimum or a maximum
+stacks it on top of the total, and the bar has no meaning.
 
 ### Table Row Grouping
 

@@ -3,130 +3,96 @@
 package yugabytedb
 
 import (
-	"fmt"
-	"strings"
-
 	"context"
+	"errors"
+	"fmt"
+	"math"
+
 	"github.com/netdata/netdata/go/plugins/pkg/prometheus"
 )
 
+// Every server of a node has its own endpoint: the YB-Master, the YB-TServer, and the YCQL and YSQL API servers.
 const (
-	srvTypeMaster  = "master"
-	srvTypeTServer = "tserver"
-	srvTypeCQL     = "ycql"
-	srvTypeSQL     = "ysql"
+	serverMaster  = "master"
+	serverTServer = "tserver"
+	serverYCQL    = "ycql"
+	serverYSQL    = "ysql"
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
-	mfs, err := c.prom.ScrapeContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if c.srvType == "" {
-		if c.srvType = c.getSrvType(mfs); c.srvType == "" {
-			return nil, fmt.Errorf("could not determine server type")
-		}
-		c.addBaseCharts()
-	}
-
-	mx := make(map[string]int64)
-
-	c.collectMetrics(mx, mfs)
-
-	return mx, nil
+// Only these servers have RPC services.
+var serverTitles = map[string]string{
+	serverMaster:  "Master",
+	serverTServer: "TServer",
 }
 
-func (c *Collector) getSrvType(mfs prometheus.MetricFamilies) string {
-	for _, mf := range mfs {
-		for _, m := range mf.Metrics() {
-			switch m.Labels().Get("metric_id") {
+func (c *Collector) collect(ctx context.Context) error {
+	families, err := c.scrape(ctx)
+	if err != nil {
+		return err
+	}
+	services := c.metrics.writeOperations(families)
+	c.metrics.connections.write(families)
+	return c.addServiceCharts(services)
+}
+
+func (c *Collector) scrape(ctx context.Context) (prometheus.MetricFamilies, error) {
+	families, err := c.prom.ScrapeContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("scrape YugabyteDB metrics: %w", err)
+	}
+	if c.serverType == "" {
+		if c.serverType = findServerType(families); c.serverType == "" {
+			return nil, errors.New("returned metrics aren't YugabyteDB metrics")
+		}
+	}
+	if !hasServerValue(families) {
+		return nil, errors.New("no metrics collected")
+	}
+	return families, nil
+}
+
+func findServerType(families prometheus.MetricFamilies) string {
+	for _, family := range families {
+		for _, metric := range family.Metrics() {
+			switch metric.Labels().Get("metric_id") {
 			case "yb.master":
-				return srvTypeMaster
+				return serverMaster
 			case "yb.tabletserver":
-				return srvTypeTServer
+				return serverTServer
 			case "yb.cqlserver":
-				return srvTypeCQL
+				return serverYCQL
 			case "yb.ysqlserver":
-				return srvTypeSQL
+				return serverYSQL
 			}
 		}
 	}
 	return ""
 }
 
-func (c *Collector) collectMetrics(mx map[string]int64, mfs prometheus.MetricFamilies) {
-	var maxConn float64
-	var usedConn float64
-
-	for _, mf := range mfs {
-		if len(mf.Metrics()) > 1 {
-			continue
-		}
-
-		if v, ok := strings.CutSuffix(mf.Name(), "_count"); ok {
-			if v, ok = strings.CutPrefix(v, metricPxMasterLatencyMasterClient+"_"); ok {
-				if !c.cacheHasp("MasterClient", v) {
-					c.addMasterClientOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxMasterLatencyMasterDdl+"_"); ok {
-				if !c.cacheHasp("MasterDDL", v) {
-					c.addMasterDDLOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxServerLatencyConsensusService+"_"); ok {
-				if !c.cacheHasp("ConsensusService", v) {
-					c.addConsensusServiceOpCharts(v)
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxTserverHandlerLatency+"_"); ok {
-				if svc, op, ok := strings.Cut(v, "_"); ok {
-					if !c.cacheHasp(svc, op) {
-						c.addServiceOpCharts(svc, op)
-					}
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxYCQLLatencySQLProcessor+"_"); ok {
-				if strings.HasSuffix(v, "Stmt") || strings.HasSuffix(v, "Stmts") {
-					if !c.cacheHasp("SQLProcessor", v) {
-						c.addCQLStatementCharts(v)
-					}
-				}
-			} else if v, ok = strings.CutPrefix(v, metricPxYSQLLatencySQLProcessor+"_"); ok {
-				if strings.HasSuffix(v, "Stmt") || strings.HasSuffix(v, "Stmts") {
-					if !c.cacheHasp("SQLProcessor", v) {
-						c.addSQLStatementCharts(v)
-					}
-				}
-			}
-		}
-
-		m := mf.Metrics()[0]
-
-		switch {
-		case mf.Name() == metricSqlConnTotal && m.Gauge() != nil:
-			usedConn = m.Gauge().Value()
-		case mf.Name() == metricSqlMaxConnTotal && m.Gauge() != nil:
-			maxConn = m.Gauge().Value()
-		}
-
-		if m.Counter() != nil {
-			mx[mf.Name()] += int64(m.Counter().Value())
-		}
-		if m.Gauge() != nil {
-			mx[mf.Name()] += int64(m.Gauge().Value())
+func hasServerValue(families prometheus.MetricFamilies) bool {
+	for _, family := range families {
+		if _, ok := serverValue(family); ok {
+			return true
 		}
 	}
-
-	if maxConn > 0 {
-		mx["yb_ysqlserver_connection_available"] = int64(maxConn - usedConn)
-	}
+	return false
 }
 
-func (c *Collector) cacheHasp(key, subkey string) bool {
-	if _, ok := c.cache[key]; !ok {
-		c.cache[key] = make(map[string]bool)
+// serverValue returns the value of a counter or a gauge that describes the whole server. Such a family has one sample.
+// Families with values of tables, tablets or quantiles have more.
+func serverValue(family *prometheus.MetricFamily) (float64, bool) {
+	if family == nil || len(family.Metrics()) != 1 {
+		return 0, false
 	}
-	_, ok := c.cache[key][subkey]
-	if !ok {
-		c.cache[key][subkey] = true
+	var value float64
+	metric := family.Metrics()[0]
+	switch {
+	case metric.Counter() != nil:
+		value = metric.Counter().Value()
+	case metric.Gauge() != nil:
+		value = metric.Gauge().Value()
+	default:
+		return 0, false
 	}
-	return ok
+	return value, !math.IsNaN(value) && !math.IsInf(value, 0)
 }

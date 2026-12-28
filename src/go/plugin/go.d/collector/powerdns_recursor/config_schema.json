@@ -4,42 +4,97 @@
     "title": "PowerDNS Recursor collector configuration.",
     "type": "object",
     "properties": {
+      "url": {
+        "title": "URL",
+        "description": "URL of the PowerDNS Recursor built-in web server. PowerDNS Recursor uses port 8082 unless you change it.",
+        "type": "string",
+        "format": "uri",
+        "default": "http://127.0.0.1:8082"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "HTTP request timeout, in seconds.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 1
+      },
+      "username": {
+        "title": "Username",
+        "description": "Username for HTTP basic authentication.",
+        "type": "string"
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password for HTTP basic authentication.",
+        "type": "string"
+      },
+      "headers": {
+        "title": "Headers",
+        "description": "HTTP headers to add to every request. PowerDNS Recursor also accepts its API key, in `X-API-Key`: refer to it as `${env:VARIABLE}` instead of entering its value.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "tls_skip_verify": {
+        "title": "Skip TLS verification",
+        "description": "Skip verification of the server certificate chain and hostname.",
+        "type": "boolean",
+        "default": false
+      },
+      "tls_ca": {
+        "title": "TLS CA",
+        "description": "Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_cert": {
+        "title": "TLS client certificate",
+        "description": "Path to a client certificate file for mutual TLS. Requires a client key.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "tls_key": {
+        "title": "TLS client key",
+        "description": "Path to the client key file for mutual TLS. Requires a client certificate.",
+        "type": "string",
+        "pattern": "^$|^/"
+      },
+      "proxy_url": {
+        "title": "Proxy URL",
+        "description": "HTTP proxy URL. Leave empty to use the proxy environment variables.",
+        "type": "string"
+      },
+      "proxy_username": {
+        "title": "Proxy username",
+        "description": "Username for proxy authentication.",
+        "type": "string"
+      },
+      "proxy_password": {
+        "title": "Proxy password",
+        "description": "Password for proxy authentication.",
+        "type": "string"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
-      },
-      "url": {
-        "title": "URL",
-        "description": "The URL of the PowerDNS Recursor [built-in webserver](https://doc.powerdns.com/recursor/http-api/index.html#webserver).",
-        "type": "string",
-        "default": "http://127.0.0.1:8081",
-        "format": "uri"
-      },
-      "timeout": {
-        "title": "Timeout",
-        "description": "The timeout in seconds for the HTTP request.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 1
-      },
-      "not_follow_redirects": {
-        "title": "Not follow redirects",
-        "description": "If set, the client will not follow HTTP redirects automatically.",
-        "type": "boolean"
+        "default": 0
       },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -83,81 +138,29 @@
           }
         ]
       },
-      "username": {
-        "title": "Username",
-        "description": "The username for basic authentication.",
-        "type": "string"
-      },
-      "password": {
-        "title": "Password",
-        "description": "The password for basic authentication.",
-        "type": "string"
+      "not_follow_redirects": {
+        "title": "Reject redirects",
+        "description": "Treat a redirect as an error instead of following it.",
+        "type": "boolean",
+        "default": false
       },
       "bearer_token_file": {
-        "title": "Bearer Token File",
-        "description": "Path to a file containing a bearer token for HTTP authentication.",
+        "title": "Bearer token file",
+        "description": "Path to a file with a bearer token for HTTP authentication. It takes priority over the username and password.",
         "type": "string"
       },
       "force_http2": {
-        "title": "Force HTTP2",
-        "description": "If set, forces the use of HTTP/2 protocol for all requests, even over plain TCP (h2c).",
-        "type": "boolean"
-      },
-      "proxy_url": {
-        "title": "Proxy URL",
-        "description": "The URL of the proxy server.",
-        "type": "string"
-      },
-      "proxy_username": {
-        "title": "Proxy username",
-        "description": "The username for proxy authentication.",
-        "type": "string"
-      },
-      "proxy_password": {
-        "title": "Proxy password",
-        "description": "The password for proxy authentication.",
-        "type": "string"
-      },
-      "headers": {
-        "title": "Headers",
-        "description": "Additional HTTP headers to include in the request.",
-        "type": [
-          "object",
-          "null"
-        ],
-        "additionalProperties": {
-          "type": "string"
-        }
-      },
-      "tls_skip_verify": {
-        "title": "Skip TLS verification",
-        "description": "If set, TLS certificate verification will be skipped.",
-        "type": "boolean"
-      },
-      "tls_ca": {
-        "title": "TLS CA",
-        "description": "The path to the CA certificate file for TLS verification.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_cert": {
-        "title": "TLS certificate",
-        "description": "The path to the client certificate file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "tls_key": {
-        "title": "TLS key",
-        "description": "The path to the client key file for TLS authentication.",
-        "type": "string",
-        "pattern": "^$|^/"
-      },
-      "body": {
-        "title": "Body",
-        "type": "string"
+        "title": "Force HTTP/2",
+        "description": "Use HTTP/2 for every request, over plain TCP (h2c) when the URL starts with `http://`.",
+        "type": "boolean",
+        "default": false
       },
       "method": {
         "title": "Method",
+        "type": "string"
+      },
+      "body": {
+        "title": "Body",
         "type": "string"
       }
     },
@@ -192,22 +195,18 @@
     "ui:options": {
       "tabs": [
         {
-          "title": "Base",
+          "title": "Target",
           "fields": [
-            "update_every",
-            "autodetection_retry",
             "url",
-            "timeout",
-            "not_follow_redirects",
-            "vnode",
-            "ha"
+            "timeout"
           ]
         },
         {
           "title": "Auth",
           "fields": [
             "username",
-            "password"
+            "password",
+            "headers"
           ]
         },
         {
@@ -228,31 +227,50 @@
           ]
         },
         {
-          "title": "Headers",
+          "title": "Collection",
           "fields": [
-            "headers"
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
           ]
         }
       ]
     },
-    "body": {
-      "ui:widget": "hidden"
+    "url": {
+      "ui:help": "The address in the `webservice.address` and `webservice.port` settings of PowerDNS Recursor (`webserver-address` and `webserver-port` in the old configuration format), or in `webservice.listen`, which replaces both if you set it (version 5.3 and later). Netdata adds `/api/v1/servers/localhost/statistics`, so leave out the path, unless a reverse proxy serves PowerDNS Recursor under one, for example `https://dns1.example.com/recursor`."
     },
-    "method": {
-      "ui:widget": "hidden"
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
     },
-    "bearer_token_file": {
-      "ui:help": "The token is sent in the Authorization header as `Bearer <token>`. **Takes priority over basic authentication**.",
-      "ui:widget": "hidden"
+    "username": {
+      "ui:placeholder": "netdata",
+      "ui:help": "PowerDNS Recursor checks only the password, so any user name works."
     },
-    "force_http2": {
-      "ui:widget": "hidden"
+    "password": {
+      "ui:widget": "password",
+      "ui:help": "The `webservice.password` setting of PowerDNS Recursor (`webserver-password` in the old configuration format). Leave empty if the web server has no password."
     },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+    "headers": {
+      "ui:help": "Set the API key (the `webservice.api_key` setting) instead of the password, for example `X-API-Key: ${env:PDNS_RECURSOR_API_KEY}`. The key also permits changes to PowerDNS Recursor; the password permits only reading."
+    },
+    "proxy_url": {
+      "ui:placeholder": "http://proxy.example.com:3128"
+    },
+    "proxy_username": {
+      "ui:help": "The user name and password replace any credentials in the proxy URL and in the proxy environment variables."
+    },
+    "proxy_password": {
+      "ui:widget": "password"
     },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "dns-resolver",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -265,14 +283,20 @@
         "ui:placeholder": "dc1"
       }
     },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "not_follow_redirects": {
+      "ui:widget": "hidden"
     },
-    "password": {
-      "ui:widget": "password"
+    "bearer_token_file": {
+      "ui:widget": "hidden"
     },
-    "proxy_password": {
-      "ui:widget": "password"
+    "force_http2": {
+      "ui:widget": "hidden"
+    },
+    "method": {
+      "ui:widget": "hidden"
+    },
+    "body": {
+      "ui:widget": "hidden"
     }
   }
 }

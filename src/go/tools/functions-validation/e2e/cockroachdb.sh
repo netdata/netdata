@@ -19,11 +19,13 @@ compose_up cockroachdb
 wait_healthy cockroachdb 120
 compose_run cockroachdb-seed
 
+build_plugin
+
+# The query runs for 30 seconds.
 run_bg compose_run cockroachdb-sleep
 SLEEP_PID="$LAST_BG_PID"
 sleep 3
 
-build_plugin
 run_info cockroachdb
 run_top_queries cockroachdb
 run_running_queries cockroachdb 1

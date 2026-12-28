@@ -394,7 +394,8 @@ struct rrdhost {
     //   localhost takes no pin: localhost is never removed.
     // - A weights query pins the hosts it queries for the whole call (query_scope_hosts_pin()), because
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
-    //   out of the query.
+    //   out of the query. A query target over many hosts pins each host it keeps until it is released
+    //   (query_scope_foreach_host_pinned()), and the others only while it visits them.
     // Nobody ever waits for the write side, so holding a pin cannot block anyone; failing to take a
     // pin means a removal is in progress, and the attacher refuses and retries later. Every pin MUST
     // be released with rrdhost_pin_release() on the thread that took it: a leaked pin makes the host
@@ -613,7 +614,8 @@ RRDHOST *rrdhost_find_by_node_id(const char *node_id);
 bool rrdhost_apply_by_machine_guid(const char *machine_guid, void (*cb)(RRDHOST *host, void *data), void *data, bool may_block);
 
 // Pin a host found in the index (see metadata_lifetime_lock). The caller MUST hold rrd_rdlock() or
-// rrd_wrlock() from the lookup until this returns. False means a removal holds the write side or is
+// rrd_wrlock() from the lookup until this returns, or hold the host's index item and see it not deleted
+// under that lock (see query_scope_foreach_host_pinned()). False means a removal holds the write side or is
 // trying to take it (a failed trywrite sets the writer bit briefly), so it can also fail during a
 // removal attempt that does not succeed: the caller MUST NOT make the host live and SHOULD retry later.
 static inline bool rrdhost_pin_try(RRDHOST *host) {

@@ -6,8 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -32,29 +32,21 @@ func (c *Collector) openPrimaryConnection() (*sql.DB, error) {
 // Metrics ping it under the metrics timeout; Functions connect under their request contexts.
 func (c *Collector) newConnectionPool() (*sql.DB, error) {
 	if c.CloudAuth.IsEnabled() {
-		cfg, err := pgdsn.ParseConfig(c.DSN)
-		if err != nil {
+		if _, err := pgdsn.ParseConfig(c.DSN); err != nil {
 			return nil, fmt.Errorf("error on parsing DSN: %v", err)
 		}
-		connector, err := c.azureADConnector(cfg, "Postgres database")
-		if err != nil {
-			return nil, err
-		}
-		return c.newDSNPool(pgdsn.SafeConnector(connector)), nil
 	}
-
-	connector, err := pgdsn.OpenConnector(c.DSN)
-	if err != nil {
-		return nil, fmt.Errorf("error on opening a connection with the Postgres database: %v", err)
-	}
-	return c.newDSNPool(connector), nil
+	// Every connection parses the DSN again, so it uses the current password file.
+	connector := c.sessionConnector(func() (*pgx.ConnConfig, error) { return pgx.ParseConfig(c.DSN) })
+	return c.newDSNPool(pgdsn.SafeConnector(connector)), nil
 }
 
 // newDSNPool opens a pool for the DSN database, which both metrics and Functions connect to. It reports the
 // connections the server refuses because of a connection limit (shareMetricsConnAfterRefusal): a Function session
 // can be what took the slot.
 func (c *Collector) newDSNPool(connector driver.Connector) *sql.DB {
-	return newPool(refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal}, c.Timeout.Duration())
+	observer := refusalObserver{Connector: connector, refused: c.shareMetricsConnAfterRefusal}
+	return sqlpool.OpenSingle(observer, c.Timeout.Duration())
 }
 
 func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
@@ -65,30 +57,23 @@ func (c *Collector) openSecondaryConnection(dbname string) (*sql.DB, error) {
 	}
 	cfg.Database = dbname
 
-	target := fmt.Sprintf("secondary Postgres database [%s]", dbname)
-	var connector driver.Connector
-	if c.CloudAuth.IsEnabled() {
-		connector, err = c.azureADConnector(cfg, target)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		connector = stdlib.GetConnector(*cfg)
-	}
-	db := newPool(connector, c.Timeout.Duration())
+	connector := c.sessionConnector(func() (*pgx.ConnConfig, error) { return cfg, nil })
+	db := sqlpool.OpenSingle(connector, c.Timeout.Duration())
 	if err := c.ping(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("error on pinging the %s: %w", target, err)
+		return nil, fmt.Errorf("error on pinging the secondary Postgres database [%s]: %w", dbname, err)
 	}
 	return db, nil
 }
 
-// azureADConnector returns a connector that authenticates with an Azure AD token, without dialing.
-func (c *Collector) azureADConnector(cfg *pgx.ConnConfig, target string) (driver.Connector, error) {
-	if c.azureTokenProvider == nil {
-		return nil, fmt.Errorf("cloud auth token provider is not initialized for %s", target)
+// sessionConnector returns the connector that opens the sessions of every pool, with the job's authentication. config
+// returns the settings of a new connection.
+func (c *Collector) sessionConnector(config func() (*pgx.ConnConfig, error)) catalogConnector {
+	var options []stdlib.OptionOpenDB
+	if c.CloudAuth.IsEnabled() {
+		options = append(options, stdlib.OptionBeforeConnect(c.azureADBeforeConnect))
 	}
-	return stdlib.GetConnector(*cfg, stdlib.OptionBeforeConnect(c.azureADBeforeConnect)), nil
+	return catalogConnector{config: config, options: options}
 }
 
 func (c *Collector) ping(db *sql.DB) error {
@@ -97,14 +82,10 @@ func (c *Collector) ping(db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
-// newPool opens a single-connection pool over connector, without dialing. Its sessions mark every statement they
-// send (markedConn). timeout limits the connection attempts that have no deadline, including their Azure AD token
-// request.
-func newPool(connector driver.Connector, timeout time.Duration) *sql.DB {
-	return sqlpool.OpenSingle(markingConnector{connector}, timeout)
-}
-
 func (c *Collector) azureADBeforeConnect(ctx context.Context, cfg *pgx.ConnConfig) error {
+	if c.azureTokenProvider == nil {
+		return errors.New("cloud auth token provider is not initialized")
+	}
 	token, _, err := c.azureTokenProvider.Token(ctx)
 	if err != nil {
 		return err

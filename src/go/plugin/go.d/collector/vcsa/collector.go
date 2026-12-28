@@ -5,135 +5,83 @@ package vcsa
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/vcsa/client"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("vcsa", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Defaults: collectorapi.Defaults{
-			UpdateEvery: 5, // VCSA health checks freq is 5 second.
+			UpdateEvery: defaultUpdateEvery,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second * 5),
-				},
-			},
-		},
-		charts: vcsaHealthCharts.Copy(),
+		Config: defaultConfig(),
+		store:  store,
+		checks: newHealthChecks(store),
 	}
 }
 
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store  metrix.CollectorStore
+	checks []healthCheck
+
+	client *client.Client
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		charts *collectorapi.Charts
-
-		client healthClient
-	}
-
-	healthClient interface {
-		Login(context.Context) error
-		Logout(context.Context) error
-		Ping(context.Context) error
-		ApplMgmt(context.Context) (string, error)
-		DatabaseStorage(context.Context) (string, error)
-		Load(context.Context) (string, error)
-		Mem(context.Context) (string, error)
-		SoftwarePackages(context.Context) (string, error)
-		Storage(context.Context) (string, error)
-		Swap(context.Context) (string, error)
-		System(context.Context) (string, error)
-	}
-)
-
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
 	if err := c.validateConfig(); err != nil {
-		return fmt.Errorf("invalid config: %v", err)
+		// These messages quote no option values, so jobs with secret references can show them.
+		return dyncfg.NewPublicError("config validation: "+err.Error(), err)
 	}
 
-	cli, err := c.initHealthClient(ctx)
+	cli, err := client.New(ctx, c.ClientConfig, c.RequestConfig)
 	if err != nil {
-		return fmt.Errorf("error on creating health client : %vc", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
 	c.client = cli
-
-	c.Debugf("using URL %s", c.RedactedURL())
-	c.Debugf("using timeout: %s", c.Timeout)
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	err := c.client.Login(ctx)
-	if err != nil {
-		return err
-	}
-
-	mx, err := c.collect(ctx)
-	if err != nil {
-		return err
-	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
-
-	return nil
+	_, err := c.readHealth(ctx)
+	return err
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
-}
+func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
 func (c *Collector) Cleanup(ctx context.Context) {
 	if c.client == nil {
 		return
 	}
-	err := c.client.Logout(ctx)
-	if err != nil {
-		c.Errorf("error on logout : %v", err)
+	if err := c.client.Close(ctx); err != nil {
+		c.Warning(err)
 	}
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

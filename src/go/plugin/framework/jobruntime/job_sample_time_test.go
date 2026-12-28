@@ -19,7 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
-// Every collector chart sample ends with its run's start time
+// By default every collector chart sample ends with its run's start time
 // (`END <seconds> <microseconds> 1`) and its BEGIN carries no interval, so the
 // Agent places each sample at its collection time, whatever happened to the
 // chart's earlier samples: a failed cycle, a cycle that did not observe the chart
@@ -97,6 +97,59 @@ func TestJobV2ChartSampleTimes(t *testing.T) {
 		}
 		assert.Equal(t, want, got)
 	})
+}
+
+func TestJobV2ScheduledSampleTimes(t *testing.T) {
+	for name, scheduled := range map[string]bool{"run start": false, "scheduled": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var out bytes.Buffer
+				store := metrix.NewCollectorStore()
+				job := NewJobV2(JobV2Config{
+					PluginName: "test", ModuleName: "test", Name: "job", FullName: "test_job",
+					Out: &out, UseTickTime: scheduled,
+					Module: &mockModuleV2{
+						store: store, template: chartTemplateV2BusyIdle(),
+						collectFunc: func(context.Context) error {
+							store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(28)
+							return nil
+						},
+					},
+				})
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				start := time.Now()
+				// A late run and a catch-up run start in the same second.
+				// Also skip a tick and deliver a reversed wall-clock time.
+				for _, step := range []struct{ tick, actual int }{
+					{0, 980}, {1000, 2042}, {2000, 2982}, {4000, 4980}, {3250, 5980},
+				} {
+					out.Reset()
+					at := start.Add(time.Duration(step.tick) * time.Millisecond)
+					actual := start.Add(time.Duration(step.actual) * time.Millisecond)
+					time.Sleep(time.Until(actual))
+					job.TickAt(int(at.Unix()), at)
+					synctest.Wait()
+					want := actual
+					if scheduled {
+						want = at.Truncate(time.Second)
+					}
+					samples := sampleTimes(out.String())
+					assert.Equal(t, endAt(want), samples["/test_job.workers_busy"])
+					assert.Equal(t, endAt(actual), samples["/netdata.test_test_job_data_collection_status"])
+					assert.Equal(t, endAt(actual), samples["/netdata.test_test_job_data_collection_duration"])
+				}
+			})
+		})
+	}
 }
 
 // A scrape slower than the update interval drops the next tick and delivers its
@@ -638,4 +691,70 @@ func collectorSampleTimes(wire, typeID string) map[string]string {
 		out[h+"/"+string(id)] = end
 	}
 	return out
+}
+
+// Admission follows store commit, even if the first numeric sample never
+// reaches the Agent. A failed collection emits nothing and preserves admission.
+func TestJobV2OptionalGaugeSampleTimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		store := metrix.NewCollectorStore()
+		meter := store.Write().SnapshotMeter("apache")
+		idle := meter.MeasureSetGauge("workers", metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "idle"}))
+		var out bytes.Buffer
+		var reading map[string]float64
+		var reject, failed, rejected bool
+		job := NewJobV2(JobV2Config{
+			PluginName:  "go.d",
+			ModuleName:  "test",
+			Name:        "job",
+			FullName:    "test_job",
+			UpdateEvery: 10,
+			Out: writeFunc(func(frame []byte) (int, error) {
+				if reject && bytes.Contains(frame, []byte("SET 'idle' = 3")) {
+					rejected = true
+					return 0, errors.New("output rejected")
+				}
+				return out.Write(frame)
+			}),
+			Module: &mockModuleV2{
+				store:    store,
+				template: chartTemplateV2BusyIdle(),
+				collectFunc: func(context.Context) error {
+					meter.Gauge("workers_busy").Observe(7)
+					idle.ObserveOptional(reading)
+					if failed {
+						return errors.New("scrape failed")
+					}
+					return nil
+				},
+			},
+		})
+		require.NoError(t, job.AutoDetectionManaged(t.Context()))
+		for i, run := range []struct {
+			fields         map[string]float64
+			reject, failed bool
+			want           string
+		}{
+			{}, // cold
+			{fields: map[string]float64{"idle": 3}, reject: true},
+			{want: "SET 'idle' = \n"},
+			{want: "SET 'idle' = \n"},
+			{failed: true},
+			{fields: map[string]float64{"idle": 0}, want: "SET 'idle' = 0\n"},
+		} {
+			reading, reject, failed = run.fields, run.reject, run.failed
+			out.Reset()
+			job.runOnce()
+			const begin = "BEGIN 'test_job.workers_idle'\n"
+			if run.want == "" {
+				require.NotContains(t, out.String(), begin)
+			} else {
+				require.Equal(t, 1, bytes.Count(out.Bytes(), []byte(begin)))
+				require.Contains(t, out.String(), begin+run.want+"END "+endAt(start.Add(time.Duration(i)*10*time.Second))+"\n")
+			}
+			time.Sleep(10 * time.Second)
+		}
+		require.True(t, rejected)
+	})
 }

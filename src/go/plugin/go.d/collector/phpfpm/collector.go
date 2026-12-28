@@ -5,98 +5,81 @@ package phpfpm
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("phpfpm", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1/status?full&json",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-			FcgiPath: "/status",
-		},
+		Config:  defaultConfig(),
+		store:   store,
+		metrics: newCollectorMetrics(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
-	Socket             string `yaml:"socket,omitempty"              json:"socket"`
-	Address            string `yaml:"address,omitempty"             json:"address"`
-	FcgiPath           string `yaml:"fcgi_path,omitempty"           json:"fcgi_path"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	client client
+	store   metrix.CollectorStore
+	metrics collectorMetrics
+
+	client statusClient
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	cli, err := c.initClient(ctx)
-	if err != nil {
-		return fmt.Errorf("init client: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
-	c.client = cli
+
+	client, err := newStatusClient(ctx, c.Config)
+	if err != nil {
+		return fmt.Errorf("init HTTP client: %w", err)
+	}
+	c.client = client
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.client.fetchStatus(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	status, err := c.client.fetchStatus(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.metrics.observe(status)
 	return nil
 }
 
-func (c *Collector) Charts() *Charts {
-	return charts.Copy()
+func (c *Collector) Cleanup(context.Context) {
+	if c.client != nil {
+		c.client.closeIdleConnections()
+	}
 }
 
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	mx, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-	if len(mx) == 0 {
-		return nil
-	}
-	return mx
-}
-
-func (c *Collector) Cleanup(ctx context.Context) {}
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

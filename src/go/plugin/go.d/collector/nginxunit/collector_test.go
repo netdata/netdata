@@ -12,244 +12,179 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-
-	dataVer1291Status, _ = os.ReadFile("testdata/v1.29.1/status.json")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON":    dataConfigJSON,
-		"dataConfigYAML":    dataConfigYAML,
-		"dataVer1291Status": dataVer1291Status,
-	} {
-		require.NotNil(t, data, name)
-
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	configJSON := []byte(readFile(t, "testdata/config.json"))
+	configYAML := []byte(readFile(t, "testdata/config.yaml"))
+	collecttest.TestConfigurationSerialize(t, New(), configJSON, configYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
-		wantFail bool
-		config   Config
+		prepare func(*Collector)
+		wantErr string
 	}{
-		"success with default": {
-			wantFail: false,
-			config:   New().Config,
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
 		},
-		"fail when URL not set": {
-			wantFail: true,
-			config: Config{
-				HTTPConfig: web.HTTPConfig{
-					RequestConfig: web.RequestConfig{URL: ""},
-				},
-			},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8000" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
-
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
 			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
 		})
 	}
-}
-
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		wantFail bool
-		prepare  func(t *testing.T) (collr *Collector, cleanup func())
-	}{
-		"success on valid response": {
-			wantFail: false,
-			prepare:  caseOk,
-		},
-		"fail on unexpected JSON response": {
-			wantFail: true,
-			prepare:  caseUnexpectedJsonResponse,
-		},
-		"fail on invalid data response": {
-			wantFail: true,
-			prepare:  caseInvalidDataResponse,
-		},
-		"fail on connection refused": {
-			wantFail: true,
-			prepare:  caseConnectionRefused,
-		},
-		"fail on 404 response": {
-			wantFail: true,
-			prepare:  case404,
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepare         func(t *testing.T) (collr *Collector, cleanup func())
-		wantNumOfCharts int
-		wantMetrics     map[string]int64
+		status string
+		want   map[string]float64
 	}{
-		"success on valid response": {
-			prepare:         caseOk,
-			wantNumOfCharts: len(charts),
-			wantMetrics: map[string]int64{
-				"connections_accepted": 1,
-				"connections_active":   1,
-				"connections_closed":   1,
-				"connections_idle":     1,
-				"requests_total":       1,
+		"v1.29.1": {
+			status: readFile(t, "testdata/v1.29.1/status.json"),
+			want: map[string]float64{
+				"connections_accepted_total": 1,
+				"connections_active":         1,
+				"connections_closed_total":   1,
+				"connections_idle":           1,
+				"requests_total":             1,
 			},
 		},
-		"fail on unexpected JSON response": {
-			prepare:     caseUnexpectedJsonResponse,
-			wantMetrics: nil,
-		},
-		"fail on invalid data response": {
-			prepare:     caseInvalidDataResponse,
-			wantMetrics: nil,
-		},
-		"fail on connection refused": {
-			prepare:     caseConnectionRefused,
-			wantMetrics: nil,
-		},
-		"fail on 404 response": {
-			prepare:     case404,
-			wantMetrics: nil,
+		"v1.34.2": {
+			status: readFile(t, "testdata/v1.34.2/status.json"),
+			want: map[string]float64{
+				"connections_accepted_total": 24,
+				"connections_active":         2,
+				"connections_closed_total":   19,
+				"connections_idle":           3,
+				"requests_total":             23,
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare(t)
-			defer cleanup()
+			c := newTestCollector(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/control/status", r.URL.Path)
+				_, _ = w.Write([]byte(test.status))
+			})
+			require.NoError(t, c.Check(t.Context()))
 
-			_ = collr.Check(context.Background())
-
-			mx := collr.Collect(context.Background())
-
-			require.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Equal(t, test.wantNumOfCharts, len(*collr.Charts()), "want charts")
-
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
-			}
+			got, err := collecttest.CollectScalarSeries(c)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+			collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 		})
 	}
 }
 
-func caseOk(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case urlPathStatus:
-				_, _ = w.Write(dataVer1291Status)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_Errors(t *testing.T) {
+	const notUnit = "the response is not an NGINX Unit status"
 
-	return collr, srv.Close
+	tests := map[string]struct {
+		code       int
+		body       string
+		wantErr    string
+		wantPublic string
+	}{
+		"HTTP error": {
+			code:    http.StatusBadGateway,
+			body:    "<html></html>",
+			wantErr: "502",
+		},
+		"HTTP error with the Unit reason": {
+			code:    http.StatusNotFound,
+			body:    `{"error": "Invalid path."}`,
+			wantErr: "404 (Invalid path.)",
+		},
+		"not JSON": {
+			code:    http.StatusOK,
+			body:    "<html></html>",
+			wantErr: "error on parsing response",
+		},
+		"no connections": {
+			code:       http.StatusOK,
+			body:       `{"requests": {"total": 1}}`,
+			wantErr:    notUnit,
+			wantPublic: notUnit,
+		},
+		"no requests": {
+			code:       http.StatusOK,
+			body:       `{"connections": {"accepted": 1, "active": 0, "idle": 0, "closed": 1}}`,
+			wantErr:    notUnit,
+			wantPublic: notUnit,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.code)
+				_, _ = w.Write([]byte(test.body))
+			})
+
+			err := c.Check(t.Context())
+			require.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			_, err = collecttest.CollectScalarSeries(c)
+			assert.ErrorContains(t, err, test.wantErr)
+		})
+	}
 }
 
-func caseUnexpectedJsonResponse(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	resp := `
-{
-    "elephant": {
-        "burn": false,
-        "mountain": true,
-        "fog": false,
-        "skin": -1561907625,
-        "burst": "anyway",
-        "shadow": 1558616893
-    },
-    "start": "ever",
-    "base": 2093056027,
-    "mission": -2007590351,
-    "victory": 999053756,
-    "die": false
-}
-`
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(resp))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected request after cancellation")
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	return collr, srv.Close
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func caseInvalidDataResponse(t *testing.T) (*Collector, func()) {
+func readFile(t *testing.T, name string) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte("hello and\n goodbye"))
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return string(data)
 }
 
-func caseConnectionRefused(t *testing.T) (*Collector, func()) {
+func newTestCollector(t *testing.T, handler http.HandlerFunc) *Collector {
 	t.Helper()
-	collr := New()
-	collr.URL = "http://127.0.0.1:65001"
-	require.NoError(t, collr.Init(context.Background()))
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
 
-	return collr, func() {}
-}
-
-func case404(t *testing.T) (*Collector, func()) {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-		}))
-	collr := New()
-	collr.URL = srv.URL
-	require.NoError(t, collr.Init(context.Background()))
-
-	return collr, srv.Close
+	c := New()
+	c.URL = srv.URL + "/control"
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

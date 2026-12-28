@@ -93,6 +93,33 @@ func TestFuncQueryPlan_ListsNoStatementsFromVerifiedProvider(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse)
 }
 
+// The answer to a failed verification reads the provider again, and that read can be interrupted itself.
+func TestFuncQueryPlan_InterruptedAfterFailedVerification(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err        error
+		wantStatus int
+		wantMsg    string
+	}{
+		"the request is canceled":          {context.Canceled, 499, "query canceled"},
+		"the request times out":            {context.DeadlineExceeded, 504, "query timed out"},
+		"PostgreSQL cancels the query":     {&pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}, 504, "statement timeout"},
+		"the read fails for other reasons": {&pgconn.PgError{Code: "42501", Message: "permission denied"}, 503, "changed during the request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+			pt.expectRankedRead(500).WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+			pt.mock.ExpectQuery(preferredStatsProviderPattern + planProviderMembershipPattern).WillReturnError(tc.err)
+			pt.mock.ExpectRollback()
+
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			assert.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.wantMsg)
+		})
+	}
+}
+
 func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 	const id = `[5, 10, "1", true]`
 	for _, tc := range []struct {
@@ -126,6 +153,7 @@ func TestFuncQueryPlan_RefusesProviderInvalidAtStatementRead(t *testing.T) {
 					read.WillReturnError(tc.err)
 				} else {
 					read.WillReturnRows(emptyStatementRows(false)).RowsWillBeClosed()
+					pt.expectProvider(pgssSource, planProviderExtensionOID, 0, false, "1.11")
 				}
 				pt.mock.ExpectRollback()
 

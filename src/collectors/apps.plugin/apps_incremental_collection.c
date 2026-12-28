@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "apps_plugin.h"
+#ifdef NETDATA_APPS_JVM
+#include "jvm/discovery.h"
+#endif
 
 #if (INCREMENTAL_DATA_COLLECTION == 1)
 bool managed_log(struct pid_stat *p, PID_LOG log, bool status) {
@@ -187,9 +190,12 @@ int incrementally_collect_data_for_pid(pid_t pid, void *ptr) {
     }
 
     struct pid_stat *p = get_or_allocate_pid_entry(pid);
-    if(unlikely(!p)) return 0;
-
-    return incrementally_collect_data_for_pid_stat(p, ptr);
+    int result = p ? incrementally_collect_data_for_pid_stat(p, ptr) : 0;
+#ifdef NETDATA_APPS_JVM
+    if (unlikely(apps_jvm_enabled))
+        apps_jvm_scan_pid(p);
+#endif
+    return result;
 }
 #endif
 

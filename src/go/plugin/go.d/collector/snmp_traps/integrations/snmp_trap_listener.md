@@ -183,6 +183,7 @@ The following options can be defined globally: update_every, autodetection_retry
 | Group | Option | Description | Default | Required |
 |:------|:-----|:------------|:--------|:---------:|
 | **Collection** | update_every | Framework collection interval for self-metrics. Trap packet reception is event-driven and does not depend on this interval. | 1 | no |
+|  | autodetection_retry | How often to retry the start of a listener that failed for a reason that can pass, such as a full disk or a UDP port in use, in seconds. An invalid configuration is not retried. `0` uses the default. | 60 | no |
 | **Listener** | [listen](#option-listener-listen) | Network endpoints this listener binds during job creation. |  | yes |
 | **SNMP** | [versions](#option-snmp-versions) | Accepted trap protocol versions. | [v1, v2c] | no |
 | **SNMPv1/2c** | communities | SNMPv1/v2c community allowlist. Empty accepts all communities. | [] | no |
@@ -708,6 +709,14 @@ Authenticated traps are checked against their sender engine's latest message: a 
 engine boots, or more than 150 seconds behind it (a replay included), counts in `usm_failures`.
 Devices that share an engine ID and credentials (cloned hosts), or that do not raise their engine
 boots at a restart, lose traps this way until the job restarts; give each device its own engine ID.
+
+
+#### traps are received but not stored (journal_write_failed)
+
+The listener keeps running when the journal runs out of space or another program temporarily blocks journal access on Windows. Traps that arrive during the outage are lost from the journal.
+Free disk space, check the permissions of the per-job journal directory or let the other program release the file. A write triggers the next reopen. After a failed attempt, the journal waits at least 10 seconds, then retries on the next write.
+`journal_write_failed` includes failed decode error records and deduplication summaries. Only failed traps increase the pipeline's `write_failed` counter for the journal.
+SNMPv3 jobs must save the engine boots counter in the Netdata state directory at startup. If that filesystem is full, the job cannot start. It may be separate from the journal filesystem. Netdata retries temporary startup failures every 60 seconds by default (`autodetection_retry`).
 
 
 #### journal retention eating disk space

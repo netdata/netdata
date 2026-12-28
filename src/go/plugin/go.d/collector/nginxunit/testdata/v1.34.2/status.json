@@ -1,0 +1,13 @@
+{
+  "modules": {},
+  "connections": {
+    "accepted": 24,
+    "active": 2,
+    "idle": 3,
+    "closed": 19
+  },
+  "requests": {
+    "total": 23
+  },
+  "applications": {}
+}

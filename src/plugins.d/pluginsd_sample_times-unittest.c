@@ -408,6 +408,163 @@ static int sample_times_replay_begin_timestamps(void) {
 
 #define S(seconds) ((int64_t)((seconds) * 1000000.0 + ((seconds) < 0 ? -0.5 : 0.5)))
 
+// NULL omits the dimension. An empty string sends an explicit empty SET.
+static bool sample_times_send_values(struct sample_times_plugin *p, const char *id, int64_t at_us,
+                                     const char *events, const char *late) {
+    usec_t at_ut = sample_times_abs_ut(at_us);
+    return sample_times_command(p, "BEGIN sample_times.%s", id) &&
+           (!events || sample_times_command(p, "SET events = %s", events)) &&
+           (!late || sample_times_command(p, "SET late = %s", late)) &&
+           sample_times_command(p, "END %llu %llu 1",
+                                (unsigned long long)(at_ut / USEC_PER_SEC), (unsigned long long)(at_ut % USEC_PER_SEC));
+}
+
+// An empty update can advance the chart clock without crossing a storage boundary. The last accepted update
+// determines independently for each dimension whether there is a reading to interpolate from.
+static int sample_times_absolute_gaps(void) {
+    const struct {
+        const char *id;
+        struct {
+            int64_t at_us;
+            const char *events, *late;
+        } between[3];
+        NETDATA_DOUBLE events_at_11, late_at_11;
+        bool exact;
+    } cases[] = {
+        { "empty_before_boundary", {{ S(10.990), "", NULL }}, NAN, NAN },
+        { "empty_after_boundary",  {{ S(11.010), "", NULL }}, NAN, NAN },
+        { "silent", .events_at_11 = 12.485, .late_at_11 = 12.485 },
+        // Same counts and values, but only 'late' has a reading at the last accepted time.
+        { "alternating", {{ S(10.500), "11", "" }, { S(10.990), "", "11" }}, NAN, 11.029412 },
+        { "rejected_after_empty", {{ S(10.990), "", "11" }, { S(10.990), "12", "" }, { S(10.900), "13", "" }},
+          NAN, 11.029412 },
+        { "empty_exact", {{ S(10.990), "", "11" }}, NAN, 11.029703, true },
+    };
+
+    int errors = 0;
+    int saved_gap = gap_when_lost_iterations_above;
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *id = cases[i].id;
+        const struct sample_times_case tc = { .update_every = 1, .algorithm = "absolute" };
+        struct sample_times_plugin p;
+        sample_times_plugin_start(&p, tc.update_every);
+        RRDSET *st = sample_times_define(&p, id, &tc, true);
+
+        // At an exact boundary the default threshold would mask an interpolated point at +11.
+        gap_when_lost_iterations_above = cases[i].exact ? 5 : saved_gap;
+        bool sent = st &&
+                    sample_times_send_values(&p, id, S(8.010), "9", "9") &&
+                    sample_times_send_values(&p, id, S(9.010), "10", "10") &&
+                    sample_times_send_values(&p, id, S(10.010), "11", "11");
+        for(size_t j = 0; sent && j < _countof(cases[i].between) && cases[i].between[j].at_us; j++)
+            sent = sample_times_send_values(&p, id, cases[i].between[j].at_us,
+                                            cases[i].between[j].events, cases[i].between[j].late);
+
+        if(sent && sample_times_send_values(&p, id, cases[i].exact ? S(12) : S(12.010), "14", "14")) {
+            const struct sample_times_point events[] = {{ 10, 11 }, { 11, cases[i].events_at_11 }, { 12, 14 }};
+            const struct sample_times_point late[] = {{ 10, 11 }, { 11, cases[i].late_at_11 }, { 12, 14 }};
+            errors += sample_times_check_points(id, st, "events", events, _countof(events));
+            errors += sample_times_check_points(id, st, "late", late, _countof(late));
+        }
+        else
+            errors++;
+
+        sample_times_plugin_stop(&p, NULL);
+        rrdset_free(st);
+    }
+    gap_when_lost_iterations_above = saved_gap;
+    return errors;
+}
+
+// Only 'events' reports in the partial row, so its share is 100%. It can interpolate towards its
+// next share, but 'late' has no share to interpolate from. On recovery 'late' contributes 14 of
+// 105 in the absolute row and 3 of the 4 new events in the incremental row.
+static int sample_times_percentage_gaps(void) {
+    const struct {
+        const char *id, *algorithm;
+        int64_t partial_at_us;
+        const char *late;
+        NETDATA_DOUBLE events_at_11, late_at_12;
+    } cases[] = {
+        { "pcent_row_empty",    "percentage-of-absolute-row",    S(10.990), "",    99.86928, 13.333333 },
+        { "pcent_row_omitted",  "percentage-of-absolute-row",    S(10.990), NULL,  99.86928, 13.333333 },
+        { "pcent_row_after",    "percentage-of-absolute-row",    S(11.010), "",   100,        13.333333 },
+        { "pcent_diff_empty",   "percentage-of-incremental-row", S(10.990), "",    99.26471, 75 },
+        { "pcent_diff_omitted", "percentage-of-incremental-row", S(10.990), NULL,  99.26471, 75 },
+        { "pcent_diff_after",   "percentage-of-incremental-row", S(11.010), "",   100,        75 },
+    };
+
+    int errors = 0;
+    for(size_t i = 0; i < _countof(cases); i++) {
+        const char *id = cases[i].id;
+        const struct sample_times_case tc = { .update_every = 1, .algorithm = cases[i].algorithm };
+        struct sample_times_plugin p;
+        sample_times_plugin_start(&p, tc.update_every);
+        RRDSET *st = sample_times_define(&p, id, &tc, true);
+
+        if(st &&
+           sample_times_send_values(&p, id, S(8.010), "83", "9") &&
+           sample_times_send_values(&p, id, S(9.010), "86", "10") &&
+           sample_times_send_values(&p, id, S(10.010), "89", "11") &&
+           sample_times_send_values(&p, id, cases[i].partial_at_us, "90", cases[i].late) &&
+           sample_times_send_values(&p, id, S(12.010), "91", "14")) {
+            const struct sample_times_point events[] = {
+                { 11, cases[i].events_at_11 }, { 12, 100 - cases[i].late_at_12 },
+            };
+            const struct sample_times_point late[] = {{ 11, NAN }, { 12, cases[i].late_at_12 }};
+            errors += sample_times_check_points(id, st, "events", events, _countof(events));
+            errors += sample_times_check_points(id, st, "late", late, _countof(late));
+        }
+        else
+            errors++;
+
+        sample_times_plugin_stop(&p, NULL);
+        rrdset_free(st);
+    }
+    return errors;
+}
+
+// A streamed point or replayed collection state replaces the missing reading. A subsequent raw update
+// must interpolate from the replacement baseline, even if the last raw update was empty.
+static int sample_times_replaced_baseline(bool replay) {
+    const char *id = replay ? "baseline_replay" : "baseline_set2";
+    const struct sample_times_case tc = { .update_every = 1, .algorithm = "absolute" };
+    struct sample_times_plugin p;
+    sample_times_plugin_start(&p, tc.update_every);
+    parser_init_repertoire(p.parser, PARSER_INIT_PLUGINSD | PARSER_INIT_STREAMING);
+    RRDSET *st = sample_times_define(&p, id, &tc, false);
+
+    bool sent = st &&
+                sample_times_send_values(&p, id, S(8.010), "9", NULL) &&
+                sample_times_send_values(&p, id, S(9.010), "10", NULL) &&
+                sample_times_send_values(&p, id, S(9.990), "", NULL);
+
+    const unsigned long long at = sample_times_base_s + 10;
+    if(replay) {
+        const unsigned long long collected_ut = sample_times_abs_ut(S(10.010));
+        sent = sent && rrdhost_receiver_replication_claim(st) &&
+               sample_times_command(&p, "RBEGIN sample_times.%s %llu %llu %llu", id, at - 1, at, at) &&
+               sample_times_command(&p, "RSET events 11 A") &&
+               sample_times_command(&p, "RDSTATE events %llu 11 11 11", collected_ut) &&
+               sample_times_command(&p, "RSSTATE %llu %llu", collected_ut, at * USEC_PER_SEC) &&
+               sample_times_command(&p, "REND 1 %llu %llu true %llu %llu %llu", at - 2, at, at - 1, at, at);
+    }
+    else
+        sent = sent && sample_times_command(&p, "BEGIN2 sample_times.%s 1 %llu #", id, at) &&
+               sample_times_command(&p, "SET2 events 11 # A") &&
+               sample_times_command(&p, "END2");
+
+    int errors = 1;
+    if(sent && sample_times_send_values(&p, id, S(12.010), "14", NULL)) {
+        const struct sample_times_point points[] = {{ 10, 11 }, { 11, replay ? 12.485 : 12.492537 }, { 12, 14 }};
+        errors = sample_times_check_points(id, st, "events", points, _countof(points));
+    }
+
+    sample_times_plugin_stop(&p, NULL);
+    rrdset_free(st);
+    return errors;
+}
+
 // A chart silent for longer than the Agent keeps a collection going: rrdset_timed_done() resets it, the long-gap
 // branch when it was not updated for more than MAX(entries, 60) iterations, the "too old data" branch when its clock
 // is more than `entries` iterations past its last stored point. The first sample after the gap is the new baseline
@@ -737,6 +894,10 @@ int pluginsd_sample_times_unittest(void) {
 
     errors += sample_times_receipt_time_behind_clock();
     errors += sample_times_replay_begin_timestamps();
+    errors += sample_times_absolute_gaps();
+    errors += sample_times_percentage_gaps();
+    errors += sample_times_replaced_baseline(false);
+    errors += sample_times_replaced_baseline(true);
     errors += sample_times_gap_cases();
 
     gap_when_lost_iterations_above = saved_gap;

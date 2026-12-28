@@ -8,10 +8,65 @@ import (
 	"testing"
 
 	"github.com/netdata/gosnmp"
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp/ddsnmp/ddprofiledefinition"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/snmputils"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
+
+func TestCollector_RecoversIndexedNoSuchName(t *testing.T) {
+	const (
+		first   = "1.3.6.1.2.1.25.1.5.0"
+		missing = "1.3.6.1.2.1.25.1.6.0"
+		last    = "1.3.6.1.2.1.25.1.7.0"
+	)
+	for _, version := range []gosnmp.Version{gosnmp.Version1, gosnmp.Version2c, gosnmp.Version3} {
+		t.Run(version.String(), func(t *testing.T) {
+			_, client := setupMockSession(t)
+			gomock.InOrder(
+				client.EXPECT().Get(gomock.Any(), []string{first, missing, last}).
+					Return(nil, &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 2}),
+				client.EXPECT().Get(gomock.Any(), []string{first, last}).
+					Return(&gosnmp.Message{VarBinds: []gosnmp.VarBind{
+						createGauge32PDU(first, 3), createIntegerPDU(last, 500),
+					}}, nil),
+			)
+			profile := createTestProfile("host.yaml", []ddprofiledefinition.MetricsConfig{
+				createScalarMetric(first, "users"),
+				createScalarMetric(missing, "processes"),
+				createScalarMetric(last, "maxProcesses"),
+			})
+			c := New(Config{
+				Version:    version,
+				SnmpClient: client,
+				Profiles:   []*ddsnmp.Profile{profile},
+				Log:        logger.New(),
+			})
+
+			results, err := c.Collect(t.Context())
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			pm := results[0]
+			assert.Equal(t, []ddsnmp.Metric{
+				{Name: "users", Value: 3, MetricType: "gauge", Profile: pm},
+				{Name: "maxProcesses", Value: 500, MetricType: "gauge", Profile: pm},
+			}, pm.Metrics)
+			assert.EqualValues(t, 2, pm.Stats.SNMP.GetRequests)
+			assert.EqualValues(t, 5, pm.Stats.SNMP.GetOIDs)
+			assert.EqualValues(t, 1, pm.Stats.Errors.MissingOIDs)
+			assert.Zero(t, pm.Stats.Errors.SNMP)
+			assert.Equal(t, snmputils.Failure{
+				Operation:    "get",
+				Reason:       "packet_error",
+				PacketStatus: uint8(gosnmp.NoSuchName),
+				ErrorIndex:   2,
+			}, c.CollectionFailures().GET.Last)
+		})
+	}
+}
 
 type responseClient struct {
 	snmputils.Client
@@ -83,10 +138,11 @@ func TestMetadataGETV1AllMissing(t *testing.T) {
 
 func TestMetadataGETRejectsUnrecoverableMissingResponse(t *testing.T) {
 	for name, client := range map[string]responseClient{
-		"v1 zero index":      {version: gosnmp.Version1, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName}},
-		"v1 outside batch":   {version: gosnmp.Version1, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 2}},
-		"v2c missing status": {version: gosnmp.Version2c, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 1}},
-		"nil packet":         {},
+		"v1 zero index":    {version: gosnmp.Version1, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName}},
+		"v1 outside batch": {version: gosnmp.Version1, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 2}},
+		"v2c zero index":   {version: gosnmp.Version2c, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName}},
+		"v3 outside batch": {version: gosnmp.Version3, err: &gosnmp.StatusError{Status: gosnmp.NoSuchName, Index: 2}},
+		"nil packet":       {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			missing := map[string]bool{}

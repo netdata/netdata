@@ -14,17 +14,21 @@
 
 #if defined(OS_WINDOWS)
 
-// return an always null terminated wide string, truncate to given size if destination is not big enough,
-// src_len can be -1 use all of it.
-// returns zero on errors, > 0 otherwise (including the null, even if src is not null terminated).
+// any_to_utf16() and utf16_to_utf8() share one contract:
+// - src_len counts source units (bytes for any_to_utf16(), UTF-16 code units for utf16_to_utf8());
+//   -1 means src is NUL-terminated. src == NULL or src_len == 0 is an error.
+// - dst == NULL or dst_size == 0 is a sizing call: returns the capacity needed, in destination units including
+//   a terminating NUL, and sets *truncated (if given) to true. With an explicit src_len it always adds one unit
+//   for the NUL, even if the input already ends with one.
+// - Otherwise writes a NUL-terminated result, truncating to fit dst_size, and returns the units written
+//   including the NUL. *truncated (if given) tells whether the result was cut.
+// - Errors return 0, set *truncated (if given) to true, and leave dst empty when it has room.
+// dst_size and the return value count wchar_t for UTF-16 and bytes for UTF-8. Truncation counts destination
+// units, so it can split a UTF-8 sequence or a UTF-16 surrogate pair.
 size_t any_to_utf16(uint32_t CodePage, wchar_t *dst, size_t dst_size, const char *src, int src_len, bool *truncated);
 
-// always null terminated, truncated if it does not fit, src_len can be -1 to use all of it.
-// returns zero on errors, > 0 otherwise (including the null, even if src is not null terminated).
 #define utf8_to_utf16(utf16, utf16_count, src, src_len) any_to_utf16(CP_UTF8, utf16, utf16_count, src, src_len, NULL)
 
-// always null terminated, truncated if it does not fit, src_len can be -1 to use all of it.
-// returns zero on errors, > 0 otherwise (including the null, even if src is not null terminated).
 size_t utf16_to_utf8(char *dst, size_t dst_size, const wchar_t *src, int src_len, bool *truncated);
 
 // --------------------------------------------------------------------------------------------------------------------

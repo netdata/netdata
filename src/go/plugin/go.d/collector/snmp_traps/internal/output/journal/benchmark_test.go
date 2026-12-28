@@ -26,8 +26,7 @@ func BenchmarkTrapEncode(b *testing.B) {
 }
 
 func BenchmarkJournalTrapWriterDrain(b *testing.B) {
-	writer, err := prepare(
-		b.Context(),
+	writer := newWriter(
 		b.TempDir(),
 		eventjournal.Policy{
 			RotationSize: testRotationSize,
@@ -36,11 +35,8 @@ func BenchmarkJournalTrapWriterDrain(b *testing.B) {
 		Options{},
 		1<<20,
 	)
-	if err != nil {
+	if err := writer.Open(b.Context()); err != nil {
 		b.Fatalf("open SDK journal: %v", err)
-	}
-	if err := writer.Start(); err != nil {
-		b.Fatal(err)
 	}
 	entry := benchmarkEntry()
 	b.ReportAllocs()

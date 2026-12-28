@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build linux || netbsd
+//go:build linux
 
 package lvm
 
@@ -8,10 +8,12 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/charttpl"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -24,79 +26,69 @@ func init() {
 		Defaults: collectorapi.Defaults{
 			UpdateEvery: 10,
 		},
-		Create: func() collectorapi.CollectorV1 { return New() },
-		Config: func() any { return &Config{} },
+		CreateV2: func() collectorapi.CollectorV2 { return New() },
+		Config:   func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
 	return &Collector{
 		Config: Config{
-			Timeout: confopt.Duration(time.Second * 2),
+			Timeout: confopt.Duration(2 * time.Second),
 		},
-		charts:       &collectorapi.Charts{},
-		lvmThinPools: make(map[string]bool),
+		sysBlockDir: "/sys/block",
+		// Every successful poll writes every charted pool. A pool without a write is gone: its series and descriptors
+		// are retired at once, together with its charts.
+		store: metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1), metrix.WithDescriptorGraceCycles(0)),
 	}
-}
-
-type Config struct {
-	UpdateEvery int              `yaml:"update_every,omitempty" json:"update_every"`
-	Timeout     confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	lvs         lvsCLI
+	sysBlockDir string // lists the block devices of the host, also in a container
 
-	exec lvmCLI
-
-	lvmThinPools map[string]bool
+	store       metrix.CollectorStore
+	poolCharts  *charttpl.Spec          // charts.yaml: the charts of one thin pool
+	poolMetrics map[poolID]*poolMetrics // instruments of the charted pools
+	templates   *chartengine.TemplateSet
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) Init(context.Context) error {
-	lvmExec, err := c.initLVMCLIExec()
-	if err != nil {
-		return fmt.Errorf("init lvm exec: %v", err)
-	}
-	c.exec = lvmExec
-
-	return nil
+	c.lvs = c.initLVS()
+	return c.initCharts()
 }
 
-func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+func (c *Collector) Check(ctx context.Context) error {
+	pools, err := c.queryPools(ctx)
 	if err != nil {
 		return err
 	}
-
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
+	if len(pools) == 0 {
+		return errors.New("no thin pools found")
 	}
-
-	return nil
+	for _, status := range pools {
+		if status.hasUsage() || status.state == stateFailed {
+			return nil
+		}
+	}
+	return errors.New("thin pools have no usage readings")
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(ctx context.Context) error {
+	pools, err := c.queryPools(ctx)
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
-	}
-
-	return mx
+	return c.collectPools(pools)
 }
 
 func (c *Collector) Cleanup(context.Context) {}

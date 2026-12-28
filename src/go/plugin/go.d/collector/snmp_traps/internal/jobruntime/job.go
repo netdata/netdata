@@ -148,6 +148,7 @@ func (j *Job) Start(ctx context.Context) error {
 	if err != nil {
 		return startupError(err)
 	}
+	j.telemetry = j.attachTelemetry(bindEvents) // The open journal can already report an outcome.
 	if err := j.openJournal(ctx, &prepared); err != nil {
 		return startupError(err)
 	}
@@ -173,7 +174,6 @@ func (j *Job) Start(ctx context.Context) error {
 	if j.profileMetrics != nil {
 		j.profileMetrics.SetSourceHashSalt(j.sourceHashSalt())
 	}
-	j.telemetry = j.attachTelemetry(bindEvents)
 	if err := prepared.start(); err != nil {
 		return startupError(err)
 	}

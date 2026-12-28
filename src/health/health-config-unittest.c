@@ -2228,6 +2228,134 @@ cleanup:
     return failed;
 }
 
+// a new alert may need its id from the database; that lookup must not keep alert walkers out
+// (the 3600 s rw-spinlock deadlock: /api/v1/info waiting behind HEALTH in SQLite I/O)
+static struct {
+    RRDHOST *host;
+    ND_THREAD *walker;
+    size_t lookups;
+    bool walker_started;
+    bool walk_done;
+    bool walk_done_during_lookup;
+} alarm_id_probe;
+
+static int alarm_id_probe_walk_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value __maybe_unused,
+                                  void *data __maybe_unused) {
+    return 0;
+}
+
+static void alarm_id_probe_walker(void *arg __maybe_unused) {
+    dictionary_walkthrough_read(alarm_id_probe.host->rrdcalc_root_index, alarm_id_probe_walk_cb, NULL);
+    __atomic_store_n(&alarm_id_probe.walk_done, true, __ATOMIC_RELEASE);
+}
+
+static void alarm_id_probe_hook(RRDHOST *host) {
+    if(host != alarm_id_probe.host || alarm_id_probe.lookups++)
+        return;
+
+    alarm_id_probe.walker = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, alarm_id_probe_walker, NULL);
+    if(!alarm_id_probe.walker)
+        return;
+    alarm_id_probe.walker_started = true;
+
+    // a walker that is not blocked finishes at once; the limit only bounds a blocked one
+    usec_t started = now_monotonic_usec();
+    while(!__atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE) &&
+          now_monotonic_usec() - started < 10 * USEC_PER_SEC)
+        sleep_usec(USEC_PER_MS);
+
+    alarm_id_probe.walk_done_during_lookup = __atomic_load_n(&alarm_id_probe.walk_done, __ATOMIC_ACQUIRE);
+}
+
+static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
+    static const char *name = "unittest_alarm_id_lookup";
+    static const char *chart_type = "unittest_alarm_id_lookup";
+    char chart_id[64];
+    char chart[256];
+    char dyncfg_id[256];
+
+    if(!localhost) {
+        fprintf(stderr, "FAILED [alarm id lookup]: no localhost\n");
+        return 1;
+    }
+
+    // a chart id never seen before, so the alert misses the in-memory health log and goes to the database
+    snprintfz(chart_id, sizeof(chart_id), "c%"PRIu64, (uint64_t)now_realtime_usec());
+    snprintfz(chart, sizeof(chart), "%s.%s", chart_type, chart_id);
+    snprintfz(dyncfg_id, sizeof(dyncfg_id), "health:alert:prototype:%s", name);
+
+    health_plugin_init();
+
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    CLEAN_BUFFER *result = buffer_create(0, NULL);
+    int failed = 0;
+
+    unittest_alarms_json_payload(payload, chart);
+    int code = dyncfg_health_cb(NULL, "health:alert:prototype", DYNCFG_CMD_ADD, name,
+                                payload, NULL, NULL, result, HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != DYNCFG_RESP_ACCEPTED) {
+        fprintf(stderr, "FAILED [alarm id lookup]: DYNCFG ADD code=%d response='%s'\n", code, buffer_tostring(result));
+        return 1;
+    }
+
+    RRDSET *st = rrdset_create_localhost(chart_type, chart_id, NULL, "family", "unittest.alarm_id_lookup", "title",
+                                         "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "d1", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    rrddim_set_by_pointer(st, rd, 1);
+    rrdset_done(st);
+
+    memset(&alarm_id_probe, 0, sizeof(alarm_id_probe));
+    alarm_id_probe.host = localhost;
+    __atomic_store_n(&sql_get_alarm_id_test_hook, alarm_id_probe_hook, __ATOMIC_RELEASE);
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    __atomic_store_n(&sql_get_alarm_id_test_hook, NULL, __ATOMIC_RELEASE);
+
+    // the alert is linked by now, so the walker is no longer blocked either way
+    if(alarm_id_probe.walker)
+        nd_thread_join(alarm_id_probe.walker);
+
+    uint32_t alarm_id = 0;
+    RRDCALC *rc;
+    foreach_rrdcalc_in_rrdhost_read(localhost, rc) {
+        if(rc->rrdset == st)
+            alarm_id = rc->id;
+    }
+    foreach_rrdcalc_in_rrdhost_done(rc);
+
+    if(alarm_id_probe.lookups != 1) {
+        fprintf(stderr, "FAILED [alarm id lookup]: the alert looked up its id in the database %zu times, expected 1\n",
+                alarm_id_probe.lookups);
+        failed++;
+    }
+    else if(!alarm_id_probe.walker_started) {
+        fprintf(stderr, "FAILED [alarm id lookup]: cannot start the walker thread\n");
+        failed++;
+    }
+    else if(!alarm_id_probe.walk_done_during_lookup) {
+        fprintf(stderr, "FAILED [alarm id lookup]: an alert walker was blocked during the database lookup\n");
+        failed++;
+    }
+    else if(!alarm_id) {
+        fprintf(stderr, "FAILED [alarm id lookup]: the alert was not linked to %s with an id\n", chart);
+        failed++;
+    }
+    else
+        (*passed)++;
+
+    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    rrdset_is_obsolete___safe_from_collector_thread(st);
+
+    buffer_flush(result);
+    code = dyncfg_health_cb(NULL, dyncfg_id, DYNCFG_CMD_REMOVE, NULL, NULL, NULL, NULL, result,
+                            HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != HTTP_RESP_OK) {
+        fprintf(stderr, "FAILED [alarm id lookup cleanup]: code=%d response='%s'\n", code, buffer_tostring(result));
+        failed++;
+    }
+
+    return failed;
+}
+
 // the silencers list is also the silencers file: what is saved must load back unchanged
 static int test_silencers_json_round_trip(int *passed) {
     static const char *selectors[][2] = {
@@ -2361,6 +2489,7 @@ int health_config_unittest(void) {
     failed += test_dyncfg_condition_file_round_trip(&passed);
     failed += test_dyncfg_long_condition_is_not_truncated(&passed);
     failed += test_alarms_json_escapes_alert_text(&passed);
+    failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
     failed += test_silencers_json_round_trip(&passed);
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);

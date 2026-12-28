@@ -439,6 +439,15 @@ RRDSET *rrdset_acquired_to_rrdset(RRDSET_ACQUIRED *rsa) {
     return (RRDSET *) dictionary_acquired_item_value((const DICTIONARY_ITEM *)rsa);
 }
 
+// another reference on a chart the caller already holds: no lookup
+RRDSET_ACQUIRED *rrdset_acquired_dup(RRDSET_ACQUIRED *rsa) {
+    if(unlikely(!rsa))
+        return NULL;
+
+    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    return (RRDSET_ACQUIRED *)dictionary_acquired_item_dup(st->rrdhost->rrdset_root_index, (const DICTIONARY_ITEM *)rsa);
+}
+
 void rrdset_acquired_release(RRDSET_ACQUIRED *rsa) {
     if(unlikely(!rsa))
         return;

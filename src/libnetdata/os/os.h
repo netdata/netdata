@@ -67,7 +67,13 @@ char *os_translate_msys_to_windows_path(const char *src);
 wchar_t *os_translate_msys_to_windows_pathW(const char *src);
 // Returns newly allocated POSIX-style storage; caller must free.
 char *os_translate_windows_to_msys_path(const char *src);
+// rename() that replaces an existing newpath. The MSYS rename() can unlink newpath before it fails.
+int os_rename(const char *oldpath, const char *newpath);
 #else
+static inline int os_rename(const char *oldpath, const char *newpath) {
+    return rename(oldpath, newpath);
+}
+
 // No translation needed on non-Windows; copy src into dst for consistent semantics.
 static inline char *os_translate_path(char *dst, const char *src, size_t dst_size) {
     if (!dst || !dst_size)

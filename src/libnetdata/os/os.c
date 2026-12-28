@@ -127,6 +127,30 @@ wchar_t *os_translate_msys_to_windows_pathW(const char *src) {
     return converted_path;
 }
 
+int os_rename(const char *oldpath, const char *newpath) {
+    wchar_t *oldpath_w = os_translate_msys_to_windows_pathW(oldpath);
+    wchar_t *newpath_w = os_translate_msys_to_windows_pathW(newpath);
+    if (!oldpath_w || !newpath_w) {
+        freez(oldpath_w);
+        freez(newpath_w);
+        errno = EINVAL;
+        return -1;
+    }
+
+    bool moved = MoveFileExW(oldpath_w, newpath_w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    DWORD error = moved ? ERROR_SUCCESS : GetLastError();
+    freez(oldpath_w);
+    freez(newpath_w);
+
+    if (!moved) {
+        SetLastError(error); // nd_log() reports it
+        errno = EIO;
+        return -1;
+    }
+
+    return 0;
+}
+
 char *os_translate_path(char *dst, const char *src, size_t dst_size) {
     if (!dst || !dst_size)
         return dst;

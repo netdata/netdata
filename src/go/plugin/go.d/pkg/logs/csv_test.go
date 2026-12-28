@@ -3,8 +3,12 @@
 package logs
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,6 +125,103 @@ func TestCSVParser_ReadLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCSVParser_ReadLine_keepsLinesApart(t *testing.T) {
+	const next = "3 4\n"
+
+	tests := map[string]struct {
+		lines      string
+		lazyQuotes bool
+		want       []string // the value of $B, or "unmatched"
+	}{
+		"quote that is not closed": {
+			lines: "1 \"2\n" + next,
+			want:  []string{"unmatched", "4"},
+		},
+		"quote that the next line closes": {
+			lines: "1 \"2\n3 4\"\n" + next,
+			want:  []string{"unmatched", "unmatched", "4"},
+		},
+		"quote that is not closed, lazy": {
+			lines:      "1 \"2\n" + next,
+			lazyQuotes: true,
+			want:       []string{"2\n", "4"},
+		},
+		"quote inside a field, lazy": {
+			lines:      "1 a\"b\n" + next,
+			lazyQuotes: true,
+			want:       []string{"a\"b", "4"},
+		},
+		"empty lines": {
+			lines: "\n\r\n1 2\n\n" + next + "\n",
+			want:  []string{"2", "4"},
+		},
+		"no line end": {
+			lines: "1 2\n3 4",
+			want:  []string{"2", "4"},
+		},
+		"longer than the buffers": {
+			lines: "1 " + strings.Repeat("2", 10_000) + "\n" + next,
+			want:  []string{strings.Repeat("2", 10_000), "4"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			config := CSVConfig{
+				Format:          "$A $B",
+				Delimiter:       " ",
+				FieldsPerRecord: -1,
+				LazyQuotes:      test.lazyQuotes,
+			}
+			parser, err := NewCSVParser(config, iotest.HalfReader(strings.NewReader(test.lines)))
+			require.NoError(t, err)
+
+			var got []string
+			for {
+				line := csvFieldB("")
+				err := parser.ReadLine(&line)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if IsParseError(err) {
+					line = "unmatched"
+				} else {
+					require.NoError(t, err)
+				}
+				got = append(got, string(line))
+			}
+
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+// A log reader returns io.EOF at the end of the file, and more data later.
+func TestCSVParser_ReadLine_continuesAfterEOF(t *testing.T) {
+	var file bytes.Buffer
+	parser, err := NewCSVParser(CSVConfig{Format: "$A $B", Delimiter: " "}, &file)
+	require.NoError(t, err)
+
+	for _, want := range []string{"2", "4"} {
+		var line csvFieldB
+		require.ErrorIs(t, parser.ReadLine(&line), io.EOF)
+
+		file.WriteString("1 " + want + "\n")
+
+		require.NoError(t, parser.ReadLine(&line))
+		assert.Equal(t, want, string(line))
+	}
+}
+
+type csvFieldB string
+
+func (f *csvFieldB) Assign(name, value string) error {
+	if name == "$B" {
+		*f = csvFieldB(value)
+	}
+	return nil
 }
 
 func TestCSVParser_Parse(t *testing.T) {

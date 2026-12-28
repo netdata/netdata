@@ -883,6 +883,11 @@ void mqtt_wss_disconnect(mqtt_wss_client client, int timeout_ms)
     mqtt_wss_close_sockfd(client);
 }
 
+void mqtt_wss_drop(mqtt_wss_client client)
+{
+    mqtt_wss_close_sockfd(client);
+}
+
 static void mqtt_wss_wakeup(mqtt_wss_client client)
 {
     if(write(client->write_notif_pipe[PIPE_WRITE_END], " ", 1) <= 0) { ; }
@@ -1200,6 +1205,33 @@ int mqtt_wss_client_timeout_unittest(void) {
     MQTT_WSS_TEST(mqtt_wss_ping_poll_ms(-1, sent_ut, sent_ut + USEC_PER_SEC) == 0,
                   "an overdue action waits in poll()");
 
+    // A dropped connection: the socket is really closed (the peer sees it), and servicing the client
+    // again reports the drop instead of using the fd number the SSL object still holds.
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+        mqtt_wss_client client = mqtt_wss_new(NULL, NULL);
+        MQTT_WSS_TEST(client != NULL, "cannot create a client");
+        if (client) {
+            client->sockfd = sv[0];
+            client->poll_fds[POLLFD_SOCKET].fd = sv[0];
+
+            mqtt_wss_drop(client);
+
+            char c;
+            MQTT_WSS_TEST(recv(sv[1], &c, 1, MSG_DONTWAIT) == 0, "a dropped connection kept its socket open");
+            MQTT_WSS_TEST(client->sockfd == -1 && client->poll_fds[POLLFD_SOCKET].fd == -1,
+                          "a dropped connection kept its fd");
+            MQTT_WSS_TEST(mqtt_wss_service(client, 0) == MQTT_WSS_ERR_CONN_DROP,
+                          "a client without a socket was serviced");
+            mqtt_wss_destroy(client);
+        }
+        else
+            close(sv[0]);
+        close(sv[1]);
+    }
+    else
+        MQTT_WSS_TEST(false, "cannot create a socket pair");
+
     if (errors)
         fprintf(stderr, "mqtt wss timeout unittest: %d ERROR(S)\n", errors);
     else
@@ -1245,6 +1277,11 @@ int mqtt_wss_service(mqtt_wss_client client, int timeout_ms)
     size_t size;
     int ret;
     usec_t ping_due_ut;
+
+    // The SSL object outlives the socket and keeps its fd number, which another thread may have
+    // reused by now. poll() ignores the closed socket, but the wakeup pipe can still end it.
+    if (unlikely(client->sockfd < 0))
+        return MQTT_WSS_ERR_CONN_DROP;
 
 #ifdef MQTT_WSS_CPUSTATS
     uint64_t t2;

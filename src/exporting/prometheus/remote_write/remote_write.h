@@ -9,6 +9,14 @@
 
 struct prometheus_remote_write_specific_data {
     void *write_request;
+
+    // per chart formatting state, set by format_chart_prometheus_remote_write()
+    int as_collected;
+    int homogeneous;
+    char context[PROMETHEUS_ELEMENT_MAX + 1];
+    char chart[PROMETHEUS_ELEMENT_MAX + 1];
+    char family[PROMETHEUS_ELEMENT_MAX + 1];
+    char units[PROMETHEUS_ELEMENT_MAX + 1];
 };
 
 struct prometheus_remote_write_variables_callback_options {
@@ -27,5 +35,7 @@ int format_batch_prometheus_remote_write(struct instance *instance);
 
 void prometheus_remote_write_prepare_header(struct instance *instance);
 int process_prometheus_remote_write_response(BUFFER *buffer, struct instance *instance);
+
+int exporting_prometheus_remote_write_unittest(void);
 
 #endif //NETDATA_EXPORTING_PROMETHEUS_REMOTE_WRITE_H

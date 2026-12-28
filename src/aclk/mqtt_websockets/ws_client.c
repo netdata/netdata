@@ -62,15 +62,16 @@ static void ws_client_rx_free_specific_data(ws_client *client)
     switch (client->rx.opcode) {
         case WS_OP_CONNECTION_CLOSE:
             freez(client->rx.specific_data.op_close.reason);
-            client->rx.specific_data.op_close.reason = NULL;
             break;
         case WS_OP_PING:
             freez(client->rx.specific_data.ping_msg);
-            client->rx.specific_data.ping_msg = NULL;
             break;
         default:
             break;
     }
+
+    // clear all of it: the members share storage and the next frame can be of another type
+    memset(&client->rx.specific_data, 0, sizeof(client->rx.specific_data));
 }
 
 void ws_client_destroy(ws_client *client)
@@ -178,8 +179,12 @@ int ws_client_start_handshake(ws_client *client)
     (void) netdata_base64_encode((unsigned char *) nonce_b64, nonce, WEBSOCKET_NONCE_SIZE);
 
     // Format and push the upgrade header to the write buffer
-    size_t bytes = snprintf(second, TEMP_BUF_SIZE, websocket_upgrage_hdr, *client->host, nonce_b64);
-    if(rbuf_bytes_free(client->buf_write) < bytes) {
+    int bytes = snprintf(second, TEMP_BUF_SIZE, websocket_upgrage_hdr, *client->host, nonce_b64);
+    if (bytes < 0 || bytes >= TEMP_BUF_SIZE) {
+        nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: The WebSocket upgrade request does not fit in %d bytes.", TEMP_BUF_SIZE);
+        goto exit_with_error;
+    }
+    if(rbuf_bytes_free(client->buf_write) < (size_t)bytes) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: Write buffer capacity too low.");
         goto exit_with_error;
     }
@@ -422,8 +427,10 @@ int ws_client_parse_handshake_resp(ws_client *client)
             for (int i = 0; hdr->key[i]; i++)
                 hdr->key[i] = tolower((uint8_t)hdr->key[i]);
 
-            if (ws_client_add_http_header(client, hdr))
+            if (ws_client_add_http_header(client, hdr)) {
+                freez(hdr);
                 return WS_CLIENT_PROTOCOL_ERROR;
+            }
 
             break;
 
@@ -449,6 +456,10 @@ int ws_client_parse_handshake_resp(ws_client *client)
 
 #define BYTE_MSB          0x80
 #define WS_FINAL_FRAG     BYTE_MSB
+#define WS_RESERVED_BITS  0x70
+#define WS_OPCODE_MASK    0x0f
+#define WS_OPCODE_CONTROL 0x08 // set in the opcodes of control frames
+#define WS_MAX_CONTROL_PAYLOAD 125 // RFC 6455 5.5
 #define WS_PAYLOAD_MASKED BYTE_MSB
 
 static size_t get_ws_hdr_size(size_t payload_size)
@@ -575,7 +586,7 @@ static int check_opcode(enum websocket_opcode oc)
             return 0;
         case WS_OP_CONTINUATION_FRAME:
             nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WS_OP_CONTINUATION_FRAME NOT IMPLEMENTED YET!!!!");
-            return 0;
+            return WS_CLIENT_PROTOCOL_ERROR;
         case WS_OP_TEXT_FRAME:
             nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WS_OP_TEXT_FRAME NOT IMPLEMENTED YET!!!!");
             return 0;
@@ -614,9 +625,14 @@ int ws_client_process_rx_ws(ws_client *client)
         case WS_FIRST_2BYTES:
             BUF_READ_CHECK_AT_LEAST(2);
             rbuf_pop(client->buf_read, buf, 2);
-            client->rx.opcode = buf[0] & (char)~BYTE_MSB;
+            client->rx.opcode = buf[0] & WS_OPCODE_MASK;
 
-            if (!(buf[0] & (char)~WS_FINAL_FRAG)) {
+            if (buf[0] & WS_RESERVED_BITS) {
+                nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WebSocket frame with reserved bits set, no extension was negotiated");
+                return WS_CLIENT_PROTOCOL_ERROR;
+            }
+
+            if (!(buf[0] & WS_FINAL_FRAG)) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: Not supporting fragmented messages yet!");
                 return WS_CLIENT_PROTOCOL_ERROR;
             }
@@ -626,6 +642,12 @@ int ws_client_process_rx_ws(ws_client *client)
 
             if (buf[1] & (char)WS_PAYLOAD_MASKED) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: Mask is not allowed in Server->Client Websocket direction.");
+                return WS_CLIENT_PROTOCOL_ERROR;
+            }
+
+            if ((client->rx.opcode & WS_OPCODE_CONTROL) && buf[1] > WS_MAX_CONTROL_PAYLOAD) {
+                nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WebSocket control frame (opcode %d) payload too big, maximum allowed %d bytes",
+                       (int)client->rx.opcode, WS_MAX_CONTROL_PAYLOAD);
                 return WS_CLIENT_PROTOCOL_ERROR;
             }
 
@@ -660,19 +682,19 @@ int ws_client_process_rx_ws(ws_client *client)
         case WS_PAYLOAD_DATA:
             // TODO not pretty?
             while (client->rx.payload_processed < client->rx.payload_length) {
-                size_t remaining = client->rx.payload_length - client->rx.payload_processed;
+                uint64_t remaining = client->rx.payload_length - client->rx.payload_processed;
                 if (!rbuf_bytes_available(client->buf_read))
                     return WS_CLIENT_NEED_MORE_BYTES;
                 char *insert = rbuf_get_linear_insert_range(client->buf_to_mqtt, &size);
                 if (!insert) {
                     nd_log(NDLS_DAEMON, NDLP_ERR,
-                           "ACLK: inbound WebSocket MQTT buffer full! Cannot process payload of %zu bytes "
+                           "ACLK: inbound WebSocket MQTT buffer full! Cannot process payload of %"PRIu64" bytes "
                            "(processed %"PRIu64"/%"PRIu64"). Buffer capacity: %zu bytes, max capacity: %zu bytes",
                            remaining, client->rx.payload_processed, client->rx.payload_length,
                            rbuf_get_capacity(client->buf_to_mqtt), rbuf_get_max_capacity(client->buf_to_mqtt));
                     return WS_CLIENT_BUFFER_FULL;
                 }
-                size = (size > remaining) ? remaining : size;
+                size = (size_t)MIN((uint64_t)size, remaining);
                 size = rbuf_pop(client->buf_read, insert, size);
                 rbuf_bump_head(client->buf_to_mqtt, size);
                 client->rx.payload_processed += size;
@@ -684,11 +706,6 @@ int ws_client_process_rx_ws(ws_client *client)
             // a) empty payload
             // b) 2byte reason code
             // c) 2byte reason code followed by message
-            if (client->rx.payload_length > 125) {
-                nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WebSocket CONNECTION_CLOSE payload too big! Received %"PRIu64" bytes, maximum allowed 125 bytes",
-                       client->rx.payload_length);
-                return WS_CLIENT_PROTOCOL_ERROR;
-            }
             if (client->rx.payload_length == 1) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WebScoket CONNECTION_CLOSE can't have payload of size 1");
                 return WS_CLIENT_PROTOCOL_ERROR;
@@ -742,18 +759,17 @@ int ws_client_process_rx_ws(ws_client *client)
             break;
         }
         case WS_PAYLOAD_SKIP_UNKNOWN_PAYLOAD:
-            BUF_READ_CHECK_AT_LEAST(client->rx.payload_length);
+            // the payload may be larger than buf_read, so drop it as it arrives
+            size = (size_t)MIN(client->rx.payload_length - client->rx.payload_processed,
+                               (uint64_t)rbuf_bytes_available(client->buf_read));
+            rbuf_bump_tail(client->buf_read, size);
+            client->rx.payload_processed += size;
+            if (client->rx.payload_processed < client->rx.payload_length)
+                return WS_CLIENT_NEED_MORE_BYTES;
             nd_log(NDLS_DAEMON, NDLP_WARNING, "ACLK: Skipping Websocket Packet of unsupported/unknown type");
-            if (client->rx.payload_length)
-                rbuf_bump_tail(client->buf_read, client->rx.payload_length);
             client->rx.parse_state = WS_PACKET_DONE;
             return WS_CLIENT_PARSING_DONE;
         case WS_PAYLOAD_PING_REQ_PAYLOAD:
-            if (client->rx.payload_length > 125) {
-                nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: WebSocket PING payload too big! Received %"PRIu64" bytes, maximum allowed 125 bytes",
-                       client->rx.payload_length);
-                return WS_CLIENT_PROTOCOL_ERROR;
-            }
             if (client->rx.payload_length > rbuf_get_capacity(client->buf_read) / 2) {
                 nd_log(NDLS_DAEMON, NDLP_ERR, "ACLK: Ping payload too big! Received %"PRIu64" bytes, maximum allowed %zu bytes (buffer capacity: %zu bytes)",
                        client->rx.payload_length, rbuf_get_capacity(client->buf_read) / 2, rbuf_get_capacity(client->buf_read));

@@ -98,6 +98,23 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 	}
 	if delta != nil {
 		reply.candidate = delta
+		if wire, ok := ctx.Value(restoreCommandKey{}).(restoreCommand); ok && reply.command != commandRestore {
+			r := &delta.after.Restore
+			if reply.command == dyncfg.CommandRemove && delta.before != nil && delta.before.Identity != delta.after.Identity {
+				delta.after.retireRevision(delta.before.Identity, wire.revision)
+			} else {
+				r.revision = wire.revision
+			}
+			switch reply.command {
+			case dyncfg.CommandDisable:
+				r.policy = "disabled"
+			case dyncfg.CommandUpdate, dyncfg.CommandEnable:
+				r.disposition = restoreAdopted
+			}
+			if reply.command != dyncfg.CommandAdd && reply.command != dyncfg.CommandRemove && !r.blocked() && !delta.after.unlisted() {
+				r.selection = ""
+			}
+		}
 		commit, err := dcjc.prepareCandidateCommit(delta, reply.retainedCandidate, reply.restart)
 		if err != nil {
 			return nil, err
@@ -282,8 +299,7 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 			}
 			quarantined.postimage = postimage
 			if postimage != nil {
-				config := blocked.Decision.Binding.Config
-				quarantined.cleanup = dcjc.configCreateCleanup(*postimage, config.SourceType(), config.Source(), dcjc.configType(dcjc.modules[config.Module()]))
+				quarantined.cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, blocked)
 			}
 			quarantined.afterApply = composeAfterApply(commit, quarantined.afterApply)
 		}
@@ -414,7 +430,6 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 	cleanup := plan.failedCleanup
 	reply := plan.reply(failure)
 	if removed {
-		cleanup = plan.removedCleanup
 		reply.status = ""
 	} else {
 		postimage = &plan.postimage
@@ -438,6 +453,9 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 		}
 		delta.resolution = admission.resolution
 		reply.candidate = delta
+	}
+	if removed {
+		cleanup = dcjc.unlistCleanup(reply.candidate)
 	}
 	var afterApply func()
 	if plan.afterApply != nil {
@@ -471,7 +489,6 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 type probeFailurePlan struct {
 	postimage        dyncfg.GraphConfig                   // graph postimage to commit as StatusFailed
 	failedCleanup    lifecycle.TaskCleanup                // protocol cleanup for the failed status
-	removedCleanup   lifecycle.TaskCleanup                // preparation only: cleanup when a plain stock job is removed
 	reply            func(*autoDetectionFailure) jobReply // reply intent of the adopted failure
 	afterApply       func(*autoDetectionFailure)          // side effect (retry scheduling) after apply
 	removePlainStock bool                                 // preparation only: remove a stock job on an unclassified failure

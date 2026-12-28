@@ -3,88 +3,66 @@
 package openvpn
 
 import (
-	"fmt"
-	"time"
+	"context"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
-	var err error
-
-	if err := c.client.Connect(); err != nil {
-		return nil, err
+func (c *Collector) check(ctx context.Context) error {
+	client, err := c.connect(ctx)
+	if err != nil {
+		return err
 	}
-	defer func() { _ = c.client.Disconnect() }()
+	defer client.disconnect()
 
-	mx := make(map[string]int64)
-
-	if err = c.collectLoadStats(mx); err != nil {
-		return nil, err
-	}
-
-	if c.perUserMatcher != nil {
-		if err = c.collectUsers(mx); err != nil {
-			return nil, err
-		}
-	}
-
-	return mx, nil
-}
-
-func (c *Collector) collectLoadStats(mx map[string]int64) error {
-	stats, err := c.client.LoadStats()
+	version, err := client.queryVersion()
 	if err != nil {
 		return err
 	}
 
-	mx["clients"] = stats.NumOfClients
-	mx["bytes_in"] = stats.BytesIn
-	mx["bytes_out"] = stats.BytesOut
-	return nil
+	c.Infof("connected to %s", version)
+	return ctx.Err()
 }
 
-func (c *Collector) collectUsers(mx map[string]int64) error {
-	users, err := c.client.Users()
+func (c *Collector) collect(ctx context.Context) error {
+	client, err := c.connect(ctx)
 	if err != nil {
 		return err
 	}
+	defer client.disconnect()
 
-	now := time.Now().Unix()
-	var name string
-
-	for _, user := range users {
-		if user.Username == "UNDEF" {
-			name = user.CommonName
-		} else {
-			name = user.Username
-		}
-
-		if !c.perUserMatcher.MatchString(name) {
-			continue
-		}
-		if !c.collectedUsers[name] {
-			c.collectedUsers[name] = true
-			if err := c.addUserCharts(name); err != nil {
-				c.Warning(err)
-			}
-		}
-		mx[name+"_bytes_received"] = user.BytesReceived
-		mx[name+"_bytes_sent"] = user.BytesSent
-		mx[name+"_connection_time"] = now - user.ConnectedSince
+	stats, err := client.queryLoadStats()
+	if err != nil {
+		return err
 	}
-	return nil
+	c.metrics.writeLoadStats(stats)
+
+	if c.userMatcher != nil {
+		status, err := client.queryStatus()
+		if err != nil {
+			return err
+		}
+		c.writeUserMetrics(status)
+	}
+	return ctx.Err()
 }
 
-func (c *Collector) addUserCharts(userName string) error {
-	cs := userCharts.Copy()
-
-	for _, chart := range *cs {
-		chart.ID = fmt.Sprintf(chart.ID, userName)
-		chart.Fam = fmt.Sprintf(chart.Fam, userName)
-
-		for _, dim := range chart.Dims {
-			dim.ID = fmt.Sprintf(dim.ID, userName)
-		}
-		chart.MarkNotCreated()
+// connect opens a connection for one poll. OpenVPN serves one management client at a time, so a connection that stays
+// open would lock out the other tools.
+func (c *Collector) connect(ctx context.Context) (*managementClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return c.charts.Add(*cs...)
+	client := newManagementClient(c.Config)
+	if err := client.connect(); err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
+// writeUserMetrics writes the sessions of the selected users. If a user has several, the last one stays.
+func (c *Collector) writeUserMetrics(status *serverStatus) {
+	for _, session := range status.sessions {
+		if c.userMatcher.MatchString(session.user) {
+			c.metrics.writeUserSession(session, status.time)
+		}
+	}
 }

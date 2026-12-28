@@ -4,6 +4,7 @@ package activemq
 
 import (
 	"context"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,330 +13,284 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netdata/netdata/go/plugins/pkg/web"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-var (
-	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
-	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
-)
-
-func Test_testDataIsValid(t *testing.T) {
-	for name, data := range map[string][]byte{
-		"dataConfigJSON": dataConfigJSON,
-		"dataConfigYAML": dataConfigYAML,
-	} {
-		require.NotNil(t, data, name)
-
-	}
-}
-
 func TestCollector_ConfigurationSerialize(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+	collecttest.TestConfigurationSerialize(t, New(),
+		readFile(t, "testdata/config.json"), readFile(t, "testdata/config.yaml"))
 }
-
-var (
-	queuesData = []string{
-		`<queues>
-<queue name="sandra">
-<stats size="1" consumerCount="1" enqueueCount="2" dequeueCount="1"/>
-<feed>
-<atom>queueBrowse/sandra?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/sandra?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-<queue name="Test">
-<stats size="1" consumerCount="1" enqueueCount="2" dequeueCount="1"/>
-<feed>
-<atom>queueBrowse/Test?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/Test?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-</queues>`,
-		`<queues>
-<queue name="sandra">
-<stats size="2" consumerCount="2" enqueueCount="3" dequeueCount="2"/>
-<feed>
-<atom>queueBrowse/sandra?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/sandra?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-<queue name="Test">
-<stats size="2" consumerCount="2" enqueueCount="3" dequeueCount="2"/>
-<feed>
-<atom>queueBrowse/Test?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/Test?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-<queue name="Test2">
-<stats size="0" consumerCount="0" enqueueCount="0" dequeueCount="0"/>
-<feed>
-<atom>queueBrowse/Test?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/Test?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-</queues>`,
-		`<queues>
-<queue name="sandra">
-<stats size="3" consumerCount="3" enqueueCount="4" dequeueCount="3"/>
-<feed>
-<atom>queueBrowse/sandra?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/sandra?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-<queue name="Test">
-<stats size="3" consumerCount="3" enqueueCount="4" dequeueCount="3"/>
-<feed>
-<atom>queueBrowse/Test?view=rss&amp;feedType=atom_1.0</atom>
-<rss>queueBrowse/Test?view=rss&amp;feedType=rss_2.0</rss>
-</feed>
-</queue>
-</queues>`,
-	}
-
-	topicsData = []string{
-		`<topics>
-<topic name="ActiveMQ.Advisory.MasterBroker ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="AAA ">
-<stats size="1" consumerCount="1" enqueueCount="2" dequeueCount="1"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Topic ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Queue ">
-<stats size="0" consumerCount="0" enqueueCount="2" dequeueCount="0"/>
-</topic>
-<topic name="AAAA ">
-<stats size="1" consumerCount="1" enqueueCount="2" dequeueCount="1"/>
-</topic>
-</topics>`,
-		`<topics>
-<topic name="ActiveMQ.Advisory.MasterBroker ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="AAA ">
-<stats size="2" consumerCount="2" enqueueCount="3" dequeueCount="2"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Topic ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Queue ">
-<stats size="0" consumerCount="0" enqueueCount="2" dequeueCount="0"/>
-</topic>
-<topic name="AAAA ">
-<stats size="2" consumerCount="2" enqueueCount="3" dequeueCount="2"/>
-</topic>
-<topic name="BBB ">
-<stats size="1" consumerCount="1" enqueueCount="2" dequeueCount="1"/>
-</topic>
-</topics>`,
-		`<topics>
-<topic name="ActiveMQ.Advisory.MasterBroker ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="AAA ">
-<stats size="3" consumerCount="3" enqueueCount="4" dequeueCount="3"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Topic ">
-<stats size="0" consumerCount="0" enqueueCount="1" dequeueCount="0"/>
-</topic>
-<topic name="ActiveMQ.Advisory.Queue ">
-<stats size="0" consumerCount="0" enqueueCount="2" dequeueCount="0"/>
-</topic>
-<topic name="AAAA ">
-<stats size="3" consumerCount="3" enqueueCount="4" dequeueCount="3"/>
-</topic>
-</topics>`,
-	}
-)
 
 func TestCollector_Init(t *testing.T) {
-	collr := New()
+	tests := map[string]struct {
+		prepare func(*Collector)
+		wantErr string
+	}{
+		"default config": {},
+		"missing URL": {
+			prepare: func(c *Collector) { c.URL = "" },
+			wantErr: "config validation: 'url' not set",
+		},
+		"URL without scheme": {
+			prepare: func(c *Collector) { c.URL = "127.0.0.1:8161" },
+			wantErr: "config validation: the URL cannot be parsed",
+		},
+		"missing Web Console path": {
+			prepare: func(c *Collector) { c.Webadmin = "" },
+			wantErr: "config validation: 'webadmin' not set",
+		},
+		"negative queue limit": {
+			prepare: func(c *Collector) { c.MaxQueues = -1 },
+			wantErr: "config validation: 'max_queues' must not be negative",
+		},
+		"negative topic limit": {
+			prepare: func(c *Collector) { c.MaxTopics = -1 },
+			wantErr: "config validation: 'max_topics' must not be negative",
+		},
+		"invalid queues filter": {
+			prepare: func(c *Collector) { c.QueuesFilter = `ab\` },
+			wantErr: "init queues filter",
+		},
+		"invalid topics filter": {
+			prepare: func(c *Collector) { c.TopicsFilter = `ab\` },
+			wantErr: "init topics filter",
+		},
+		"missing TLS CA": {
+			prepare: func(c *Collector) { c.TLSCA = "testdata/missing.pem" },
+			wantErr: "init HTTP client",
+		},
+	}
 
-	// NG case
-	collr.Webadmin = ""
-	assert.Error(t, collr.Init(context.Background()))
-
-	// OK case
-	collr.Webadmin = "webadmin"
-	assert.NoError(t, collr.Init(context.Background()))
-	assert.NotNil(t, collr.apiClient)
-}
-
-func TestCollector_Check(t *testing.T) {
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/webadmin/xml/queues.jsp":
-					_, _ = w.Write([]byte(queuesData[0]))
-				case "/webadmin/xml/topics.jsp":
-					_, _ = w.Write([]byte(topicsData[0]))
-				}
-			}))
-	defer ts.Close()
-
-	collr := New()
-	collr.HTTPConfig.RequestConfig = web.RequestConfig{URL: ts.URL}
-	collr.Webadmin = "webadmin"
-
-	require.NoError(t, collr.Init(context.Background()))
-	require.NoError(t, collr.Check(context.Background()))
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
-}
-
-func TestCollector_Cleanup(t *testing.T) {
-	New().Cleanup(context.Background())
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			if test.prepare != nil {
+				test.prepare(c)
+			}
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				assert.ErrorContains(t, err, test.wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			c.Cleanup(t.Context())
+		})
+	}
 }
 
 func TestCollector_Collect(t *testing.T) {
-	var collectNum int
-	getQueues := func() string { return queuesData[collectNum] }
-	getTopics := func() string { return topicsData[collectNum] }
+	activemq := &testActiveMQ{
+		queues: readFile(t, "testdata/v6.2.0/queues.xml"),
+		topics: readFile(t, "testdata/v6.2.0/topics.xml"),
+	}
+	c := newTestCollector(t, activemq)
 
-	ts := httptest.NewServer(
-		http.HandlerFunc(
-			func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/webadmin/xml/queues.jsp":
-					_, _ = w.Write([]byte(getQueues()))
-				case "/webadmin/xml/topics.jsp":
-					_, _ = w.Write([]byte(getTopics()))
-				}
-			}))
-	defer ts.Close()
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq)
+	assert.Empty(t, c.queues.tracked)
 
-	collr := New()
-	collr.HTTPConfig.RequestConfig = web.RequestConfig{URL: ts.URL}
-	collr.Webadmin = "webadmin"
+	got, err := collecttest.CollectScalarSeries(c)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]float64{
+		`enqueued{destination_name="orders.eu",destination_type="queue"}`:    8,
+		`dequeued{destination_name="orders.eu",destination_type="queue"}`:    8,
+		`unprocessed{destination_name="orders.eu",destination_type="queue"}`: 0,
+		`consumers{destination_name="orders.eu",destination_type="queue"}`:   1,
 
-	require.NoError(t, collr.Init(context.Background()))
-	require.NoError(t, collr.Check(context.Background()))
+		`enqueued{destination_name="reports & <exports>",destination_type="queue"}`:    5,
+		`dequeued{destination_name="reports & <exports>",destination_type="queue"}`:    0,
+		`unprocessed{destination_name="reports & <exports>",destination_type="queue"}`: 5,
+		`consumers{destination_name="reports & <exports>",destination_type="queue"}`:   0,
 
-	cases := []struct {
-		expected  map[string]int64
-		numQueues int
-		numTopics int
-		numCharts int
+		`enqueued{destination_name="prices",destination_type="topic"}`:    8,
+		`dequeued{destination_name="prices",destination_type="topic"}`:    3,
+		`unprocessed{destination_name="prices",destination_type="topic"}`: 5,
+		`consumers{destination_name="prices",destination_type="topic"}`:   1,
+	}, got)
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_Errors(t *testing.T) {
+	const nothingToMonitor = "no queues or topics to monitor; " +
+		"check that ActiveMQ has them and that the filters accept them"
+
+	tests := map[string]struct {
+		activemq   testActiveMQ
+		prepare    func(*Collector)
+		wantErr    string
+		wantPublic string
+		checkOnly  bool // the job keeps running when this happens later
 	}{
-		{
-			expected: map[string]int64{
-				"queues_sandra_consumers":   1,
-				"queues_sandra_dequeued":    1,
-				"queues_Test_enqueued":      2,
-				"queues_Test_unprocessed":   1,
-				"topics_AAA_dequeued":       1,
-				"topics_AAAA_unprocessed":   1,
-				"queues_Test_dequeued":      1,
-				"topics_AAA_enqueued":       2,
-				"topics_AAA_unprocessed":    1,
-				"topics_AAAA_consumers":     1,
-				"topics_AAAA_dequeued":      1,
-				"queues_Test_consumers":     1,
-				"queues_sandra_enqueued":    2,
-				"queues_sandra_unprocessed": 1,
-				"topics_AAA_consumers":      1,
-				"topics_AAAA_enqueued":      2,
+		"no queues or topics": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t),
+				topics: topicsXML(t),
 			},
-			numQueues: 2,
-			numTopics: 2,
-			numCharts: 12,
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
 		},
-		{
-			expected: map[string]int64{
-				"queues_sandra_enqueued":    3,
-				"queues_Test_enqueued":      3,
-				"queues_Test_unprocessed":   1,
-				"queues_Test2_dequeued":     0,
-				"topics_BBB_enqueued":       2,
-				"queues_sandra_dequeued":    2,
-				"queues_sandra_unprocessed": 1,
-				"queues_Test2_enqueued":     0,
-				"topics_AAAA_enqueued":      3,
-				"topics_AAAA_dequeued":      2,
-				"topics_BBB_unprocessed":    1,
-				"topics_AAA_dequeued":       2,
-				"topics_AAAA_unprocessed":   1,
-				"queues_Test_consumers":     2,
-				"queues_Test_dequeued":      2,
-				"queues_Test2_consumers":    0,
-				"queues_Test2_unprocessed":  0,
-				"topics_AAA_consumers":      2,
-				"topics_AAA_enqueued":       3,
-				"topics_BBB_dequeued":       1,
-				"queues_sandra_consumers":   2,
-				"topics_AAA_unprocessed":    1,
-				"topics_AAAA_consumers":     2,
-				"topics_BBB_consumers":      1,
+		"only advisory topics": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t),
+				topics: topicsXML(t, "ActiveMQ.Advisory.MasterBroker"),
 			},
-			numQueues: 3,
-			numTopics: 3,
-			numCharts: 18,
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
 		},
-		{
-			expected: map[string]int64{
-				"queues_sandra_unprocessed": 1,
-				"queues_Test_unprocessed":   1,
-				"queues_sandra_consumers":   3,
-				"topics_AAAA_enqueued":      4,
-				"queues_sandra_dequeued":    3,
-				"queues_Test_consumers":     3,
-				"queues_Test_enqueued":      4,
-				"queues_Test_dequeued":      3,
-				"topics_AAA_consumers":      3,
-				"topics_AAA_unprocessed":    1,
-				"topics_AAAA_consumers":     3,
-				"topics_AAAA_unprocessed":   1,
-				"queues_sandra_enqueued":    4,
-				"topics_AAA_enqueued":       4,
-				"topics_AAA_dequeued":       3,
-				"topics_AAAA_dequeued":      3,
+		"filters accept nothing": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: topicsXML(t, "prices"),
 			},
-			numQueues: 2,
-			numTopics: 2,
-			numCharts: 18,
+			prepare:    func(c *Collector) { c.QueuesFilter, c.TopicsFilter = "!*", "orders" },
+			wantErr:    nothingToMonitor,
+			wantPublic: nothingToMonitor,
+			checkOnly:  true,
+		},
+		"wrong login": {
+			activemq: testActiveMQ{
+				statusCode: http.StatusUnauthorized,
+			},
+			wantErr:    "returned HTTP status code: 401",
+			wantPublic: "ActiveMQ rejected the login; check the username and password",
+		},
+		"user without a role": {
+			activemq: testActiveMQ{
+				statusCode: http.StatusForbidden,
+			},
+			wantErr:    "returned HTTP status code: 403",
+			wantPublic: "ActiveMQ denied access; check that the user has a role for the Web Console",
+		},
+		"wrong Web Console path": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: topicsXML(t, "prices"),
+			},
+			prepare:    func(c *Collector) { c.Webadmin = "console" },
+			wantErr:    "returned HTTP status code: 404",
+			wantPublic: "ActiveMQ Web Console not found; check the URL and the 'webadmin' path",
+		},
+		"queues page of another application": {
+			activemq: testActiveMQ{
+				queues: []byte("<html></html>"),
+				topics: topicsXML(t, "prices"),
+			},
+			wantErr: "expected element type <queues>",
+		},
+		"incomplete topics page": {
+			activemq: testActiveMQ{
+				queues: queuesXML(t, "orders"),
+				topics: []byte("<topics>"),
+			},
+			wantErr: "error on parsing response",
 		},
 	}
 
-	for _, c := range cases {
-		require.Equal(t, c.expected, collr.Collect(context.Background()))
-		assert.Len(t, collr.activeQueues, c.numQueues)
-		assert.Len(t, collr.activeTopics, c.numTopics)
-		assert.Len(t, *collr.charts, c.numCharts)
-		collectNum++
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCollector(t, &test.activemq, test.prepare)
+
+			err := c.Check(t.Context())
+			require.ErrorContains(t, err, test.wantErr)
+			public, _ := dyncfg.PublicMessage(err)
+			assert.Equal(t, test.wantPublic, public)
+
+			series, err := collecttest.CollectScalarSeries(c)
+			assert.Empty(t, series)
+			if test.checkOnly {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, test.wantErr)
+			}
+		})
 	}
 }
 
-func TestCollector_404(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(404)
-	}))
-	defer ts.Close()
-
-	collr := New()
-	collr.Webadmin = "webadmin"
-	collr.HTTPConfig.RequestConfig = web.RequestConfig{URL: ts.URL}
-
-	require.NoError(t, collr.Init(context.Background()))
-	assert.Error(t, collr.Check(context.Background()))
+func TestCollector_CanceledRequest(t *testing.T) {
+	c := newTestCollector(t, &testActiveMQ{
+		queues: queuesXML(t, "orders"),
+		topics: topicsXML(t),
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.ErrorIs(t, c.Check(ctx), context.Canceled)
+	assert.ErrorIs(t, c.Collect(ctx), context.Canceled)
 }
 
-func TestCollector_InvalidData(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("hello and goodbye!"))
-	}))
-	defer ts.Close()
+func readFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return data
+}
 
-	collr := New()
-	collr.Webadmin = "webadmin"
-	collr.HTTPConfig.RequestConfig = web.RequestConfig{URL: ts.URL}
+func queuesXML(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var page queuesPage
+	for _, name := range names {
+		page.Items = append(page.Items, destination{
+			Name: name,
+		})
+	}
+	return marshalXML(t, page)
+}
 
-	require.NoError(t, collr.Init(context.Background()))
-	assert.Error(t, collr.Check(context.Background()))
+// topicsXML adds a space to the end of each name, as ActiveMQ does.
+func topicsXML(t *testing.T, names ...string) []byte {
+	t.Helper()
+	var page topicsPage
+	for _, name := range names {
+		page.Items = append(page.Items, destination{
+			Name: name + " ",
+		})
+	}
+	return marshalXML(t, page)
+}
+
+func marshalXML(t *testing.T, page any) []byte {
+	t.Helper()
+	data, err := xml.Marshal(page)
+	require.NoError(t, err)
+	return data
+}
+
+// testActiveMQ is a server with a Web Console at the default path.
+type testActiveMQ struct {
+	queues     []byte
+	topics     []byte
+	statusCode int // the answer to every request, when set
+}
+
+func (s *testActiveMQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case s.statusCode != 0:
+		w.WriteHeader(s.statusCode)
+	case r.Method == http.MethodGet && r.RequestURI == "/admin/xml/queues.jsp":
+		_, _ = w.Write(s.queues)
+	case r.Method == http.MethodGet && r.RequestURI == "/admin/xml/topics.jsp":
+		_, _ = w.Write(s.topics)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// newTestCollector returns a collector of the server. Change the pages of the server between collections only.
+func newTestCollector(t *testing.T, activemq *testActiveMQ, prepare ...func(*Collector)) *Collector {
+	t.Helper()
+	srv := httptest.NewServer(activemq)
+	t.Cleanup(srv.Close)
+
+	c := New()
+	c.URL = srv.URL
+	for _, fn := range prepare {
+		if fn != nil {
+			fn(c)
+		}
+	}
+	require.NoError(t, c.Init(t.Context()))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	return c
 }

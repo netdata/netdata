@@ -7,9 +7,13 @@ package nsd
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +25,8 @@ var (
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
 	dataStats, _ = os.ReadFile("testdata/stats.txt")
+	// NSD 4.12.0 after a few queries. It leaves out many of the types, opcodes, classes and response codes at zero.
+	dataStats412, _ = os.ReadFile("testdata/v4.12/stats.txt")
 )
 
 func Test_testDataIsValid(t *testing.T) {
@@ -28,313 +34,270 @@ func Test_testDataIsValid(t *testing.T) {
 		"dataConfigJSON": dataConfigJSON,
 		"dataConfigYAML": dataConfigYAML,
 		"dataStats":      dataStats,
+		"dataStats412":   dataStats412,
 	} {
-		require.NotNil(t, data, name)
-
+		require.NotEmpty(t, data, name)
 	}
 }
 
-func TestCollector_Configuration(t *testing.T) {
-	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
+func TestCollector_ConfigurationSerialize(t *testing.T) {
+	collecttest.TestConfigurationSerialize(t, New(), dataConfigJSON, dataConfigYAML)
 }
 
 func TestCollector_Init(t *testing.T) {
-	tests := map[string]struct {
-		config   Config
-		wantFail bool
-	}{
-		"success with default config": {
-			wantFail: false,
-			config:   New().Config,
-		},
-	}
+	c := New()
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = test.config
+	require.NoError(t, c.Init(t.Context()))
 
-			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
-			} else {
-				assert.NoError(t, collr.Init(context.Background()))
-			}
-		})
-	}
+	assert.Equal(t, &ndsudoNSDControl{Logger: c.Logger, timeout: 2 * time.Second}, c.nsdControl)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
-	tests := map[string]struct {
-		prepare func() *Collector
-	}{
-		"not initialized exec": {
-			prepare: func() *Collector {
-				return New()
-			},
-		},
-		"after check": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOK()
-				_ = collr.Check(context.Background())
-				return collr
-			},
-		},
-		"after collect": {
-			prepare: func() *Collector {
-				collr := New()
-				collr.exec = prepareMockOK()
-				_ = collr.Collect(context.Background())
-				return collr
-			},
-		},
-	}
+	c := New()
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := test.prepare()
-
-			assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-		})
-	}
-}
-
-func TestCollector_Charts(t *testing.T) {
-	assert.NotNil(t, New().Charts())
+	require.NoError(t, c.Init(t.Context()))
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
+	assert.NotPanics(t, func() { c.Cleanup(t.Context()) })
 }
 
 func TestCollector_Check(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockNsdControl
-		wantFail    bool
+		nsdControl mockNSDControl
+		wantErr    error
 	}{
-		"success case": {
-			prepareMock: prepareMockOK,
-			wantFail:    false,
+		"NSD 4.12": {
+			nsdControl: mockNSDControl{
+				output: dataStats412,
+			},
 		},
-		"error on stats call": {
-			prepareMock: prepareMockErrOnStats,
-			wantFail:    true,
+		"nsd-control fails": {
+			nsdControl: mockNSDControl{
+				err: errNSDControl,
+			},
+			wantErr: errNSDControl,
 		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantFail:    true,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantFail:    true,
+		"no known statistics": {
+			nsdControl: mockNSDControl{
+				output: []byte("server0.queries=1\n"),
+			},
+			wantErr: errNoStats,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
+			c := New()
+			c.nsdControl = &test.nsdControl
 
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
+			err := c.Check(t.Context())
+
+			if test.wantErr != nil {
+				assert.ErrorIs(t, err, test.wantErr)
 			} else {
-				assert.NoError(t, collr.Check(context.Background()))
+				assert.NoError(t, err)
 			}
+			assert.Zero(t, c.MetricStore().Read().CollectMeta().LastAttemptSeq, "Check must not write metrics")
 		})
 	}
 }
 
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
-		prepareMock func() *mockNsdControl
-		wantMetrics map[string]int64
+		output []byte
+		want   map[string]float64
 	}{
-		"success case": {
-			prepareMock: prepareMockOK,
-			wantMetrics: map[string]int64{
-				"num.answer_wo_aa":    1,
-				"num.class.CH":        0,
-				"num.class.CS":        0,
-				"num.class.HS":        0,
-				"num.class.IN":        1,
-				"num.dropped":         1,
-				"num.edns":            1,
-				"num.ednserr":         1,
-				"num.opcode.IQUERY":   0,
-				"num.opcode.NOTIFY":   0,
-				"num.opcode.OTHER":    0,
-				"num.opcode.QUERY":    1,
-				"num.opcode.STATUS":   0,
-				"num.opcode.UPDATE":   0,
-				"num.queries":         1,
-				"num.raxfr":           1,
-				"num.rcode.BADVERS":   0,
-				"num.rcode.FORMERR":   1,
-				"num.rcode.NOERROR":   1,
-				"num.rcode.NOTAUTH":   0,
-				"num.rcode.NOTIMP":    1,
-				"num.rcode.NOTZONE":   0,
-				"num.rcode.NXDOMAIN":  1,
-				"num.rcode.NXRRSET":   0,
-				"num.rcode.RCODE11":   0,
-				"num.rcode.RCODE12":   0,
-				"num.rcode.RCODE13":   0,
-				"num.rcode.RCODE14":   0,
-				"num.rcode.RCODE15":   0,
-				"num.rcode.REFUSED":   1,
-				"num.rcode.SERVFAIL":  1,
-				"num.rcode.YXDOMAIN":  1,
-				"num.rcode.YXRRSET":   0,
-				"num.rixfr":           1,
-				"num.rxerr":           1,
-				"num.tcp":             1,
-				"num.tcp6":            1,
-				"num.tls":             1,
-				"num.tls6":            1,
-				"num.truncated":       1,
-				"num.txerr":           1,
-				"num.type.A":          1,
-				"num.type.AAAA":       1,
-				"num.type.AFSDB":      1,
-				"num.type.APL":        1,
-				"num.type.AVC":        0,
-				"num.type.CAA":        0,
-				"num.type.CDNSKEY":    1,
-				"num.type.CDS":        1,
-				"num.type.CERT":       1,
-				"num.type.CNAME":      1,
-				"num.type.CSYNC":      1,
-				"num.type.DHCID":      1,
-				"num.type.DLV":        0,
-				"num.type.DNAME":      1,
-				"num.type.DNSKEY":     1,
-				"num.type.DS":         1,
-				"num.type.EUI48":      1,
-				"num.type.EUI64":      1,
-				"num.type.HINFO":      1,
-				"num.type.HTTPS":      1,
-				"num.type.IPSECKEY":   1,
-				"num.type.ISDN":       1,
-				"num.type.KEY":        1,
-				"num.type.KX":         1,
-				"num.type.L32":        1,
-				"num.type.L64":        1,
-				"num.type.LOC":        1,
-				"num.type.LP":         1,
-				"num.type.MB":         1,
-				"num.type.MD":         1,
-				"num.type.MF":         1,
-				"num.type.MG":         1,
-				"num.type.MINFO":      1,
-				"num.type.MR":         1,
-				"num.type.MX":         1,
-				"num.type.NAPTR":      1,
-				"num.type.NID":        1,
-				"num.type.NS":         1,
-				"num.type.NSAP":       1,
-				"num.type.NSEC":       1,
-				"num.type.NSEC3":      1,
-				"num.type.NSEC3PARAM": 1,
-				"num.type.NULL":       1,
-				"num.type.NXT":        1,
-				"num.type.OPENPGPKEY": 1,
-				"num.type.OPT":        1,
-				"num.type.PTR":        1,
-				"num.type.PX":         1,
-				"num.type.RP":         1,
-				"num.type.RRSIG":      1,
-				"num.type.RT":         1,
-				"num.type.SIG":        1,
-				"num.type.SMIMEA":     1,
-				"num.type.SOA":        1,
-				"num.type.SPF":        1,
-				"num.type.SRV":        1,
-				"num.type.SSHFP":      1,
-				"num.type.SVCB":       1,
-				"num.type.TLSA":       1,
-				"num.type.TXT":        1,
-				"num.type.TYPE252":    0,
-				"num.type.TYPE255":    0,
-				"num.type.URI":        0,
-				"num.type.WKS":        1,
-				"num.type.X25":        1,
-				"num.type.ZONEMD":     1,
-				"num.udp":             1,
-				"num.udp6":            1,
-				"server0.queries":     1,
-				"size.config.disk":    1,
-				"size.config.mem":     1064,
-				"size.db.disk":        576,
-				"size.db.mem":         920,
-				"size.xfrd.mem":       1160464,
-				"time.boot":           556,
-				"zone.master":         1,
-				"zone.slave":          1,
+		"NSD 4.12": {
+			output: dataStats412,
+			want: map[string]float64{
+				"server_num_queries":    17,
+				"server_num_udp":        14,
+				"server_num_udp6":       0,
+				"server_num_tcp":        3,
+				"server_num_tcp6":       0,
+				"server_num_tls":        0,
+				"server_num_tls6":       0,
+				"server_num_rxerr":      0,
+				"server_num_txerr":      0,
+				"server_num_dropped":    0,
+				"server_num_raxfr":      1,
+				"server_num_rixfr":      1,
+				"server_zone_master":    1,
+				"server_zone_slave":     0,
+				"server_size_db_disk":   0,
+				"server_size_db_mem":    2376,
+				"server_size_xfrd_mem":  1162744,
+				"server_time_boot":      1.493552,
+				"query_type_A":          5,
+				"query_type_AAAA":       3,
+				"query_type_MX":         1,
+				"query_type_NS":         1,
+				"query_type_SOA":        2,
+				"query_type_TXT":        1,
+				"query_type_TYPE252":    1,
+				"query_type_TYPE255":    1,
+				"query_opcode_QUERY":    16,
+				"query_opcode_NOTIFY":   1,
+				"query_class_IN":        16,
+				"query_class_CH":        1,
+				"answer_rcode_NOERROR":  14,
+				"answer_rcode_NXDOMAIN": 1,
+				"answer_rcode_REFUSED":  2,
 			},
 		},
-		"error on lvs report call": {
-			prepareMock: prepareMockErrOnStats,
-			wantMetrics: nil,
-		},
-		"empty response": {
-			prepareMock: prepareMockEmptyResponse,
-			wantMetrics: nil,
-		},
-		"unexpected response": {
-			prepareMock: prepareMockUnexpectedResponse,
-			wantMetrics: nil,
+		// The server fields that the reply does not have are gaps, not zeros.
+		"partial reply": {
+			output: []byte("num.queries=17\nnum.type.A=17\n"),
+			want: map[string]float64{
+				"server_num_queries": 17,
+				"query_type_A":       17,
+			},
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr := New()
-			mock := test.prepareMock()
-			collr.exec = mock
-
-			mx := collr.Collect(context.Background())
-
-			assert.Equal(t, test.wantMetrics, mx)
-
-			if len(test.wantMetrics) > 0 {
-				assert.Len(t, *collr.Charts(), len(charts))
-				collecttest.TestMetricsHasAllChartsDims(t, collr.Charts(), mx)
+			c := New()
+			c.nsdControl = &mockNSDControl{
+				output: test.output,
 			}
+
+			got, err := collectValues(c)
+			require.NoError(t, err)
+
+			assert.Equal(t, test.want, got)
 		})
 	}
 }
 
-func prepareMockOK() *mockNsdControl {
-	return &mockNsdControl{
-		dataStats: dataStats,
+func TestCollector_ChartCoverage(t *testing.T) {
+	c := New()
+	c.nsdControl = &mockNSDControl{
+		output: dataStats,
+	}
+	_, err := collectValues(c)
+	require.NoError(t, err)
+
+	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+}
+
+// NSD stops printing some counters when they are zero, for example after `nsd-control stats` resets them.
+func TestCollector_CounterMissingAfterReset(t *testing.T) {
+	c := New()
+	c.nsdControl = &mockNSDControl{
+		output: []byte("num.queries=5\nnum.opcode.NOTIFY=5\n"),
+	}
+	got, err := collectValues(c)
+	require.NoError(t, err)
+	require.Equal(t, 5.0, got["query_opcode_NOTIFY"])
+
+	c.nsdControl = &mockNSDControl{
+		output: []byte("num.queries=0\n"),
+	}
+	_, err = collectValues(c)
+	require.NoError(t, err)
+
+	value, ok := c.MetricStore().Read(metrix.ReadFlatten()).Value("query_opcode_NOTIFY", metrix.Labels{
+		metrix.MeasureSetFieldLabel: "NOTIFY",
+	})
+	assert.True(t, ok)
+	assert.Zero(t, value)
+}
+
+func TestCollector_CollectFailure(t *testing.T) {
+	tests := map[string]struct {
+		nsdControl mockNSDControl
+		wantErr    error
+	}{
+		"nsd-control fails": {
+			nsdControl: mockNSDControl{
+				err: errNSDControl,
+			},
+			wantErr: errNSDControl,
+		},
+		"no known statistics": {
+			nsdControl: mockNSDControl{
+				output: []byte("num.queries=invalid\n"),
+			},
+			wantErr: errNoStats,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			c.nsdControl = &mockNSDControl{
+				output: dataStats412,
+			}
+			_, err := collectValues(c)
+			require.NoError(t, err)
+
+			c.nsdControl = &test.nsdControl
+			_, err = collectValues(c)
+
+			assert.ErrorIs(t, err, test.wantErr)
+			meta := c.MetricStore().Read().CollectMeta()
+			assert.Equal(t, metrix.CollectStatusFailed, meta.LastAttemptStatus)
+			assert.EqualValues(t, 1, meta.LastSuccessSeq)
+
+			c.nsdControl = &mockNSDControl{
+				output: []byte("num.queries=42\n"),
+			}
+			got, err := collectValues(c)
+			require.NoError(t, err)
+			assert.Equal(t, 42.0, got["server_num_queries"])
+		})
 	}
 }
 
-func prepareMockErrOnStats() *mockNsdControl {
-	return &mockNsdControl{
-		errOnStatus: true,
+func TestCollector_ContextCanceledDuringCommand(t *testing.T) {
+	tests := map[string]func(*Collector, context.Context) error{
+		"check":   (*Collector).Check,
+		"collect": (*Collector).Collect,
+	}
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := New()
+			c.nsdControl = &mockNSDControl{
+				output: dataStats412,
+				onRun:  cancel,
+			}
+
+			assert.ErrorIs(t, run(c, ctx), context.Canceled)
+		})
 	}
 }
 
-func prepareMockEmptyResponse() *mockNsdControl {
-	return &mockNsdControl{}
-}
-
-func prepareMockUnexpectedResponse() *mockNsdControl {
-	return &mockNsdControl{
-		dataStats: []byte(`
-Lorem ipsum dolor sit amet, consectetur adipiscing elit.
-Nulla malesuada erat id magna mattis, eu viverra tellus rhoncus.
-Fusce et felis pulvinar, posuere sem non, porttitor eros.
-`),
+// collectValues runs one collection and returns the stored values by metric name. It leaves out gaps and the zeros of
+// the types, opcodes, classes and response codes.
+func collectValues(c *Collector) (map[string]float64, error) {
+	if _, err := collecttest.CollectScalarSeries(c); err != nil {
+		return nil, err
 	}
+	values := make(map[string]float64)
+	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
+		if math.IsNaN(value) || (value == 0 && !strings.HasPrefix(name, "server_")) {
+			return
+		}
+		values[name] = value
+	})
+	return values, nil
 }
 
-type mockNsdControl struct {
-	errOnStatus bool
-	dataStats   []byte
+var errNSDControl = errors.New("nsd-control failed")
+
+type mockNSDControl struct {
+	output []byte
+	err    error
+	onRun  func()
 }
 
-func (m *mockNsdControl) stats() ([]byte, error) {
-	if m.errOnStatus {
-		return nil, errors.New("mock.status() error")
+func (m *mockNSDControl) stats() ([]byte, error) {
+	if m.onRun != nil {
+		m.onRun()
 	}
-	return m.dataStats, nil
+	return m.output, m.err
 }

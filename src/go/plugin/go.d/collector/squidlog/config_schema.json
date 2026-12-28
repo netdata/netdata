@@ -4,42 +4,47 @@
     "title": "Squid log collector configuration.",
     "type": "object",
     "properties": {
+      "path": {
+        "title": "Log file",
+        "description": "Path of the access log. If it is a glob pattern, Netdata reads the last matching file in alphabetical order.",
+        "type": "string",
+        "default": "/var/log/squid/access.log"
+      },
+      "exclude_path": {
+        "title": "Excluded files",
+        "description": "Glob pattern of files to skip when `path` is a pattern too. It must match the whole path of a file.",
+        "type": "string",
+        "default": "*.gz"
+      },
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
-      "path": {
-        "title": "Log file",
-        "description": "The file path to the Squid server log file.",
-        "type": "string",
-        "default": "/var/log/squid/access.log",
-        "pattern": "^$|^/"
-      },
-      "exclude_path": {
-        "title": "Exclude path",
-        "description": "Pattern to exclude log files.",
-        "type": "string",
-        "default": "*.gz"
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial log check when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       },
       "log_type": {
-        "title": "Log parser",
-        "description": "Type of parser to use for parsing the Squid server log file.",
+        "title": "Log format",
+        "description": "Format of the log lines. The native format of Squid is `csv`.",
         "type": "string",
         "enum": [
           "csv",
-          "regexp",
           "json",
-          "ltsv"
+          "ltsv",
+          "regexp"
         ],
         "default": "csv"
       }
     },
     "required": [
-      "path",
-      "log_type"
+      "path"
     ],
     "dependencies": {
       "log_type": {
@@ -50,8 +55,8 @@
                 "const": "csv"
               },
               "csv_config": {
-                "title": "CSV parser configuration",
-                "description": "Settings of the CSV log parser, used when the log type is `csv`.",
+                "title": "CSV",
+                "description": "Lines with fields separated by one character. The defaults are for the native format of Squid.",
                 "type": [
                   "object",
                   "null"
@@ -59,20 +64,31 @@
                 "properties": {
                   "format": {
                     "title": "Format",
-                    "description": "Log format.",
+                    "description": "Known fields of a line in their order, with `-` for each field to skip.",
                     "type": "string",
-                    "default": "$remote_addr - - [$time_local] \"$request\" $status $body_bytes_sent"
+                    "default": "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type"
                   },
                   "delimiter": {
                     "title": "Delimiter",
-                    "description": "Delimiter used to separate fields in the log file. Default: space (' ').",
+                    "description": "Character between the fields, a space by default. Write a tab as its character code, `9`.",
                     "type": "string",
                     "default": " "
+                  },
+                  "trim_leading_space": {
+                    "title": "Trim leading spaces",
+                    "description": "Ignore spaces before a field, so that several spaces in a row separate two fields.",
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "fields_per_record": {
+                    "title": "Fields per line",
+                    "description": "Number of fields that each line must have. Zero takes it from the first line, a negative number allows any.",
+                    "type": "integer",
+                    "default": -1
                   }
                 },
                 "required": [
-                  "format",
-                  "delimiter"
+                  "format"
                 ]
               }
             },
@@ -83,40 +99,11 @@
           {
             "properties": {
               "log_type": {
-                "const": "regexp"
-              },
-              "regexp_config": {
-                "title": "Regular expression parser configuration",
-                "description": "Settings of the regular expression log parser, used when the log type is `regexp`.",
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "properties": {
-                  "pattern": {
-                    "title": "Pattern with named groups",
-                    "description": "Regular expression pattern with named groups. Use named groups for known fields.",
-                    "type": "string",
-                    "default": ""
-                  }
-                },
-                "required": [
-                  "pattern"
-                ]
-              }
-            },
-            "required": [
-              "regexp_config"
-            ]
-          },
-          {
-            "properties": {
-              "log_type": {
                 "const": "json"
               },
               "json_config": {
-                "title": "JSON parser configuration",
-                "description": "Settings of the JSON log parser, used when the log type is `json`.",
+                "title": "JSON",
+                "description": "Lines that are JSON objects.",
                 "type": [
                   "object",
                   "null"
@@ -124,7 +111,7 @@
                 "properties": {
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Known field for each key that has a different name in the log.",
                     "type": [
                       "object",
                       "null"
@@ -143,8 +130,8 @@
                 "const": "ltsv"
               },
               "ltsv_config": {
-                "title": "LTSV parser configuration",
-                "description": "Settings of the LTSV log parser, used when the log type is `ltsv`.",
+                "title": "LTSV",
+                "description": "Lines with labeled values, `label:value`, separated by tabs.",
                 "type": [
                   "object",
                   "null"
@@ -152,19 +139,19 @@
                 "properties": {
                   "field_delimiter": {
                     "title": "Field delimiter",
-                    "description": "Delimiter used to separate fields in LTSV logs. Default: tab ('\\t').",
+                    "description": "Character between the fields, a tab by default. You can also write its character code.",
                     "type": "string",
                     "default": "\t"
                   },
                   "value_delimiter": {
                     "title": "Value delimiter",
-                    "description": "Delimiter used to separate label-value pairs in LTSV logs.",
+                    "description": "Character between a label and its value.",
                     "type": "string",
                     "default": ":"
                   },
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Known field for each label that has a different name in the log.",
                     "type": [
                       "object",
                       "null"
@@ -176,27 +163,50 @@
                 }
               }
             }
+          },
+          {
+            "properties": {
+              "log_type": {
+                "const": "regexp"
+              },
+              "regexp_config": {
+                "title": "Regular expression",
+                "description": "Lines that no other format fits.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "pattern": {
+                    "title": "Pattern",
+                    "description": "Regular expression with a named group for each field to read.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              }
+            },
+            "required": [
+              "regexp_config"
+            ]
           }
         ]
       }
     }
   },
   "uiSchema": {
-    "log_type": {
-      "ui:widget": "radio",
-      "ui:options": {
-        "inline": true
-      }
-    },
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
         {
           "title": "Base",
           "fields": [
-            "update_every",
             "path",
-            "exclude_path"
+            "exclude_path",
+            "update_every",
+            "autodetection_retry"
           ]
         },
         {
@@ -204,12 +214,55 @@
           "fields": [
             "log_type",
             "csv_config",
+            "json_config",
             "ltsv_config",
-            "regexp_config",
-            "json_config"
+            "regexp_config"
           ]
         }
       ]
+    },
+    "path": {
+      "ui:help": "It is the file of the `access_log` line in `squid.conf`. Some older Debian and Ubuntu packages use `/var/log/squid3/access.log`."
+    },
+    "exclude_path": {
+      "ui:help": "Include the directory, because `*` does not match `/`. For example, `/var/log/squid/*.gz` skips the compressed logs in `/var/log/squid`."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if the log can be missing or empty when Netdata starts. Without retries, such a job stays off until you restart it."
+    },
+    "log_type": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true
+      },
+      "ui:help": "- `csv` is for the native format (`squid`), and for your own `logformat` with fields separated by spaces or another character.\n- `json` is for a `logformat` that writes JSON objects.\n- `ltsv` is for a `logformat` that writes labeled values.\n- `regexp` is for everything else, such as the `common` and `combined` formats of Squid."
+    },
+    "csv_config": {
+      "format": {
+        "ui:help": "Change it only if `squid.conf` has a `logformat` of your own. Write the names of the known fields instead of the `%` codes of Squid, each with a `$` in front.\n\nKnown fields are `resp_time`, `client_address`, `cache_code`, `http_code`, `resp_size`, `req_method`, `hier_code`, `server_address` and `mime_type`. The integration page explains them. The native format also has two pairs: `result_code` is the cache code and the HTTP code with a `/` between them, and `hierarchy` is the hierarchy code and the server address.\n\nYou can leave out fields at the end."
+      }
+    },
+    "json_config": {
+      "mapping": {
+        "additionalProperties": {
+          "ui:placeholder": "http_code"
+        },
+        "ui:help": "For example, map `status` to `http_code`. Write a nested key with dots, such as `http.status`.\n\nKnown fields are `resp_time`, `client_address`, `cache_code`, `http_code`, `resp_size`, `req_method`, `hier_code`, `server_address` and `mime_type`. The integration page explains them."
+      }
+    },
+    "ltsv_config": {
+      "mapping": {
+        "additionalProperties": {
+          "ui:placeholder": "http_code"
+        },
+        "ui:help": "For example, map `status` to `http_code`.\n\nKnown fields are `resp_time`, `client_address`, `cache_code`, `http_code`, `resp_size`, `req_method`, `hier_code`, `server_address` and `mime_type`. The integration page explains them."
+      }
+    },
+    "regexp_config": {
+      "pattern": {
+        "ui:placeholder": "^(?P<client_address>\\S+) .* (?P<http_code>\\d+) (?P<resp_size>\\d+)",
+        "ui:help": "Name the groups after the known fields. Lines that do not match count as unmatched.\n\nKnown fields are `resp_time`, `client_address`, `cache_code`, `http_code`, `resp_size`, `req_method`, `hier_code`, `server_address` and `mime_type`. The integration page explains them."
+      }
     }
   }
 }

@@ -1,0 +1,68 @@
+version: v1
+context_namespace: zfspool
+# The first group has the charts of one pool, the second the charts of one vdev. The collector copies a group for each
+# pool and vdev that zpool lists and puts its name before the chart IDs. Charts do not expire: they leave the template
+# set with their pool or vdev. A pool that ZFS cannot open stays in it, but only its health chart gets values.
+groups:
+  - metrics: [pool_health_state, pool_used_bytes, pool_free_bytes, pool_utilization, pool_fragmentation]
+    charts:
+      - id: health_state
+        context: pool_health_state
+        title: Zpool health state
+        family: health
+        units: state
+        priority: 2820
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: pool_health_state
+      - id: space_utilization
+        context: pool_space_utilization
+        title: Zpool space utilization
+        family: space usage
+        units: percentage
+        type: area
+        priority: 2822
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: pool_utilization
+            name: utilization
+      - id: space_usage
+        context: pool_space_usage
+        title: Zpool space usage
+        family: space usage
+        units: bytes
+        type: stacked
+        priority: 2823
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: pool_free_bytes
+            name: free
+          - selector: pool_used_bytes
+            name: used
+      - id: fragmentation
+        context: pool_fragmentation
+        title: Zpool fragmentation
+        family: fragmentation
+        units: percentage
+        priority: 2824
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: pool_fragmentation
+            name: fragmentation
+
+  - family: health
+    metrics: [vdev_health_state]
+    charts:
+      - id: health_state
+        context: vdev_health_state
+        title: Zpool Vdev health state
+        units: state
+        priority: 2821
+        lifecycle:
+          expire_after_cycles: 0
+        dimensions:
+          - selector: vdev_health_state

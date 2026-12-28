@@ -16,29 +16,51 @@ modules:
         description: ""
       keywords:
         - postfix
-        - mail
+        - mta
+        - smtp
         - mail server
+        - mail queue
+        - postqueue
+        - mailq
+        - email
     overview:
       data_collection:
-        metrics_description: >
-          This collector retrieves statistics about the Postfix mail queue using the [postqueue](https://www.postfix.org/postqueue.1.html) command-line tool.
-        method_description: >
-          It periodically executes the `postqueue -p` command. The collection interval is set to 10 seconds by default, but this can be configurable.
+        metrics_description: |
+          Monitor the mail queue of a Postfix mail server: the number of messages that wait for delivery, and their total size.
+
+          The queue holds every message that Postfix accepted and has not finished delivering: new messages, messages that it will try again later, and messages on hold. A queue that keeps growing means that mail arrives faster than Postfix delivers it, for example because a destination server or DNS does not respond, or because an account sends spam.
+        method_description: |
+          At every collection, the collector runs [`postqueue -p`](https://www.postfix.org/postqueue.1.html) as the `netdata` user. The command lists the queued messages and ends with their number and total size.
+
+          The collector uses only this last line. It does not store or log the senders and recipients in the list, and it never changes the queue.
       supported_platforms:
-        include: []
+        include: [Linux, BSD, macOS]
         exclude: []
       multi_instance: false
       additional_permissions:
-        description: >
-          Postfix has internal access controls for the mail queue. By default, all users can view the queue. If your system has stricter controls, grant the `netdata` user access by adding it to `authorized_mailq_users` in the `/etc/postfix/main.cf `file.
-          For more details, refer to the `authorized_mailq_users` setting in the [Postfix documentation](https://www.postfix.org/postconf.5.html).
+        description: |
+          By default, Postfix lets every local user list the queue, so there is nothing to grant.
+
+          If [`authorized_mailq_users`](https://www.postfix.org/postconf.5.html#authorized_mailq_users) in the Postfix `main.cf` file limits who can list the queue, add the `netdata` user to it.
       default_behavior:
         auto_detection:
-          description: "The collector executes  `postqueue -p` to get Postfix queue statistics."
+          description: |
+            The stock configuration has one job, `local`, that monitors the Postfix installation on the host. It looks for `postqueue` in `/usr/sbin`, in `/usr/local/sbin`, and in the `PATH` of the Netdata service, and starts if Postfix is running. The queue can be empty.
+
+            If Postfix is not running yet when Netdata starts, for example at boot, the job does not start on its own later. Restart Netdata, or set `autodetection_retry` to have Netdata try again regularly.
+
+            If you install Postfix while Netdata runs, restart Netdata. `autodetection_retry` does not help here: a job whose `postqueue` binary is missing is not retried.
         limits:
-          description: ""
+          description: |
+            - While Postfix is stopped, the charts have gaps, even if messages are in the queue. Postfix then lets only root list it.
+            - Only the default Postfix instance is counted. The other instances of a host that runs several with `postmulti` are not.
+            - Postfix reports the size in whole KiB, rounded down. A few small messages can show as 0 KiB.
+            - The Netdata Docker image does not include `postqueue`, so a Netdata container does not monitor the Postfix of its host. Install Netdata on the host instead.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible while the queue is small. To list the queue, Postfix opens the file of every queued message, so the cost grows with the queue.
+
+            With tens of thousands of messages, the command can take longer than the default `timeout`, and the charts have gaps. If you expect such queues, set `timeout` to a higher value, and `update_every` too, to list the queue less often.
     setup:
       prerequisites:
         list: []
@@ -47,47 +69,134 @@ modules:
           name: "go.d/postfix.conf"
         options:
           description: |
-            The following options can be defined globally: update_every.
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
             - name: binary_path
-              description: Path to the `postqueue` binary. If an absolute path is provided, the collector will use it directly; otherwise, it will search for the binary in directories specified in the PATH environment variable.
+              description: Path to the `postqueue` binary, or its name to look it up in `PATH`.
+              detailed_description: |
+                Netdata runs the binary only if it and every directory above it are owned by root and not writable by group or others. A name without a path, such as `postqueue`, is looked up in the directories of the `PATH` of the Netdata service.
               default_value: /usr/sbin/postqueue
               required: true
             - name: timeout
-              description: Timeout for executing the binary, specified in seconds.
+              description: Command execution timeout, in seconds.
               default_value: 2
               required: false
         examples:
           folding:
+            title: Config
             enabled: true
-            title: ""
           list:
-            - name: Custom binary path
-              description: The executable is not in the directories specified in the PATH environment variable.
+            - name: Basic
+              description: One job monitors the Postfix installation on the host.
               config: |
                 jobs:
-                  - name: custom_path
-                    binary_path: /usr/local/sbin/postqueue
+                  - name: local
+                    binary_path: /usr/sbin/postqueue
+            - name: Postfix that starts after Netdata
+              description: Retries every 60 seconds until Postfix is running.
+              config: |
+                jobs:
+                  - name: local
+                    binary_path: /usr/sbin/postqueue
+                    autodetection_retry: 60
+            - name: postqueue in another directory
+              description: The `postqueue` binary is not in one of the default directories, for example in a custom build.
+              config: |
+                jobs:
+                  - name: local
+                    binary_path: /opt/postfix/sbin/postqueue
+            - name: Very large queue
+              description: Lists the queue once a minute, and gives Postfix up to 30 seconds to do it.
+              config: |
+                jobs:
+                  - name: local
+                    binary_path: /usr/sbin/postqueue
+                    update_every: 60
+                    timeout: 30
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: No Postfix charts appear, although Postfix is running
+            cause: Netdata tried to start the job before Postfix was running, or could not list the queue. By default, it does not try again, and the stock `local` job does not log the reason.
+            fix: |
+              Restart Netdata. If there are still no charts, run the collector in debug mode (see Diagnostics) and find the message it prints on this page.
+
+              The stock job looks for `postqueue` in three places, so debug mode also prints an error for each place where it is not, such as `no such file or directory`. Ignore these errors if another message is about a `postqueue` that exists.
+          - error: "list the mail queue: RunUnprivileged: `nd-run-path` /usr/sbin/postqueue -p: exit status 69 (stderr: postqueue: fatal: Queue report unavailable - mail system is down ...)"
+            cause: Postfix is not running. The charts have gaps until it runs again. If it happens when Netdata starts, the job does not start. After a long outage, the charts can take up to 10 minutes more to return, because Netdata tries a failing job less and less often.
+            fix: Start Postfix with `sudo systemctl start postfix`, or with `sudo postfix start` on a system without systemd. If the job did not start, or to get the charts back at once, restart Netdata after that.
+          - error: "list the mail queue: RunUnprivileged: `nd-run-path` /usr/sbin/postqueue -p: exit status 69 (stderr: postqueue: fatal: User netdata(`uid`) is not allowed to view the mail queue)"
+            cause: The `authorized_mailq_users` parameter of Postfix limits who can list the queue, and the `netdata` user is not in it.
+            fix: |
+              Show the current list with `postconf authorized_mailq_users`, and set it again with `netdata` added. For example, if the list is `root`:
+
+              ```bash
+              sudo postconf -e 'authorized_mailq_users = root, netdata'
+              ```
+
+              Then restart Netdata.
+          - error: "list the mail queue: RunUnprivileged: `nd-run-path` /usr/sbin/postqueue -p: context deadline exceeded (stderr: )"
+            cause: "`postqueue -p` did not finish within `timeout`, usually because the queue is very large or its disk is slow. The charts have gaps until it finishes in time again."
+            fix: Run `time postqueue -p | tail -n 1` to see how long it takes, and set `timeout` to a higher value.
+          - error: "list the mail queue: RunUnprivileged: `nd-run-path` /usr/sbin/postqueue -p: exit status 69 (stderr: postqueue: fatal: Connect to the Postfix showq service: Permission denied)"
+            cause: "`postqueue` runs without the rights of the `postdrop` group, which it needs to reach Postfix. Either the file lost its set-group-ID permission, or the Netdata service runs with `NoNewPrivileges` enabled."
+            fix: Run `sudo postfix set-permissions` to restore the permissions of the Postfix files, and do not enable `NoNewPrivileges` for the Netdata service. If the job did not start, restart Netdata after that.
+          - error: "list the mail queue: RunUnprivileged: `nd-run-path` /usr/sbin/postqueue -p: exit status 69 (stderr: postqueue: fatal: open /etc/postfix/main.cf: Permission denied)"
+            cause: The `netdata` user cannot read the Postfix configuration, which `postqueue` needs. By default, all users can read it.
+            fix: |
+              If `main.cf` contains passwords, first move them to a file of their own that only root can read, because the command below lets every local user read `main.cf`:
+
+              ```bash
+              sudo chmod o+r /etc/postfix/main.cf
+              ```
+
+              Also check that other users can enter the `/etc/postfix` directory. If the job did not start, restart Netdata after that.
+          - error: "postqueue exec initialization: stat /usr/sbin/postqueue: no such file or directory"
+            cause: Postfix is not installed, or `postqueue` is in another directory than `binary_path`.
+            fix: Install Postfix, or set `binary_path` to the output of `command -v postqueue`. Then restart Netdata.
+          - error: "postqueue exec initialization: exec: \"postqueue\": executable file not found in $PATH"
+            when: "`binary_path` is a name without a path."
+            cause: "`postqueue` is not in the directories of the `PATH` of the Netdata service."
+            fix: Set `binary_path` to the full path of `postqueue`, which `command -v postqueue` prints. Then restart Netdata.
+          - error: "postqueue exec initialization: binary at `path` must be owned by root (current uid: `uid`)"
+            cause: The binary that `binary_path` points to, or the file a link there resolves to, is not owned by root. Netdata runs only binaries that a non-root user cannot replace.
+            fix: |
+              If the binary belongs to your Postfix installation, run `sudo postfix set-permissions`, which restores the owner and the permissions of the Postfix files. Do not use only `chown`: on Linux, it removes the set-group-ID permission that `postqueue` needs.
+
+              Otherwise, set `binary_path` to the `postqueue` of your Postfix installation. Then restart Netdata.
+          - error: "postqueue exec initialization: binary at `path` must not be writable by group/others (current permissions: `mode`)"
+            cause: The binary that `binary_path` points to can be changed by users other than root. Netdata runs only binaries that a non-root user cannot replace.
+            fix: Run `sudo chmod go-w` on the binary. Then restart Netdata.
+          - error: "postqueue exec initialization: directory `path` must be owned by root (current uid: `uid`)"
+            cause: A directory above the binary that `binary_path` points to is not owned by root. Netdata runs only binaries in directories that a non-root user cannot change.
+            fix: Run `sudo chown root` on the directory, or install Postfix in a directory that only root can change, and set `binary_path` to it. Then restart Netdata.
+          - error: "postqueue exec initialization: directory `path` must not be writable by group/others (current permissions: `mode`)"
+            cause: A directory above the binary that `binary_path` points to can be changed by users other than root. Netdata runs only binaries in directories that a non-root user cannot change.
+            fix: Run `sudo chmod go-w` on the directory, or install Postfix in a directory that only root can change, and set `binary_path` to it. Then restart Netdata.
+          - error: the postqueue output does not end with a queue summary
+            cause: The command in `binary_path` printed something else than the `postqueue` of Postfix, usually because it is a script.
+            fix: Run the command in `binary_path` with `-p`, for example `/usr/sbin/postqueue -p | tail -n 1`. It must print `Mail queue is empty`, or a line such as `-- 30 Kbytes in 2 Requests.` If it does not, set `binary_path` to the `postqueue` of Postfix itself. If it prints such a line and the error remains, report the line in a Netdata issue.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        An empty queue is `0` on both charts. If the queue cannot be read, the charts have gaps, not zeros.
       availability: []
       scopes:
         - name: global
-          description: |
-            These metrics refer to the entire monitored application.
+          description: The default Postfix instance of the host.
           labels: []
           metrics:
             - name: postfix.qemails
@@ -97,7 +206,7 @@ modules:
               dimensions:
                 - name: emails
             - name: postfix.qsize
-              description: Postfix Queue Emails Size
+              description: Postfix Queue Size
               unit: KiB
               chart_type: area
               dimensions:

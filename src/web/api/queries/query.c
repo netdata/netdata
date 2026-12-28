@@ -2,6 +2,14 @@
 
 #include "query-internal.h"
 
+static bool rrd2rrdr_interrupted(QUERY_TARGET *qt) {
+    if(!qt->request.interrupt_callback(qt->request.interrupt_callback_data))
+        return false;
+
+    nd_log(NDLS_ACCESS, NDLP_NOTICE, "QUERY INTERRUPTED");
+    return true;
+}
+
 // ----------------------------------------------------------------------------
 // fill RRDR for the whole chart
 
@@ -186,6 +194,9 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
     usec_t last_ut = now_monotonic_usec();
     usec_t last_qn_ut = last_ut;
 
+    usec_t last_interrupt_check_ut = 0;
+    bool interrupt_check_pending = false;
+
     for(size_t d = 0; d < qt->query.used ; d++) {
         QUERY_METRIC *qm = query_metric(qt, d);
         QUERY_DIMENSION *qd = query_dimension(qt, qm->link.query_dimension_id);
@@ -316,9 +327,14 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
         dimensions_used++;
 
         bool cancel = false;
-        if (qt->request.interrupt_callback && qt->request.interrupt_callback(qt->request.interrupt_callback_data)) {
-            cancel = true;
-            nd_log(NDLS_ACCESS, NDLP_NOTICE, "QUERY INTERRUPTED");
+        if(qt->request.interrupt_callback) {
+            if(!last_interrupt_check_ut || now_ut - last_interrupt_check_ut >= QUERY_INTERRUPT_CHECK_EVERY_UT) {
+                last_interrupt_check_ut = now_ut;
+                interrupt_check_pending = false;
+                cancel = rrd2rrdr_interrupted(qt);
+            }
+            else
+                interrupt_check_pending = true;
         }
 
         if (qt->request.timeout_ms && ((NETDATA_DOUBLE)(now_ut - qt->timings.received_ut) / 1000.0) > (NETDATA_DOUBLE)qt->request.timeout_ms) {
@@ -344,6 +360,10 @@ RRDR *rrd2rrdr(ONEWAYALLOC *owa, QUERY_TARGET *qt) {
         else
             query_progress_done_step(qt->request.transaction, 1);
     }
+
+    // metrics were executed after the last interrupt check: do not return a result to a requester that went away
+    if(interrupt_check_pending && !(r->view.flags & RRDR_RESULT_FLAG_CANCEL) && rrd2rrdr_interrupted(qt))
+        r->view.flags |= RRDR_RESULT_FLAG_CANCEL;
 
     // the loop closes a node only when the next one starts
     if(last_qn)

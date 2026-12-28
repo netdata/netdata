@@ -4,36 +4,37 @@ package k8s_state
 
 import (
 	"os"
-	"slices"
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 )
 
-// The Kubernetes Cluster State page documents every chart the collector can create (but the hidden discovery state
-// chart), and the stock alerts read documented dimensions.
 func TestArtifacts(t *testing.T) {
-	read := func(path string) []byte {
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		return data
-	}
-	metadata := read("metadata.yaml")
-	health := read("../../../../../health/health.d/k8sstate.conf")
-
-	charts, err := collecttest.V1ChartsByContext(slices.Concat(
-		nodeChartsTmpl,
-		podChartsTmpl,
-		containerChartsTmpl,
-		deploymentChartsTmpl,
-		cronJobChartsTmpl,
-		pvcChartsTmpl,
-	))
+	metadata, err := os.ReadFile("metadata.yaml")
+	require.NoError(t, err)
+	health, err := os.ReadFile("../../../../../health/health.d/k8sstate.conf")
 	require.NoError(t, err)
 
-	module, err := collecttest.DecodeMetadataModule(metadata, "")
-	require.NoError(t, err)
-	require.NoError(t, collecttest.CheckMetadataMetricsMatchCharts(module.Metrics, charts, nil))
+	collecttest.AssertChartTemplateSchema(t, chartTemplateYAML)
+	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, map[string][]string{
+		"node_schedulability_state":     nodeSchedulabilityStates,
+		"pod_phase_state":               podPhases,
+		"pod_status_reason_state":       podStatusReasons,
+		"container_state":               containerStates,
+		"cronjob_last_execution_status": cronJobExecutionStates,
+		"cronjob_suspend_status":        cronJobSuspendStates,
+	})
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, chartTemplateYAML)
 	collecttest.AssertHealthAlertsMatchMetadata(t, health, metadata)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
+}
+
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, collectorapi.DefaultRegistry["k8s_state"], New().Config)
 }

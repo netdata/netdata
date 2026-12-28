@@ -67,13 +67,15 @@ function(netdata_bundle_libbpf)
 
     set(_libbpf_library "${libbpf_SOURCE_DIR}/usr/${_libbpf_lib_dir}/libbpf.a")
 
+    # libbpf builds with -Werror, and the fortified sprintf() in Alpine's
+    # fortify-headers 3.0.4 triggers a false -Wformat-truncation in it.
     ExternalProject_Add(
         libbpf
         GIT_REPOSITORY https://github.com/netdata/libbpf.git
         GIT_TAG ${_libbpf_tag}
         SOURCE_DIR "${libbpf_SOURCE_DIR}"
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND ${MAKE_COMMAND} -C src CC=${CMAKE_C_COMPILER} BUILD_STATIC_ONLY=1 OBJDIR=build/ DESTDIR=../ LIBSUBDIR=${_libbpf_lib_dir} install
+        BUILD_COMMAND ${MAKE_COMMAND} -C src CC=${CMAKE_C_COMPILER} EXTRA_CFLAGS+=-Wno-format-truncation BUILD_STATIC_ONLY=1 OBJDIR=build/ DESTDIR=../ LIBSUBDIR=${_libbpf_lib_dir} install
         BUILD_IN_SOURCE 1
         BUILD_BYPRODUCTS "${_libbpf_library}"
         INSTALL_COMMAND ""

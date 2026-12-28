@@ -6,9 +6,23 @@ import (
 	"maps"
 )
 
+// Single-field snapshot gauge sets need only the existing scalar value slot.
+// Preserve the measure-set descriptor for resolution and both reader views.
+func (d *instrumentDescriptor) inlineMeasureGauge() bool {
+	return d.kind == kindMeasureSet && d.mode == modeSnapshot && d.measureSet != nil &&
+		d.measureSet.semantics == MeasureSetSemanticsGauge && len(d.measureSet.fields) == 1
+}
+
+func (s *committedSeries) measureValues() []SampleValue {
+	if s.desc.inlineMeasureGauge() {
+		return []SampleValue{s.value}
+	}
+	return s.measureSetValues
+}
+
 func newCommittedSeries(key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor) *committedSeries {
 	var series *committedSeries
-	if desc != nil && !isScalarKind(desc.kind) {
+	if desc != nil && !isScalarKind(desc.kind) && !desc.inlineMeasureGauge() {
 		block := &seriesWithAggregates{}
 		series = &block.series
 		series.seriesAggregates = &block.aggregates
@@ -38,6 +52,8 @@ const (
 	committedSeriesCloneHistogramMutation
 	// committedSeriesCloneSummaryOverwrite skips the quantile slice a summary write replaces.
 	committedSeriesCloneSummaryOverwrite
+	// Snapshot gauge sets replace the entire point, including unavailable fields.
+	committedSeriesCloneGaugeOverwrite
 )
 
 func ensureCommitSeriesMutable(old, next *readSnapshot, key string) *committedSeries {
@@ -61,7 +77,11 @@ func ensureCommitSeriesMutableWithClone(old, next *readSnapshot, key string, clo
 }
 
 func getOrCreateCommitSeries(old, next *readSnapshot, key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor) *committedSeries {
-	series, _ := ensureCommitSeriesMutableWithClone(old, next, key, committedSeriesCloneFull)
+	return getOrCreateCommitSeriesWithClone(old, next, key, name, hostScopeKey, hostScope, labels, labelsKey, desc, committedSeriesCloneFull)
+}
+
+func getOrCreateCommitSeriesWithClone(old, next *readSnapshot, key, name, hostScopeKey string, hostScope HostScope, labels []Label, labelsKey string, desc *instrumentDescriptor, kind committedSeriesCloneKind) *committedSeries {
+	series, _ := ensureCommitSeriesMutableWithClone(old, next, key, kind)
 	if series != nil {
 		return series
 	}
@@ -172,6 +192,12 @@ func cloneCommittedSeriesForKind(s *committedSeries, kind committedSeriesCloneKi
 		return cloneCommittedSeriesForHistogramOverwrite(s)
 	case committedSeriesCloneHistogramMutation:
 		return cloneCommittedSeriesForHistogramMutation(s)
+	case committedSeriesCloneGaugeOverwrite:
+		// The snapshot gauge supplies a complete replacement. Only its identity,
+		// descriptor and series metadata carry over from the previous snapshot.
+		block := &seriesWithAggregates{series: *s}
+		block.series.seriesAggregates = &block.aggregates
+		return &block.series
 	case committedSeriesCloneSummaryOverwrite:
 		return cloneCommittedSeriesBaseWithoutQuantiles(s)
 	default:

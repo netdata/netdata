@@ -467,7 +467,7 @@ No additional configuration is required.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the ProxySQL collection job. | no | First available job |  |
-| Filter By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. | yes | totalTime | Top queries by Number of Calls, Top queries by Total Execution Time (default), Top queries by Rows Affected, Top queries by Rows Sent |
+| Sort By | select | The column that ranks the queries. Up to `functions.top_queries.limit` queries are returned. | yes | totalTime | Top queries by Number of Calls, Top queries by Total Execution Time (default), Top queries by Rows Affected, Top queries by Rows Sent |
 
 #### Returns
 

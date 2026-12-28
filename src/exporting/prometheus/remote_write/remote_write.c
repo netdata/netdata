@@ -2,13 +2,6 @@
 
 #include "remote_write.h"
 
-static int as_collected;
-static int homogeneous;
-char context[PROMETHEUS_ELEMENT_MAX + 1];
-char chart[PROMETHEUS_ELEMENT_MAX + 1];
-char family[PROMETHEUS_ELEMENT_MAX + 1];
-char units[PROMETHEUS_ELEMENT_MAX + 1] = "";
-
 /**
  * Prepare HTTP header
  *
@@ -205,24 +198,31 @@ int format_host_prometheus_remote_write(struct instance *instance, RRDHOST *host
  */
 int format_chart_prometheus_remote_write(struct instance *instance, RRDSET *st)
 {
-    prometheus_label_copy(
-        chart,
-        (instance->config.options & EXPORTING_OPTION_SEND_NAMES && st->name) ? rrdset_name(st) : rrdset_id(st),
-        sizeof(chart));
-    prometheus_label_copy(family, rrdset_family(st), sizeof(family));
-    prometheus_name_copy(context, rrdset_context(st), sizeof(context));
+    struct simple_connector_data *simple_connector_data =
+        (struct simple_connector_data *)instance->connector_specific_data;
+    struct prometheus_remote_write_specific_data *connector_specific_data =
+        (struct prometheus_remote_write_specific_data *)simple_connector_data->connector_specific_data;
 
-    as_collected = (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED);
-    homogeneous = 1;
-    if (as_collected) {
+    prometheus_label_copy(
+        connector_specific_data->chart,
+        (instance->config.options & EXPORTING_OPTION_SEND_NAMES && st->name) ? rrdset_name(st) : rrdset_id(st),
+        sizeof(connector_specific_data->chart));
+    prometheus_label_copy(connector_specific_data->family, rrdset_family(st), sizeof(connector_specific_data->family));
+    prometheus_name_copy(connector_specific_data->context, rrdset_context(st), sizeof(connector_specific_data->context));
+
+    connector_specific_data->units[0] = '\0';
+    connector_specific_data->as_collected =
+        (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AS_COLLECTED);
+    connector_specific_data->homogeneous = 1;
+    if (connector_specific_data->as_collected) {
         if (rrdset_flag_check(st, RRDSET_FLAG_HOMOGENEOUS_CHECK))
             rrdset_update_heterogeneous_flag(st);
 
         if (rrdset_flag_check(st, RRDSET_FLAG_HETEROGENEOUS))
-            homogeneous = 0;
+            connector_specific_data->homogeneous = 0;
     } else {
         if (EXPORTING_OPTIONS_DATA_SOURCE(instance->config.options) == EXPORTING_SOURCE_DATA_AVERAGE)
-            prometheus_units_copy(units, rrdset_units(st), PROMETHEUS_ELEMENT_MAX, 0);
+            prometheus_units_copy(connector_specific_data->units, rrdset_units(st), PROMETHEUS_ELEMENT_MAX, 0);
     }
 
     return 0;
@@ -247,7 +247,7 @@ int format_dimension_prometheus_remote_write(struct instance *instance, RRDDIM *
         char dimension[PROMETHEUS_ELEMENT_MAX + 1];
         char *suffix = "";
 
-        if (as_collected) {
+        if (connector_specific_data->as_collected) {
             // we need as-collected / raw data
 
             if (unlikely(rd->collector.last_collected_time.tv_sec < instance->after)) {
@@ -259,7 +259,7 @@ int format_dimension_prometheus_remote_write(struct instance *instance, RRDDIM *
                     suffix = "_total";
             }
 
-            if (homogeneous) {
+            if (connector_specific_data->homogeneous) {
                 // all the dimensions of the chart, has the same algorithm, multiplier and divisor
                 // we add all dimensions as labels
 
@@ -267,11 +267,11 @@ int format_dimension_prometheus_remote_write(struct instance *instance, RRDDIM *
                     dimension,
                     (instance->config.options & EXPORTING_OPTION_SEND_NAMES && rd->name) ? rrddim_name(rd) : rrddim_id(rd),
                     sizeof(dimension));
-                snprintf(name, PROMETHEUS_LABELS_MAX, "%s_%s%s", instance->config.prefix, context, suffix);
+                snprintf(name, PROMETHEUS_LABELS_MAX, "%s_%s%s", instance->config.prefix, connector_specific_data->context, suffix);
 
                 add_metric(
                         connector_specific_data->write_request,
-                        name, chart, family, dimension,
+                        name, connector_specific_data->chart, connector_specific_data->family, dimension,
                     buffer_tostring(instance->metric_prefix_buffer),
                         rrddim_last_collected_as_double(rd), timeval_msec(&rd->collector.last_collected_time));
             } else {
@@ -283,12 +283,12 @@ int format_dimension_prometheus_remote_write(struct instance *instance, RRDDIM *
                     (instance->config.options & EXPORTING_OPTION_SEND_NAMES && rd->name) ? rrddim_name(rd) : rrddim_id(rd),
                     sizeof(dimension));
                 snprintf(
-                    name, sizeof(name), "%s_%s_%s%s", instance->config.prefix, context, dimension,
+                    name, sizeof(name), "%s_%s_%s%s", instance->config.prefix, connector_specific_data->context, dimension,
                     suffix);
 
                 add_metric(
                         connector_specific_data->write_request,
-                        name, chart, family, NULL,
+                        name, connector_specific_data->chart, connector_specific_data->family, NULL,
                     buffer_tostring(instance->metric_prefix_buffer),
                         rrddim_last_collected_as_double(rd), timeval_msec(&rd->collector.last_collected_time));
             }
@@ -309,11 +309,12 @@ int format_dimension_prometheus_remote_write(struct instance *instance, RRDDIM *
                     (instance->config.options & EXPORTING_OPTION_SEND_NAMES && rd->name) ? rrddim_name(rd) : rrddim_id(rd),
                     sizeof(dimension));
                 snprintf(
-                    name, PROMETHEUS_LABELS_MAX, "%s_%s%s%s", instance->config.prefix, context, units, suffix);
+                    name, PROMETHEUS_LABELS_MAX, "%s_%s%s%s", instance->config.prefix, connector_specific_data->context,
+                    connector_specific_data->units, suffix);
 
                 add_metric(
                     connector_specific_data->write_request,
-                    name, chart, family, dimension,
+                    name, connector_specific_data->chart, connector_specific_data->family, dimension,
                     buffer_tostring(instance->metric_prefix_buffer),
                     value, last_t * MSEC_PER_SEC);
             }
@@ -335,10 +336,11 @@ static int format_variable_prometheus_remote_write_callback(const DICTIONARY_ITE
         (struct prometheus_remote_write_specific_data *)simple_connector_data->connector_specific_data;
 
     char name[PROMETHEUS_LABELS_MAX + 1];
+    char variable[PROMETHEUS_ELEMENT_MAX + 1];
     char *suffix = "";
 
-    prometheus_name_copy(context, rrdvar_name(rv), sizeof(context));
-    snprintf(name, sizeof(name), "%s_%s%s", instance->config.prefix, context, suffix);
+    prometheus_name_copy(variable, rrdvar_name(rv), sizeof(variable));
+    snprintf(name, sizeof(name), "%s_%s%s", instance->config.prefix, variable, suffix);
 
     NETDATA_DOUBLE value = rrdvar2number(rv);
     add_variable(connector_specific_data->write_request, name,
@@ -396,4 +398,88 @@ int format_batch_prometheus_remote_write(struct instance *instance)
     simple_connector_end_batch(instance);
 
     return 0;
+}
+
+// Two remote write instances that differ only in "send names instead of ids" format the same chart.
+// The engine formats the chart for every instance before it formats the dimensions, so each instance
+// must keep its own chart state.
+static int remote_write_unittest_output(struct instance *instance, char *text, size_t size) {
+    struct simple_connector_data *simple_connector_data = instance->connector_specific_data;
+    struct prometheus_remote_write_specific_data *connector_specific_data = simple_connector_data->connector_specific_data;
+
+    size_t data_size = get_write_request_size(connector_specific_data->write_request);
+    char *packed = mallocz(data_size);
+    memset(text, 0, size);
+    int ret = pack_and_clear_write_request(connector_specific_data->write_request, packed, &data_size) ||
+              convert_write_request_to_string(packed, data_size, text, size - 1);
+    freez(packed);
+    return ret;
+}
+
+int exporting_prometheus_remote_write_unittest(void) {
+    int errors = 0;
+
+    RRDSET st = { 0 };
+    st.id = string_strdupz("chart_id");
+    st.name = string_strdupz("chart_name");
+    st.family = string_strdupz("family");
+    st.context = string_strdupz("context");
+
+    RRDDIM rd = { 0 };
+    rd.rrdset = &st;
+    rd.id = string_strdupz("dim_id");
+    rd.name = string_strdupz("dim_name");
+    rd.collector.counter = 1;
+    rd.collector.collected.i.last_collected_value = 42;
+    rd.collector.last_collected_time.tv_sec = 1700000000;
+
+    struct prometheus_remote_write_specific_data specific[2] = { 0 };
+    struct simple_connector_data simple[2] = { 0 };
+    struct instance instances[2] = { 0 };
+    const char *prefixes[2] = { "names", "ids" };
+    for (int i = 0; i < 2; i++) {
+        specific[i].write_request = init_write_request();
+        simple[i].connector_specific_data = &specific[i];
+        instances[i].connector_specific_data = &simple[i];
+        instances[i].config.prefix = prefixes[i];
+        instances[i].metric_prefix_buffer = buffer_create(0, NULL);
+        buffer_strcat(instances[i].metric_prefix_buffer, "host");
+    }
+    instances[0].config.options = EXPORTING_SOURCE_DATA_AS_COLLECTED | EXPORTING_OPTION_SEND_NAMES;
+    instances[1].config.options = EXPORTING_SOURCE_DATA_AS_COLLECTED;
+
+    for (int i = 0; i < 2; i++)
+        format_chart_prometheus_remote_write(&instances[i], &st);
+    for (int i = 0; i < 2; i++)
+        format_dimension_prometheus_remote_write(&instances[i], &rd);
+
+    const char *expected[2][2] = {
+        { "value: \"names_context\"", "value: \"chart_name\"" },
+        { "value: \"ids_context\"", "value: \"chart_id\"" },
+    };
+    char text[4096];
+    for (int i = 0; i < 2; i++) {
+        if (remote_write_unittest_output(&instances[i], text, sizeof(text))) {
+            fprintf(stderr, "Prometheus remote write: cannot unpack the write request of instance '%s'\n", prefixes[i]);
+            errors++;
+            continue;
+        }
+        if (!strstr(text, expected[i][0]) || !strstr(text, expected[i][1])) {
+            fprintf(stderr, "Prometheus remote write: instance '%s' expected %s and %s, got:\n%s\n",
+                    prefixes[i], expected[i][0], expected[i][1], text);
+            errors++;
+        }
+    }
+
+    for (int i = 0; i < 2; i++)
+        buffer_free(instances[i].metric_prefix_buffer);
+    string_freez(rd.id);
+    string_freez(rd.name);
+    string_freez(st.id);
+    string_freez(st.name);
+    string_freez(st.family);
+    string_freez(st.context);
+
+    fprintf(stderr, "Prometheus remote write unittest: %s\n", errors ? "FAILED" : "OK");
+    return errors;
 }

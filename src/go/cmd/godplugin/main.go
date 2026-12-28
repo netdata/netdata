@@ -116,13 +116,17 @@ func main() {
 }
 
 func processServices(shared collector.Services, module string, isTerminal bool) []composition.ProcessService {
+	runs := func(name string) bool { return module == "" || module == "all" || module == name }
 	var services []composition.ProcessService
-	switch module {
-	case "", "all", "postgres":
+	if runs("postgres") {
 		// The PostgreSQL journal needs a finalizer in terminal mode too.
 		services = append(services, shared.PlanHistory)
 	}
 	if !isTerminal {
+		if runs("mssql") {
+			// The journals belong to the running Agent. In a terminal, jobs do not write them.
+			services = append(services, shared.SessionHistory)
+		}
 		services = append(services, shared.SNMPPublisher)
 	}
 	return services

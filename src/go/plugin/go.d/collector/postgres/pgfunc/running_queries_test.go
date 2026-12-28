@@ -160,7 +160,7 @@ func TestRunningQueriesSQL(t *testing.T) {
 	assert.Contains(t, query, "ORDER BY")
 	assert.Contains(t, query, "DESC NULLS LAST")
 	// Check that durationMs expression is used for sorting
-	assert.Contains(t, query, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
+	assert.Contains(t, query, "EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - query_start)) * 1000")
 }
 
 func TestRunningQueriesSQL_SortByQueryStart(t *testing.T) {
@@ -179,7 +179,7 @@ func TestRunningQueriesSelectClause(t *testing.T) {
 	selectClause := runningQueriesSelectClause(cols)
 
 	// Should contain key DB columns
-	assert.Contains(t, selectClause, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
+	assert.Contains(t, selectClause, "EXTRACT(EPOCH FROM (pg_catalog.clock_timestamp() - query_start)) * 1000")
 	assert.Contains(t, selectClause, "query")
 	assert.Contains(t, selectClause, "datname")
 	assert.Contains(t, selectClause, "pid")

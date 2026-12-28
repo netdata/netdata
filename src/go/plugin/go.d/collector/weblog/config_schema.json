@@ -4,80 +4,86 @@
     "title": "Web server log collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
       "path": {
         "title": "Log file",
-        "description": "The file path to the Webserver log file.",
-        "type": "string",
-        "default": "/var/log/nginx/access.log"
+        "description": "Path of the access log. If it is a glob pattern, Netdata reads the last matching file in alphabetical order.",
+        "type": "string"
       },
       "exclude_path": {
-        "title": "Exclude path",
-        "description": "Pattern to exclude log files.",
+        "title": "Excluded files",
+        "description": "Glob pattern of files to skip when `path` is a pattern too. It must match the whole path of a file.",
         "type": "string",
         "default": "*.gz"
       },
       "group_response_codes": {
-        "title": "Group response codes",
-        "description": "Controls how HTTP response codes are grouped in charts.",
+        "title": "Group status codes",
+        "description": "Show the status codes in a separate chart for each class, 1xx to 5xx, instead of in one chart.",
         "type": "boolean",
         "default": true
       },
       "histogram": {
-        "title": "Request processing time histogram",
-        "description": "Buckets for the histogram in milliseconds.",
+        "title": "Response time ranges",
+        "description": "Upper bounds, in seconds, of the ranges in the request processing and upstream response time heatmaps. Leave empty for no heatmaps.",
         "type": [
           "array",
           "null"
         ],
         "items": {
-          "title": "Bucket",
+          "title": "Upper bound",
           "type": "number",
           "exclusiveMinimum": 0
         },
         "uniqueItems": true
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial log check when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "log_type": {
-        "title": "Log parser",
-        "description": "Type of parser to use for parsing log files.",
+        "title": "Log format",
+        "description": "Format of the log lines. With `auto`, Netdata detects it when the job starts.",
         "type": "string",
         "enum": [
           "auto",
           "csv",
-          "regexp",
           "json",
-          "ltsv"
+          "ltsv",
+          "regexp"
         ],
         "default": "auto"
       },
       "url_patterns": {
         "title": "URL patterns",
-        "description": "Patterns used to match against the full original request URI. For each pattern, the web log will collect responses by status code, method, bandwidth, and processing time.",
+        "description": "Count requests by URL and add charts for each pattern. A request counts only in the first pattern that matches it.",
         "type": [
           "array",
           "null"
         ],
         "items": {
-          "title": "Patterns",
+          "title": "Pattern",
           "type": [
             "object",
             "null"
           ],
           "properties": {
             "name": {
-              "title": "Dimension",
-              "description": "A unique name used as a dimension name for the pattern.",
+              "title": "Name",
+              "description": "Unique name of the pattern in the charts, without spaces.",
               "type": "string"
             },
             "match": {
-              "title": "Pattern",
-              "description": "The [pattern string](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme) used to match against the full original request URI.",
+              "title": "Match",
+              "description": "Pattern for the request URI, such as `* /api/*`.",
               "type": "string"
             }
           },
@@ -89,15 +95,14 @@
         "uniqueItems": true
       },
       "custom_fields": {
-        "title": "Custom fields",
-        "description": "Configuration for custom fields. Fild value expected to be string. Patterns used to match against the value of the specified field. For each pattern, the web log will collect responses by status code.",
+        "title": "Custom text fields",
+        "description": "Count requests by the value of a text field, such as a cache status.",
         "type": [
           "array",
           "null"
         ],
-        "uniqueItems": true,
         "items": {
-          "title": "Field configuration",
+          "title": "Field",
           "type": [
             "object",
             "null"
@@ -105,31 +110,31 @@
           "properties": {
             "name": {
               "title": "Field name",
-              "description": "The name of the custom field.",
+              "description": "Name of the field in the log, without `$` or `%`.",
               "type": "string"
             },
             "patterns": {
               "title": "Patterns",
-              "description": "Patterns matched against the field value, in order. Each pattern becomes its own dimension and the first match wins.",
+              "description": "Patterns for the value of the field. A request counts only in the first one that matches.",
               "type": [
                 "array",
                 "null"
               ],
               "items": {
-                "title": "User patterns",
+                "title": "Pattern",
                 "type": [
                   "object",
                   "null"
                 ],
                 "properties": {
                   "name": {
-                    "title": "Dimension",
-                    "description": "A unique name used as a dimension name for the pattern.",
+                    "title": "Name",
+                    "description": "Unique name of the pattern in the chart, without spaces.",
                     "type": "string"
                   },
                   "match": {
-                    "title": "Pattern",
-                    "description": "The [pattern string](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/pkg/matcher#readme) used to match against the field value.",
+                    "title": "Match",
+                    "description": "Pattern for the value of the field, such as `= HIT`.",
                     "type": "string"
                   }
                 },
@@ -144,53 +149,41 @@
             "name",
             "patterns"
           ]
-        }
+        },
+        "uniqueItems": true
       },
       "custom_time_fields": {
         "title": "Custom time fields",
-        "description": "Configuration for custom time fields. Field value expected to be numeric and represent time. For each field, the web log will calculate the minimum, average, maximum value, and histogram.",
+        "description": "Show the minimum, maximum and average of a time field.",
         "type": [
           "array",
           "null"
         ],
         "items": {
-          "title": "Field configuration",
+          "title": "Field",
           "type": [
             "object",
             "null"
           ],
           "properties": {
             "name": {
-              "title": "Field mame",
-              "description": "The name of the custom time field.",
+              "title": "Field name",
+              "description": "Name of the field in the log, without `$` or `%`.",
               "type": "string"
             },
             "histogram": {
-              "title": "Histogram",
-              "description": "Buckets for the histogram in milliseconds.",
+              "title": "Time ranges",
+              "description": "Upper bounds, in seconds, of the ranges in the heatmap of this field. Leave empty for no heatmap.",
               "type": [
                 "array",
                 "null"
               ],
-              "uniqueItems": true,
               "items": {
-                "title": "Bucket",
+                "title": "Upper bound",
                 "type": "number",
                 "exclusiveMinimum": 0
               },
-              "default": [
-                0.005,
-                0.01,
-                0.025,
-                0.05,
-                0.1,
-                0.25,
-                0.5,
-                1,
-                2.5,
-                5,
-                10
-              ]
+              "uniqueItems": true
             }
           },
           "required": [
@@ -199,60 +192,53 @@
         }
       },
       "custom_numeric_fields": {
-        "title": "Custom numeric field",
-        "description": "Configuration for custom numeric fields. Fild value expected to be numeric. For each field, the web log will calculate the minimum, average, maximum value.",
+        "title": "Custom numeric fields",
+        "description": "Show the minimum, maximum and average of a numeric field.",
         "type": [
           "array",
           "null"
         ],
         "items": {
-          "title": "Field configuration",
+          "title": "Field",
           "type": [
             "object",
             "null"
           ],
           "properties": {
             "name": {
-              "title": "Name",
-              "description": "The name of the custom numeric field.",
+              "title": "Field name",
+              "description": "Name of the field in the log, without `$` or `%`.",
               "type": "string"
             },
             "units": {
               "title": "Units",
-              "description": "The unit label for the vertical axis on charts.",
+              "description": "Unit of the values in the chart.",
               "type": "string"
             },
             "multiplier": {
               "title": "Multiplier",
-              "description": "A value to multiply the field value.",
-              "type": "number",
-              "not": {
-                "const": 0
-              },
+              "description": "Multiply each value by this number. The chart drops the decimals that are left.",
+              "type": "integer",
+              "minimum": 1,
               "default": 1
             },
             "divisor": {
               "title": "Divisor",
-              "description": "A value to divide the field value.",
-              "type": "number",
-              "not": {
-                "const": 0
-              },
+              "description": "Divide the values in the chart by this number.",
+              "type": "integer",
+              "minimum": 1,
               "default": 1
             }
           },
           "required": [
             "name",
-            "units",
-            "multiplier",
-            "divisor"
+            "units"
           ]
         }
       }
     },
     "required": [
-      "path",
-      "log_type"
+      "path"
     ],
     "dependencies": {
       "log_type": {
@@ -270,8 +256,8 @@
                 "const": "csv"
               },
               "csv_config": {
-                "title": "CSV parser configuration",
-                "description": "Settings of the CSV log parser, used when the log type is `csv`.",
+                "title": "CSV",
+                "description": "Lines with fields separated by one character, such as the usual NGINX and Apache formats.",
                 "type": [
                   "object",
                   "null"
@@ -279,32 +265,30 @@
                 "properties": {
                   "format": {
                     "title": "Format",
-                    "description": "Log format.",
-                    "type": "string",
-                    "default": "$remote_addr - - [$time_local] \"$request\" $status $body_bytes_sent"
+                    "description": "Fields of a line in their order, as in the `log_format` of NGINX or the `LogFormat` of Apache.",
+                    "type": "string"
                   },
                   "delimiter": {
                     "title": "Delimiter",
-                    "description": "Delimiter used to separate fields in the log file. Default: space (' ').",
+                    "description": "Character between the fields, a space by default. Write a tab as its character code, `9`.",
                     "type": "string",
                     "default": " "
                   },
                   "trim_leading_space": {
-                    "title": "Trim leading space",
-                    "description": "If true, leading white space in a field is ignored.",
+                    "title": "Trim leading spaces",
+                    "description": "Ignore spaces before a field, so that several spaces in a row separate two fields.",
                     "type": "boolean",
                     "default": false
                   },
                   "fields_per_record": {
-                    "title": "Fields per record",
-                    "description": "The number of expected fields per record.",
+                    "title": "Fields per line",
+                    "description": "Number of fields that each line must have. Zero takes it from the first line, a negative number allows any.",
                     "type": "integer",
                     "default": -1
                   }
                 },
                 "required": [
-                  "format",
-                  "delimiter"
+                  "format"
                 ]
               }
             },
@@ -315,40 +299,11 @@
           {
             "properties": {
               "log_type": {
-                "const": "regexp"
-              },
-              "regexp_config": {
-                "title": "Regular expression parser configuration",
-                "description": "Settings of the regular expression log parser, used when the log type is `regexp`.",
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "properties": {
-                  "pattern": {
-                    "title": "Pattern with named groups",
-                    "description": "Regular expression pattern with named groups. Use named groups for known fields.",
-                    "type": "string",
-                    "default": ""
-                  }
-                },
-                "required": [
-                  "pattern"
-                ]
-              }
-            },
-            "required": [
-              "regexp_config"
-            ]
-          },
-          {
-            "properties": {
-              "log_type": {
                 "const": "json"
               },
               "json_config": {
-                "title": "JSON parser configuration",
-                "description": "Settings of the JSON log parser, used when the log type is `json`.",
+                "title": "JSON",
+                "description": "Lines that are JSON objects.",
                 "type": [
                   "object",
                   "null"
@@ -356,7 +311,7 @@
                 "properties": {
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Known field for each key that has a different name in the log.",
                     "type": [
                       "object",
                       "null"
@@ -375,8 +330,8 @@
                 "const": "ltsv"
               },
               "ltsv_config": {
-                "title": "LTSV parser configuration",
-                "description": "Settings of the LTSV log parser, used when the log type is `ltsv`.",
+                "title": "LTSV",
+                "description": "Lines with labeled values, `label:value`, separated by tabs.",
                 "type": [
                   "object",
                   "null"
@@ -384,19 +339,19 @@
                 "properties": {
                   "field_delimiter": {
                     "title": "Field delimiter",
-                    "description": "Delimiter used to separate fields in LTSV logs. Default: tab ('\\t').",
+                    "description": "Character between the fields, a tab by default. You can also write its character code.",
                     "type": "string",
                     "default": "\t"
                   },
                   "value_delimiter": {
                     "title": "Value delimiter",
-                    "description": "Delimiter used to separate label-value pairs in LTSV logs.",
+                    "description": "Character between a label and its value.",
                     "type": "string",
                     "default": ":"
                   },
                   "mapping": {
                     "title": "Field mapping",
-                    "description": "Dictionary mapping fields in logs to known fields.",
+                    "description": "Known field for each label that has a different name in the log.",
                     "type": [
                       "object",
                       "null"
@@ -408,38 +363,52 @@
                 }
               }
             }
+          },
+          {
+            "properties": {
+              "log_type": {
+                "const": "regexp"
+              },
+              "regexp_config": {
+                "title": "Regular expression",
+                "description": "Lines that no other format fits.",
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "pattern": {
+                    "title": "Pattern",
+                    "description": "Regular expression with a named group for each field to read.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              }
+            },
+            "required": [
+              "regexp_config"
+            ]
           }
         ]
       }
     }
   },
   "uiSchema": {
-    "group_response_codes": {
-      "ui:help": "When true, creates separate charts for each response code family (1xx, 2xx, 3xx, etc.), with individual response codes (200, 201, etc.) as dimensions within each family. When false, creates a single chart with all response codes as separate dimensions."
-    },
-    "log_type": {
-      "ui:widget": "radio",
-      "ui:options": {
-        "inline": true
-      }
-    },
-    "custom_fields": {
-      "ui:collapsible": true
-    },
-    "custom_time_fields": {
-      "ui:collapsible": true
-    },
     "ui:flavour": "tabs",
     "ui:options": {
       "tabs": [
         {
           "title": "Base",
           "fields": [
-            "update_every",
             "path",
             "exclude_path",
             "group_response_codes",
-            "histogram"
+            "histogram",
+            "update_every",
+            "autodetection_retry"
           ]
         },
         {
@@ -447,9 +416,9 @@
           "fields": [
             "log_type",
             "csv_config",
+            "json_config",
             "ltsv_config",
-            "regexp_config",
-            "json_config"
+            "regexp_config"
           ]
         },
         {
@@ -468,9 +437,115 @@
         }
       ]
     },
+    "path": {
+      "ui:placeholder": "/var/log/nginx/access.log",
+      "ui:help": "Use a pattern when the web server starts a new file every day or hour, for example `/var/log/httpd/access_log-*`. A job reads one file at a time: add a job for each log that grows at the same time."
+    },
+    "exclude_path": {
+      "ui:help": "Include the directory, because `*` does not match `/`. For example, `/var/log/nginx/*.gz` skips the compressed logs in `/var/log/nginx`."
+    },
+    "histogram": {
+      "ui:listFlavour": "list",
+      "ui:help": "For example, the bounds `0.1`, `0.5` and `1` count the requests that take up to 0.1 seconds, up to 0.5 seconds, up to 1 second, and longer. The log must have the times."
+    },
+    "autodetection_retry": {
+      "ui:help": "Set it if the log can be missing or empty when Netdata starts. Without retries, such a job stays off until you restart it."
+    },
+    "log_type": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true
+      },
+      "ui:help": "- `auto` detects LTSV, JSON and the common and combined formats of NGINX and Apache. The combined format can also have the request length, the request time and the upstream time at the end.\n- `csv` is for your own format with fields separated by spaces or another character.\n- `json` is for logs whose keys have other names than the known fields.\n- `ltsv` is for logs whose labels have other names than the known fields, or have `_`, `.` or `-`.\n- `regexp` is for everything else."
+    },
     "csv_config": {
-      "fields_per_record": {
-        "ui:help": "If negative, no check is made and records may have a variable number of fields."
+      "format": {
+        "ui:placeholder": "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent",
+        "ui:help": "Copy the format from the configuration of the web server. Netdata skips the fields that it does not know, and you can leave out fields at the end.\n\n- A field must have no other text around it: `$request_time` is read, `rt=$request_time` is not.\n- With another delimiter than a space, write `-` instead of the time of the request."
+      }
+    },
+    "json_config": {
+      "mapping": {
+        "additionalProperties": {
+          "ui:placeholder": "status"
+        },
+        "ui:help": "For example, map `http_status` to `status`. Write a nested key with dots, such as `http.status`.\n\nKnown fields have the names of NGINX variables, such as `status`, `request_time` and `upstream_response_time`. The integration page lists them all."
+      }
+    },
+    "ltsv_config": {
+      "mapping": {
+        "additionalProperties": {
+          "ui:placeholder": "status"
+        },
+        "ui:help": "For example, map `code` to `status`.\n\nKnown fields have the names of NGINX variables, such as `status`, `request_time` and `upstream_response_time`. The integration page lists them all."
+      }
+    },
+    "regexp_config": {
+      "pattern": {
+        "ui:placeholder": "^(?P<remote_addr>\\S+) .* \"(?P<request>[^\"]+)\" (?P<status>\\d+) (?P<body_bytes_sent>\\d+)",
+        "ui:help": "Name the groups after the known fields. Lines that do not match count as unmatched.\n\nKnown fields have the names of NGINX variables, such as `status`, `request_time` and `upstream_response_time`. The integration page lists them all."
+      }
+    },
+    "url_patterns": {
+      "ui:listFlavour": "list",
+      "ui:help": "Put specific patterns before general ones.",
+      "items": {
+        "name": {
+          "ui:placeholder": "api"
+        },
+        "match": {
+          "ui:placeholder": "* /api/*",
+          "ui:help": "The first character selects how the pattern matches:\n\n- `= /health`: the exact text\n- `* /api/*`: a glob pattern, where `*` is any text\n- `~ ^/api/v[0-9]+/`: a regular expression\n\nAn exclamation mark in front, such as `!* *.css`, selects everything that does not match.\n\nThe URI is the one in the log, usually with the query string."
+        }
+      }
+    },
+    "custom_fields": {
+      "ui:listFlavour": "list",
+      "ui:help": "Netdata creates the charts from one line of the log when the job starts. If that line has none of your fields, their charts are missing until the job restarts.",
+      "items": {
+        "name": {
+          "ui:placeholder": "upstream_cache_status"
+        },
+        "patterns": {
+          "ui:listFlavour": "list",
+          "ui:help": "Put specific patterns before general ones.",
+          "items": {
+            "name": {
+              "ui:placeholder": "hit"
+            },
+            "match": {
+              "ui:placeholder": "= HIT",
+              "ui:help": "The first character selects how the pattern matches:\n\n- `= /health`: the exact text\n- `* /api/*`: a glob pattern, where `*` is any text\n- `~ ^/api/v[0-9]+/`: a regular expression\n\nAn exclamation mark in front, such as `!* *.css`, selects everything that does not match."
+            }
+          }
+        }
+      }
+    },
+    "custom_time_fields": {
+      "ui:listFlavour": "list",
+      "ui:help": "A time with a dot, such as `0.150`, is in seconds. A whole number, such as `150000`, is in microseconds. For a time in milliseconds, use a custom numeric field.",
+      "items": {
+        "name": {
+          "ui:placeholder": "backend_time"
+        },
+        "histogram": {
+          "ui:listFlavour": "list",
+          "ui:help": "For example, `0.1`, `0.5` and `1`."
+        }
+      }
+    },
+    "custom_numeric_fields": {
+      "ui:listFlavour": "list",
+      "items": {
+        "name": {
+          "ui:placeholder": "connection_requests"
+        },
+        "units": {
+          "ui:placeholder": "requests"
+        },
+        "multiplier": {
+          "ui:help": "To see the decimals of small values, set the multiplier and the divisor to the same number, such as 1000."
+        }
       }
     }
   }

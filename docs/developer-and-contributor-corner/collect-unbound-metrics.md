@@ -76,7 +76,7 @@ Here are two examples for local Unbound servers, which may work based on your un
 jobs:
   - name: local
     address: 127.0.0.1:8953
-    cumulative: no
+    cumulative_stats: no
     use_tls: yes
     tls_skip_verify: yes
     tls_cert: /path/to/unbound_control.pem
@@ -84,12 +84,12 @@ jobs:
 
   - name: local
     address: 127.0.0.1:8953
-    cumulative: yes
+    cumulative_stats: yes
     use_tls: no
 ```
 
-Netdata will attempt to read `unbound.conf` to get the appropriate `address`, `cumulative`, `use_tls`, `tls_cert`, and
-`tls_key` parameters.
+Netdata will attempt to read `unbound.conf` to get the appropriate `address`, `cumulative_stats`, `use_tls`, `tls_cert`,
+and `tls_key` parameters.
 
 Restart Netdata with `sudo systemctl restart netdata`, or the appropriate method for your system.
 
@@ -108,11 +108,11 @@ jobs:
   - name: remote_cumulative
     address: 203.0.113.11:8953
     use_tls: no
-    cumulative: yes
+    cumulative_stats: yes
 
-  - name: remote
-    address: 203.0.113.10:8953
-    cumulative: yes
+  - name: remote_tls
+    address: 203.0.113.12:8953
+    cumulative_stats: yes
     use_tls: yes
     tls_cert: /etc/unbound/unbound_control.pem
     tls_key: /etc/unbound/unbound_control.key

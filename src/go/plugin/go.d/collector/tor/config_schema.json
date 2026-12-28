@@ -4,41 +4,41 @@
     "title": "Tor collector configuration.",
     "type": "object",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 1
-      },
-      "autodetection_retry": {
-        "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
-        "type": "integer",
-        "minimum": 0,
-        "default": 60
-      },
       "address": {
         "title": "Address",
-        "description": "The IP address and port where the Tor's Control Port listens for connections.",
+        "description": "Address of the control port of Tor, as `host:port`, or the path of its Unix socket.",
         "type": "string",
         "default": "127.0.0.1:9051"
       },
       "timeout": {
         "title": "Timeout",
-        "description": "Timeout for establishing a connection and communication (reading and writing) in seconds.",
+        "description": "Connection and read/write timeout, in seconds.",
         "type": "number",
         "minimum": 0.5,
         "default": 1
       },
       "password": {
         "title": "Password",
-        "description": "The password for authentication.",
+        "description": "Password of the control port, not its hash. Leave it empty if Tor requires no authentication.",
         "type": "string"
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       },
       "ha": {
@@ -110,8 +110,52 @@
     ]
   },
   "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "address",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Auth",
+          "fields": [
+            "password"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode",
+            "ha"
+          ]
+        }
+      ]
+    },
+    "address": {
+      "ui:help": "Tor opens the control port only when `ControlPort` is set in `torrc`. The usual port is 9051, on `127.0.0.1` only.\n\nTor can use a Unix socket instead, and does so by default in the Debian package: `/run/tor/control`. The `netdata` user must be in the `debian-tor` group to connect to it."
+    },
+    "timeout": {
+      "ui:help": "Accepts decimals, for example `1.5`."
+    },
+    "password": {
+      "ui:widget": "password",
+      "ui:placeholder": "${env:TOR_CONTROL_PASSWORD}",
+      "ui:help": "Enter the password that you gave to `tor --hash-password`. The value of `HashedControlPassword` in `torrc`, which starts with `16:`, is its hash and does not work here.\n\nNetdata does not support cookie authentication, which the Debian package turns on. If `torrc` has no `HashedControlPassword`, add one: Tor accepts either method."
+    },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
+      "ui:placeholder": "tor-relay",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "ha": {
       "ui:help": "If the job's `vnode` option names a virtual node, the job is shared through that node: set high availability on the virtual node and leave this section empty. Otherwise set it here, also for a job that creates its own node. How this collector identifies a job is on its integration page.",
@@ -123,15 +167,6 @@
       "group": {
         "ui:placeholder": "dc1"
       }
-    },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
-    },
-    "timeout": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
-    },
-    "password": {
-      "ui:widget": "password"
     }
   }
 }

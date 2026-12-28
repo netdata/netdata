@@ -188,8 +188,9 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 	handler := NewLogsHandler(cfg)
 
 	tests := map[string]struct {
-		payload string
-		want    map[string]map[string]string
+		payload   string
+		want      map[string]map[string]string
+		histogram string // section
 	}{
 		"full": {
 			payload: query,
@@ -199,6 +200,7 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 				"histogram":            {"EVENT_KIND": "Event Kind"},
 				"available_histograms": {"EVENT_KIND": "Event Kind"},
 			},
+			histogram: "histogram",
 		},
 		"delta": {
 			payload: delta,
@@ -208,6 +210,7 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 				"histogram_delta":      {"EVENT_KIND": "Event Kind"},
 				"available_histograms": {"EVENT_KIND": "Event Kind"},
 			},
+			histogram: "histogram_delta",
 		},
 	}
 	for name, tc := range tests {
@@ -224,6 +227,9 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 			for _, column := range []string{"EVENT_KIND", "MESSAGE"} {
 				assert.Contains(t, got["columns"], column, "columns stay keyed by field")
 			}
+			histogram := resp.RawResponse[tc.histogram].(map[string]any)
+			view := histogram["chart"].(map[string]any)["view"].(map[string]any)
+			assert.Equal(t, "Events Distribution by Event Kind", view["title"])
 		})
 	}
 }

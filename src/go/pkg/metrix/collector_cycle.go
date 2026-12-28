@@ -13,7 +13,7 @@ func (c *storeCycleController) BeginCycle() {
 	c.core.mu.Lock()
 	defer c.core.mu.Unlock()
 
-	if c.core.active != nil {
+	if c.core.active != nil || c.core.checkMembers != nil {
 		panic(errCycleActive)
 	}
 
@@ -28,7 +28,10 @@ func (c *storeCycleController) BeginCycle() {
 }
 
 // endCycleLocked closes the active frame and keeps it for the next cycle when it is worth reusing.
-func (c *storeCore) endCycleLocked() {
+func (c *storeCore) endCycleLocked(commit bool) {
+	for _, member := range c.active.members {
+		member.endMembership(commit)
+	}
 	frame := c.active
 	c.active = nil
 	if frame.recycle() {
@@ -44,10 +47,13 @@ func (c *storeCycleController) abortWithError(oldSnap *readSnapshot, err error) 
 		collectMeta: oldSnap.collectMeta,
 		series:      oldSnap.series,
 	}, oldSnap)
+	if oldSnap.collector != nil {
+		abortSnap.collector.measureParentsHint = oldSnap.collector.measureParentsHint
+	}
 	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
 	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
 	c.core.snapshot.Store(abortSnap)
-	c.core.endCycleLocked()
+	c.core.endCycleLocked(false)
 	return err
 }
 
@@ -100,6 +106,9 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	if c.core.active.err != nil {
 		return c.abortWithError(oldSnap, c.core.active.err)
 	}
+	if err := validateMembers(c.core.active.members); err != nil {
+		return c.abortWithError(oldSnap, err)
+	}
 
 	next := &readSnapshot{collectMeta: oldSnap.collectMeta}
 	next.collectMeta.LastSuccessSeq++
@@ -111,8 +120,8 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	} else if err := c.applyStagedWrites(oldSnap, next); err != nil {
 		return c.abortWithError(oldSnap, err)
 	}
+	c.core.endCycleLocked(true)
 	c.core.snapshot.Store(next)
-	c.core.endCycleLocked()
 	return nil
 }
 
@@ -233,9 +242,18 @@ func (c *storeCycleController) applyStagedWrites(oldSnap, next *readSnapshot) er
 
 	for key, staged := range c.core.active.measureSetGauges {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
-		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
+		kind := committedSeriesCloneFull
+		if staged.desc.mode == modeSnapshot {
+			kind = committedSeriesCloneGaugeOverwrite
+		}
+		series := getOrCreateCommitSeriesWithClone(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc, kind)
 		series.ownAggregates()
-		series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
+		if kind == committedSeriesCloneGaugeOverwrite {
+			// Staging already copied the caller's point. Transfer that private slice.
+			series.measureSetValues, staged.values = staged.values, nil
+		} else {
+			series.measureSetValues = append(series.measureSetValues[:0], staged.values...)
+		}
 		markSeriesSeen(series, successSeq)
 	}
 
@@ -287,9 +305,18 @@ func (c *storeCycleController) applyStagedWrites(oldSnap, next *readSnapshot) er
 	}
 	// Deferred so a pass that does not finish cannot leave descriptors settled for the next commit.
 	defer clear(settledDescs)
+	// Count only MeasureSets. Repeated scalar, histogram and summary rows
+	// cannot save any space in the projection's field descriptors.
+	var parents, repeats int
 	for key, series := range next.series {
 		if _, ok := settledDescs[series.desc]; ok {
+			if series.desc.kind == kindMeasureSet {
+				repeats++
+			}
 			continue
+		}
+		if series.desc != nil && series.desc.kind == kindMeasureSet {
+			parents++
 		}
 		liveNames[series.name] = struct{}{}
 		canonical, ok := resolution.canonicalFor(series.name)
@@ -323,6 +350,12 @@ func (c *storeCycleController) applyStagedWrites(oldSnap, next *readSnapshot) er
 
 	c.core.rebuildSeries = len(next.series) < beforeRetention || len(resolution.supersede) > 0
 	attachCollectorSnapshot(next, oldSnap)
+	// With up to three rows per name, building a lookup cost more time
+	// than descriptor sharing saved in cold projection benchmarks. A merge
+	// can undercount repeats, so use this only as a sizing hint.
+	if repeats > 2*parents {
+		next.collector.measureParentsHint = parents
+	}
 	if settledHostScopes != nil {
 		c.core.settledHostScopes = settledHostScopes
 	}
@@ -379,19 +412,7 @@ func (c *storeCycleController) AbortCycle() {
 		panic(errCycleMissing)
 	}
 
-	oldSnap := c.core.snapshot.Load()
-	// Alias previous committed maps directly. Safe by invariant:
-	// committed series/snapshots are immutable after publish.
-	abortSnap := attachCollectorSnapshot(&readSnapshot{
-		collectMeta: oldSnap.collectMeta,
-		series:      oldSnap.series,
-	}, oldSnap)
-
-	abortSnap.collectMeta.LastAttemptSeq = c.core.active.seq
-	abortSnap.collectMeta.LastAttemptStatus = CollectStatusFailed
-	c.core.snapshot.Store(abortSnap)
-
-	c.core.endCycleLocked()
+	c.abortWithError(c.core.snapshot.Load(), nil)
 }
 
 func (c *storeCore) prepareHostScopeForWriteLocked(scope HostScope) (HostScope, bool) {

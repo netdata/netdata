@@ -5,12 +5,10 @@ package powerdns
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/web"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
@@ -18,100 +16,72 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("powerdns", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
-		Config: Config{
-			HTTPConfig: web.HTTPConfig{
-				RequestConfig: web.RequestConfig{
-					URL: "http://127.0.0.1:8081",
-				},
-				ClientConfig: web.ClientConfig{
-					Timeout: confopt.Duration(time.Second),
-				},
-			},
-		},
+		Config:     defaultConfig(),
+		store:      store,
+		statistics: newStatisticsMetric(store),
 	}
-}
-
-type Config struct {
-	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
-	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
-	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	web.HTTPConfig     `       yaml:",inline"                       json:""`
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store      metrix.CollectorStore
+	statistics metrix.SnapshotMeasureSetGauge
 
 	httpClient *http.Client
 }
 
-func (c *Collector) Configuration() any {
-	return c.Config
-}
+func (c *Collector) Configuration() any { return c.Config }
 
 func (c *Collector) Init(ctx context.Context) error {
-	err := c.validateConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("config validation: %v", err)
+	if err := c.validateConfig(); err != nil {
+		return fmt.Errorf("config validation: %w", err)
 	}
 
-	client, err := c.initHTTPClient(ctx)
+	httpClient, err := web.NewHTTPClient(ctx, c.ClientConfig)
 	if err != nil {
-		return fmt.Errorf("init HTTP client: %v", err)
+		return fmt.Errorf("init HTTP client: %w", err)
 	}
-	c.httpClient = client
-
-	cs, err := c.initCharts()
-	if err != nil {
-		return fmt.Errorf("init charts: %v", err)
-	}
-	c.charts = cs
+	c.httpClient = httpClient
 
 	return nil
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	mx, err := c.collect(ctx)
+	_, err := c.collectStatistics(ctx)
+	return err
+}
+
+func (c *Collector) Collect(ctx context.Context) error {
+	values, err := c.collectStatistics(ctx)
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
-		return errors.New("no metrics collected")
-	}
+	c.statistics.ObserveFields(values)
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
-
-func (c *Collector) Collect(ctx context.Context) map[string]int64 {
-	ms, err := c.collect(ctx)
-	if err != nil {
-		c.Error(err)
-	}
-
-	if len(ms) == 0 {
-		return nil
-	}
-	return ms
-}
-
 func (c *Collector) Cleanup(context.Context) {
-	if c.httpClient == nil {
-		return
+	if c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
-	c.httpClient.CloseIdleConnections()
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }

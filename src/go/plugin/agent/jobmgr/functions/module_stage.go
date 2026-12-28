@@ -96,6 +96,7 @@ func prepareContainedModulePlans(
 	ctx context.Context,
 	epoch uint64,
 	attempts jobmgr.ProcessAttemptAuthority,
+	diagnostics jobmgr.DiagnosticObserver,
 	modules collectorapi.Registry,
 	providers []funcapi.ProcessFunctionProvider,
 ) (map[functionOwner]controllerModulePlan, error) {
@@ -113,7 +114,7 @@ func prepareContainedModulePlans(
 	stages := make([]modulePlanStage, 0, len(names))
 	for _, module := range names {
 		stage, err := startModulePlanStage(
-			ctx, epoch, attempts, functionOwner{name: module}, modulePlanAttemptIdentity(module),
+			ctx, epoch, attempts, diagnostics, functionOwner{name: module}, modulePlanAttemptIdentity(module),
 			func() (controllerModulePlan, error) { return buildControllerModulePlan(module, modules[module]) },
 		)
 		if err != nil {
@@ -130,7 +131,10 @@ func prepareContainedModulePlans(
 			Key:       jobmgr.ProcessAttemptIdentityKey("process-function-provider", provider.ID),
 			Resource:  jobmgr.ProcessAttemptDiagnosticResource(provider.ID, "process Function provider"),
 		}
-		stage, err := startModulePlanStage(ctx, epoch, attempts, owner, identity, func() (controllerModulePlan, error) { return buildProcessProviderPlan(provider) })
+		stage, err := startModulePlanStage(
+			ctx, epoch, attempts, diagnostics, owner, identity,
+			func() (controllerModulePlan, error) { return buildProcessProviderPlan(provider) },
+		)
 		if err != nil {
 			releaseModulePlanStages(stages)
 			return nil, err
@@ -187,6 +191,7 @@ func startModulePlanStage(
 	ctx context.Context,
 	epoch uint64,
 	attempts jobmgr.ProcessAttemptAuthority,
+	diagnostics jobmgr.DiagnosticObserver,
 	owner functionOwner,
 	identity jobmgr.ProcessAttemptIdentity,
 	build func() (controllerModulePlan, error),
@@ -211,6 +216,7 @@ func startModulePlanStage(
 				}
 				if bindErr := plan.agentBundle.bindContainment(
 					attempts,
+					diagnostics,
 					epoch,
 					identity.Key,
 					identity.Resource,

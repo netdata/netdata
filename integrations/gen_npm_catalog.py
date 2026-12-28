@@ -59,13 +59,14 @@ CAT_TOPOLOGY = 'network-performance-monitoring.topologies'
 CAT_SYSLOG = 'network-performance-monitoring.syslog'
 CAT_TRAPS = 'network-performance-monitoring.traps'
 
-# Corporate suffixes / acronyms that should not be naively title-cased when
+# Corporate suffixes, acronyms and brands that should not be title-cased when
 # humanizing a hyphenated IANA enterprise slug into a vendor display name.
 VENDOR_SUFFIX_FIXES = {
     'inc': 'Inc', 'ltd': 'Ltd', 'llc': 'LLC', 'gmbh': 'GmbH', 'co': 'Co',
     'corp': 'Corp', 'sa': 'S.A.', 'ag': 'AG', 'bv': 'B.V.', 'plc': 'PLC',
     'nv': 'N.V.', 'oy': 'Oy', 'as': 'AS', 'spa': 'S.p.A.', 'srl': 'S.r.l.',
     'kg': 'KG', 'ab': 'AB', 'usa': 'USA', 'uk': 'UK', 'gmbh.': 'GmbH',
+    '4rf': '4RF', 'nvent': 'nVent',
 }
 
 BGP_RE = re.compile(r'bgp', re.IGNORECASE)

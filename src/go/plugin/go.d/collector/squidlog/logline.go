@@ -4,410 +4,258 @@ package squidlog
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-// https://wiki.squid-cache.org/Features/LogFormat
-// http://www.squid-cache.org/Doc/config/logformat/
-// https://wiki.squid-cache.org/SquidFaq/SquidLogs#Squid_result_codes
-// https://www.websense.com/content/support/library/web/v773/wcg_help/squid.aspx
+// The known fields and their codes in the logformat of Squid: https://www.squid-cache.org/Doc/config/logformat/
+const (
+	fieldRespTime   = "resp_time"      // %tr
+	fieldClientAddr = "client_address" // %>a, %>A
+	fieldCacheCode  = "cache_code"     // %Ss
+	fieldHTTPCode   = "http_code"      // %>Hs
+	fieldRespSize   = "resp_size"      // %<st
+	fieldReqMethod  = "req_method"     // %rm
+	fieldHierCode   = "hier_code"      // %Sh
+	fieldServerAddr = "server_address" // %<a, %<A
+	fieldMimeType   = "mime_type"      // %mt
 
-/*
-4.6.1:
-logformat squid      %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %[un %Sh/%<a %mt
-logformat common     %>a %[ui %[un [%tl] "%rm %ru HTTP/%rv" %>Hs %<st %Ss:%Sh
-logformat combined   %>a %[ui %[un [%tl] "%rm %ru HTTP/%rv" %>Hs %<st "%{Referer}>h" "%{User-Agent}>h" %Ss:%Sh
-logformat referrer   %ts.%03tu %>a %{Referer}>h %ru
-logformat useragent  %>a [%tl] "%{User-Agent}>h"
-logformat icap_squid %ts.%03tu %6icap::tr %>A %icap::to/%03icap::Hs %icap::<st %icap::rm %icap::ru %un -/%icap::<A -
-*/
+	// The native format has pairs of fields.
+	fieldResultCode = "result_code" // %Ss/%>Hs
+	fieldHierarchy  = "hierarchy"   // %Sh/%<a
+)
 
-/*
-Valid Capture Name: [A-Za-z0-9_]+
-// TODO: namings
+func isKnownField(name string) bool {
+	switch name {
+	case fieldRespTime, fieldClientAddr, fieldCacheCode, fieldHTTPCode, fieldRespSize, fieldReqMethod, fieldHierCode,
+		fieldServerAddr, fieldMimeType, fieldResultCode, fieldHierarchy:
+		return true
+	}
+	return false
+}
 
-| local                   | squid format code | description                                                            |
-|-------------------------|-------------------|------------------------------------------------------------------------|
-| resp_time               | %tr               | Response time (milliseconds).
-| client_address          | %>a               | Client source IP address.
-| client_address          | %>A               | Client FQDN.
-| cache_code              | %Ss               | Squid request status (TCP_MISS etc).
-| http_code               | %>Hs              | The HTTP response status code from Content Gateway to client.
-| resp_size               | %<st              | Total size of reply sent to client (after adaptation).
-| req_method              | %rm               | Request method (GET/POST etc).
-| hier_code               | %Sh               | Squid hierarchy status (DEFAULT_PARENT etc).
-| server_address          | %<a               | Server IP address of the last server or peer connection.
-| server_address          | %<A               | Server FQDN or peer name.
-| mime_type               | %mt               | MIME content type.
-
-// Following needed to make default log format csv parsable
-| result_code             | %Ss/%03>Hs        | cache code and http code.
-| hierarchy               | %Sh/%<a           | hierarchy code and server address.
-
-Notes:
-- %<a: older versions of Squid would put the origin server hostname here.
-*/
-
+// The errors must not have the value: it can be any text from the log file.
 var (
-	errEmptyLine     = errors.New("empty line")
-	errBadRespTime   = errors.New("bad response time")
-	errBadClientAddr = errors.New("bad client address")
-	errBadCacheCode  = errors.New("bad cache code")
-	errBadHTTPCode   = errors.New("bad http code")
-	errBadRespSize   = errors.New("bad response size")
-	errBadReqMethod  = errors.New("bad request method")
-	errBadHierCode   = errors.New("bad hier code")
-	errBadServerAddr = errors.New("bad server address")
-	errBadMimeType   = errors.New("bad mime type")
-	errBadResultCode = errors.New("bad result code")
+	errEmptyLine     = errors.New("no known fields")
+	errBadRespTime   = errors.New("bad resp_time")
+	errBadClientAddr = errors.New("bad client_address")
+	errBadCacheCode  = errors.New("bad cache_code")
+	errBadHTTPCode   = errors.New("bad http_code")
+	errBadRespSize   = errors.New("bad resp_size")
+	errBadReqMethod  = errors.New("bad req_method")
+	errBadHierCode   = errors.New("bad hier_code")
+	errBadServerAddr = errors.New("bad server_address")
+	errBadResultCode = errors.New("bad result_code")
 	errBadHierarchy  = errors.New("bad hierarchy")
 )
 
-func newEmptyLogLine() *logLine {
-	var l logLine
-	l.reset()
-	return &l
+// logLine has the values of one line. A missing value is an empty string or noNumber.
+type logLine struct {
+	respTime   int64 // milliseconds
+	clientAddr string
+	cacheCode  string
+	httpCode   int    // only a known code
+	respSize   int64  // bytes
+	reqMethod  string // only a known method
+	hierCode   string
+	serverAddr string
+	mimeType   string // only a known type, without the subtype
 }
 
-type (
-	logLine struct {
-		clientAddr string
-		serverAddr string
+const noNumber = -1
 
-		respTime int
-		respSize int
-		httpCode int
+var emptyLogLine = logLine{
+	respTime: noNumber,
+	httpCode: noNumber,
+	respSize: noNumber,
+}
 
-		reqMethod string
-		mimeType  string
+func newEmptyLogLine() *logLine {
+	line := emptyLogLine
+	return &line
+}
 
-		cacheCode string
-		hierCode  string
-	}
-)
+func (l *logLine) reset() { *l = emptyLogLine }
 
-const (
-	fieldRespTime   = "resp_time"
-	fieldClientAddr = "client_address"
-	fieldCacheCode  = "cache_code"
-	fieldHTTPCode   = "http_code"
-	fieldRespSize   = "resp_size"
-	fieldReqMethod  = "req_method"
-	fieldHierCode   = "hier_code"
-	fieldServerAddr = "server_address"
-	fieldMimeType   = "mime_type"
-	fieldResultCode = "result_code"
-	fieldHierarchy  = "hierarchy"
-)
+func (l *logLine) empty() bool { return *l == emptyLogLine }
 
-func (l *logLine) Assign(field string, value string) (err error) {
-	if value == "" {
-		return
+func (l *logLine) hasRespTime() bool      { return l.respTime != noNumber }
+func (l *logLine) hasClientAddress() bool { return l.clientAddr != "" }
+func (l *logLine) hasCacheCode() bool     { return l.cacheCode != "" }
+func (l *logLine) hasHTTPCode() bool      { return l.httpCode != noNumber }
+func (l *logLine) hasRespSize() bool      { return l.respSize != noNumber }
+func (l *logLine) hasReqMethod() bool     { return l.reqMethod != "" }
+func (l *logLine) hasHierCode() bool      { return l.hierCode != "" }
+func (l *logLine) hasServerAddress() bool { return l.serverAddr != "" }
+func (l *logLine) hasMimeType() bool      { return l.mimeType != "" }
+
+// Assign sets a field. It returns an error when the value shows that the format does not fit the line. Values that
+// clients and servers choose, such as a method or a MIME type, can be unusual in a line that does fit.
+func (l *logLine) Assign(field string, value string) error {
+	// Squid logs `-` for a missing value.
+	if value == "" || value == "-" {
+		return nil
 	}
 
 	switch field {
 	case fieldRespTime:
-		err = l.assignRespTime(value)
+		return assignNumber(&l.respTime, value, errBadRespTime)
 	case fieldClientAddr:
-		err = l.assignClientAddress(value)
+		l.clientAddr = value
 	case fieldCacheCode:
-		err = l.assignCacheCode(value)
+		return l.assignCacheCode(value)
 	case fieldHTTPCode:
-		err = l.assignHTTPCode(value)
+		return l.assignHTTPCode(value)
 	case fieldRespSize:
-		err = l.assignRespSize(value)
+		return assignNumber(&l.respSize, value, errBadRespSize)
 	case fieldReqMethod:
-		err = l.assignReqMethod(value)
+		return l.assignReqMethod(value)
 	case fieldHierCode:
-		err = l.assignHierCode(value)
-	case fieldMimeType:
-		err = l.assignMimeType(value)
+		return l.assignHierCode(value)
 	case fieldServerAddr:
-		err = l.assignServerAddress(value)
+		l.serverAddr = value
+	case fieldMimeType:
+		l.assignMimeType(value)
 	case fieldResultCode:
-		err = l.assignResultCode(value)
+		return l.assignPair(fieldCacheCode, fieldHTTPCode, value, errBadResultCode)
 	case fieldHierarchy:
-		err = l.assignHierarchy(value)
+		return l.assignPair(fieldHierCode, fieldServerAddr, value, errBadHierarchy)
 	}
-	return err
-}
-
-const hyphen = "-"
-
-func (l *logLine) assignRespTime(time string) error {
-	if time == hyphen {
-		return errBadRespTime
-	}
-	v, err := strconv.Atoi(time)
-	if err != nil || !isRespTimeValid(v) {
-		return errBadRespTime
-	}
-	l.respTime = v
 	return nil
 }
 
-func (l *logLine) assignClientAddress(address string) error {
-	if address == hyphen {
-		return errBadClientAddr
+func (l *logLine) assignPair(field1, field2, value string, errBad error) error {
+	value1, value2, ok := strings.Cut(value, "/")
+	if !ok || value1 == "" {
+		return errBad
 	}
-	l.clientAddr = address
+	if err := l.Assign(field1, value1); err != nil {
+		return err
+	}
+	return l.Assign(field2, value2)
+}
+
+func assignNumber(number *int64, value string, errBad error) error {
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < 0 {
+		return errBad
+	}
+	*number = n
 	return nil
 }
 
-func (l *logLine) assignCacheCode(code string) error {
-	if code == hyphen || !isCacheCodeValid(code) {
+// assignHTTPCode also keeps the codes that the Squid documentation adds to those of HTTP: 0 for no response, and 600 to
+// 603. Squid 4 logs any other number with three digits that a server sends, such as 042 or 999.
+func (l *logLine) assignHTTPCode(value string) error {
+	code, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || len(value) != 3 && code != 0 {
+		return errBadHTTPCode
+	}
+	if code == 0 || code >= 100 && code <= 603 {
+		l.httpCode = int(code)
+	}
+	return nil
+}
+
+// assignCacheCode accepts tags that start with the transport, such as `TCP_MEM_HIT`. Requests that fail early have
+// `NONE`, `NONE_NONE` since Squid 5, or `TAG_NONE` before Squid 4.
+func (l *logLine) assignCacheCode(value string) error {
+	transport, tags, _ := strings.Cut(value, "_")
+	switch transport {
+	case "NONE":
+	case "TCP", "UDP", "TAG":
+		if tags == "" {
+			return errBadCacheCode
+		}
+	default:
 		return errBadCacheCode
 	}
-	l.cacheCode = code
+	for i := range len(tags) {
+		if c := tags[i]; c != '_' && (c < 'A' || c > 'Z') {
+			return errBadCacheCode
+		}
+	}
+	l.cacheCode = value
 	return nil
 }
 
-func (l *logLine) assignHTTPCode(code string) error {
-	if code == hyphen {
-		return errBadHTTPCode
-	}
-	v, err := strconv.Atoi(code)
-	if err != nil || !isHTTPCodeValid(v) {
-		return errBadHTTPCode
-	}
-	l.httpCode = v
-	return nil
-}
-
-func (l *logLine) assignResultCode(code string) error {
-	i := strings.IndexByte(code, '/')
-	if i <= 0 {
-		return errBadResultCode
-	}
-	if err := l.assignCacheCode(code[:i]); err != nil {
-		return err
-	}
-	return l.assignHTTPCode(code[i+1:])
-}
-
-func (l *logLine) assignRespSize(size string) error {
-	if size == hyphen {
-		return errBadRespSize
-	}
-	v, err := strconv.Atoi(size)
-	if err != nil || !isRespSizeValid(v) {
-		return errBadRespSize
-	}
-	l.respSize = v
-	return nil
-}
-
-func (l *logLine) assignReqMethod(method string) error {
-	if method == hyphen || !isReqMethodValid(method) {
-		return errBadReqMethod
-	}
-	l.reqMethod = method
-	return nil
-}
-
-func (l *logLine) assignHierCode(code string) error {
-	if code == hyphen || !isHierCodeValid(code) {
+// assignHierCode does not accept unknown codes, because a user name with a space moves its second word to this field.
+// `TIMEOUT_` comes before any code when other caches do not answer in time.
+func (l *logLine) assignHierCode(value string) error {
+	code := strings.TrimPrefix(value, "TIMEOUT_")
+	if !isKnownHierCode(strings.TrimPrefix(code, "HIER_")) {
 		return errBadHierCode
 	}
-	l.hierCode = code
+	l.hierCode = value
 	return nil
 }
 
-func (l *logLine) assignServerAddress(address string) error {
-	// Logged as "-" if there is no hierarchy information.
-	// For TCP HIT, TCP failures, cachemgr requests and all UDP requests, there is no hierarchy information.
-	if address == hyphen {
-		return nil
-	}
-	l.serverAddr = address
-	return nil
-}
-
-func (l *logLine) assignHierarchy(hierarchy string) error {
-	i := strings.IndexByte(hierarchy, '/')
-	if i <= 0 {
-		return errBadHierarchy
-	}
-	if err := l.assignHierCode(hierarchy[:i]); err != nil {
-		return err
-	}
-	return l.assignServerAddress(hierarchy[i+1:])
-}
-
-func (l *logLine) assignMimeType(mime string) error {
-	// ICP exchanges usually don't have any content type, and thus are logged "-".
-	//Also, some weird replies have content types ":" or even empty ones.
-	if mime == hyphen || mime == ":" {
-		return nil
-	}
-	// format: type/subtype, type/subtype;parameter=value
-	i := strings.IndexByte(mime, '/')
-	if i <= 0 {
-		return errBadMimeType
-	}
-
-	if !isMimeTypeValid(mime[:i]) {
-		return nil
-	}
-
-	l.mimeType = mime[:i] // drop subtype
-
-	return nil
-}
-
-func (l logLine) verify() error {
-	if l.empty() {
-		return fmt.Errorf("verify: %w", errEmptyLine)
-	}
-	if l.hasRespTime() && !l.isRespTimeValid() {
-		return fmt.Errorf("verify: %w", errBadRespTime)
-	}
-	if l.hasClientAddress() && !l.isClientAddressValid() {
-		return fmt.Errorf("verify: %w", errBadClientAddr)
-	}
-	if l.hasCacheCode() && !l.isCacheCodeValid() {
-		return fmt.Errorf("verify: %w", errBadCacheCode)
-	}
-	if l.hasHTTPCode() && !l.isHTTPCodeValid() {
-		return fmt.Errorf("verify: %w", errBadHTTPCode)
-	}
-	if l.hasRespSize() && !l.isRespSizeValid() {
-		return fmt.Errorf("verify: %w", errBadRespSize)
-	}
-	if l.hasReqMethod() && !l.isReqMethodValid() {
-		return fmt.Errorf("verify: %w", errBadReqMethod)
-	}
-	if l.hasHierCode() && !l.isHierCodeValid() {
-		return fmt.Errorf("verify: %w", errBadHierCode)
-	}
-	if l.hasServerAddress() && !l.isServerAddressValid() {
-		return fmt.Errorf("verify: %w", errBadServerAddr)
-	}
-	if l.hasMimeType() && !l.isMimeTypeValid() {
-		return fmt.Errorf("verify: %w", errBadMimeType)
-	}
-	return nil
-}
-
-func (l logLine) empty() bool                { return l == emptyLogLine }
-func (l logLine) hasRespTime() bool          { return !isEmptyNumber(l.respTime) }
-func (l logLine) hasClientAddress() bool     { return !isEmptyString(l.clientAddr) }
-func (l logLine) hasCacheCode() bool         { return !isEmptyString(l.cacheCode) }
-func (l logLine) hasHTTPCode() bool          { return !isEmptyNumber(l.httpCode) }
-func (l logLine) hasRespSize() bool          { return !isEmptyNumber(l.respSize) }
-func (l logLine) hasReqMethod() bool         { return !isEmptyString(l.reqMethod) }
-func (l logLine) hasHierCode() bool          { return !isEmptyString(l.hierCode) }
-func (l logLine) hasServerAddress() bool     { return !isEmptyString(l.serverAddr) }
-func (l logLine) hasMimeType() bool          { return !isEmptyString(l.mimeType) }
-func (l logLine) isRespTimeValid() bool      { return isRespTimeValid(l.respTime) }
-func (l logLine) isClientAddressValid() bool { return reAddress.MatchString(l.clientAddr) }
-func (l logLine) isCacheCodeValid() bool     { return isCacheCodeValid(l.cacheCode) }
-func (l logLine) isHTTPCodeValid() bool      { return isHTTPCodeValid(l.httpCode) }
-func (l logLine) isRespSizeValid() bool      { return isRespSizeValid(l.respSize) }
-func (l logLine) isReqMethodValid() bool     { return isReqMethodValid(l.reqMethod) }
-func (l logLine) isHierCodeValid() bool      { return isHierCodeValid(l.hierCode) }
-func (l logLine) isServerAddressValid() bool { return reAddress.MatchString(l.serverAddr) }
-func (l logLine) isMimeTypeValid() bool      { return isMimeTypeValid(l.mimeType) }
-
-func (l *logLine) reset() {
-	l.respTime = emptyNumber
-	l.clientAddr = emptyString
-	l.cacheCode = emptyString
-	l.httpCode = emptyNumber
-	l.respSize = emptyNumber
-	l.reqMethod = emptyString
-	l.hierCode = emptyString
-	l.serverAddr = emptyString
-	l.mimeType = emptyString
-}
-
-var emptyLogLine = *newEmptyLogLine()
-
-const (
-	emptyString = "__empty_string__"
-	emptyNumber = -9999
-)
-
-var (
-	// IPv4, IPv6, FQDN.
-	reAddress = regexp.MustCompile(`^(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[a-f0-9:]{3,}|[a-zA-Z0-9-.]{3,})$`)
-)
-
-func isEmptyString(s string) bool {
-	return s == emptyString || s == ""
-}
-
-func isEmptyNumber(n int) bool {
-	return n == emptyNumber
-}
-
-func isRespTimeValid(time int) bool {
-	return time >= 0
-}
-
-// isCacheCodeValid does not guarantee cache result code is valid, but it is very likely.
-func isCacheCodeValid(code string) bool {
-	// https://wiki.squid-cache.org/SquidFaq/SquidLogs#Squid_result_codes
-	if code == "NONE" || code == "NONE_NONE" {
+// The codes of Squid 3.5 to 7 (src/hier_code.h), and three of Squid 2. In the log, only NONE and DIRECT have the prefix
+// `HIER_`.
+func isKnownHierCode(code string) bool {
+	switch code {
+	case "NONE", "DIRECT", "SIBLING_HIT", "PARENT_HIT", "DEFAULT_PARENT", "SINGLE_PARENT", "FIRSTUP_PARENT",
+		"FIRST_PARENT_MISS", "CLOSEST_PARENT_MISS", "CLOSEST_PARENT", "CLOSEST_DIRECT", "NO_DIRECT_FAIL",
+		"SOURCE_FASTEST", "ROUNDROBIN_PARENT", "CD_PARENT_HIT", "CD_SIBLING_HIT", "CARP", "ANY_OLD_PARENT",
+		"USERHASH_PARENT", "SOURCEHASH_PARENT", "PINNED", "ORIGINAL_DST", "STANDBY_POOL",
+		"NO_PARENT_DIRECT", "CACHE_DIGEST_HIT", "NO_CACHE_DIGEST_DIRECT":
 		return true
 	}
-	return len(code) > 5 && (code[:4] == "TCP_" || code[:4] == "UDP_")
+	return false
 }
 
-func isHTTPCodeValid(code int) bool {
-	// https://wiki.squid-cache.org/SquidFaq/SquidLogs#HTTP_status_codes
-	return code == 0 || code >= 100 && code <= 603
+// reReqMethod matches the methods that HTTP allows, except for plain numbers. A client can send any of them. Only the
+// known ones are kept, so that clients cannot add dimensions.
+var reReqMethod = regexp.MustCompile("^[0-9!#$%&'*+.^_`|~-]*[A-Za-z][0-9A-Za-z!#$%&'*+.^_`|~-]*$")
+
+func (l *logLine) assignReqMethod(value string) error {
+	if isKnownReqMethod(value) {
+		l.reqMethod = value
+		return nil
+	}
+	if !reReqMethod.MatchString(value) {
+		return errBadReqMethod
+	}
+	return nil
 }
 
-func isRespSizeValid(size int) bool {
-	return size >= 0
-}
-
-func isReqMethodValid(method string) bool {
-	// https://wiki.squid-cache.org/SquidFaq/SquidLogs#Request_methods
+// The methods that Squid knows (src/http/MethodType.h), its name for no method, and the requests of other caches.
+func isKnownReqMethod(method string) bool {
 	switch method {
-	case "GET",
-		"HEAD",
-		"POST",
-		"PUT",
-		"PATCH",
-		"DELETE",
-		"CONNECT",
-		"OPTIONS",
-		"TRACE",
-		"ICP_QUERY",
-		"PURGE",
-		"PROPFIND",
-		"PROPATCH",
-		"MKCOL",
-		"COPY",
-		"MOVE",
-		"LOCK",
-		"UNLOCK",
-		"NONE":
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PURGE", "PRI",
+		"LINK", "UNLINK", "BIND", "UNBIND", "REBIND",
+		"PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", "SEARCH", "ACL", "MKCALENDAR", "ORDERPATCH",
+		"VERSION-CONTROL", "CHECKOUT", "CHECKIN", "UNCHECKOUT", "REPORT", "UPDATE", "LABEL", "MERGE", "BASELINE-CONTROL",
+		"MKWORKSPACE", "MKACTIVITY", "MKREDIRECTREF", "UPDATEREDIRECTREF",
+		"NONE",
+		"ICP_QUERY", "HTCP_NOP", "HTCP_TST", "HTCP_MON", "HTCP_SET", "HTCP_CLR":
 		return true
 	}
 	return false
 }
 
-// isHierCodeValid does not guarantee hierarchy code is valid, but it is very likely.
-func isHierCodeValid(code string) bool {
-	// https://wiki.squid-cache.org/SquidFaq/SquidLogs#Hierarchy_Codes
-	return len(code) > 6 && code[:5] == "HIER_"
-}
-
-// isMimeTypeValid expects only mime type part.
-func isMimeTypeValid(mimeType string) bool {
-	// https://www.iana.org/assignments/media-types/media-types.xhtml
-	if mimeType == "text" {
-		return true
-	}
+func (l *logLine) assignMimeType(value string) {
+	mimeType, _, _ := strings.Cut(value, "/")
 	switch mimeType {
-	case "application", "audio", "font", "image", "message", "model", "multipart", "video":
-		return true
+	case "application", "audio", "font", "image", "message", "model", "multipart", "text", "video":
+		l.mimeType = mimeType
 	}
-	return false
+}
+
+// reAddress matches IP addresses, host names, and the names of parent proxies.
+var reAddress = regexp.MustCompile(`^[0-9A-Za-z.:_-]+$`)
+
+// verify makes the checks that are too slow for every line. The line that a job starts with must pass them.
+func (l *logLine) verify() error {
+	if l.empty() {
+		return errEmptyLine
+	}
+	if l.hasClientAddress() && !reAddress.MatchString(l.clientAddr) {
+		return errBadClientAddr
+	}
+	if l.hasServerAddress() && !reAddress.MatchString(l.serverAddr) {
+		return errBadServerAddr
+	}
+	return nil
 }

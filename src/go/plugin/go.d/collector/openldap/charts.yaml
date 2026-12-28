@@ -1,0 +1,119 @@
+version: v1
+context_namespace: openldap
+
+# Keep the original chart IDs and priorities across the migration to V2.
+groups:
+  - family: connections
+    metrics:
+      - monitor_current_connections
+      - monitor_total_connections
+    charts:
+      - id: current_connections
+        context: current_connections
+        title: Current Connections
+        units: connections
+        dimensions:
+          - selector: monitor_current_connections
+            name: active
+      - id: connections
+        context: connections
+        title: Connections
+        units: connections/s
+        priority: 70001
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_total_connections
+            name: connections
+
+  - family: activity
+    metrics:
+      - monitor_bytes_sent
+      - monitor_entries_sent
+      - monitor_referrals_sent
+    charts:
+      - id: bytes_sent
+        context: traffic
+        title: Traffic
+        units: bytes/s
+        type: area
+        priority: 70002
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_bytes_sent
+            name: sent
+      - id: entries_sent
+        context: entries
+        title: Entries
+        units: entries/s
+        priority: 70003
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_entries_sent
+            name: sent
+      - id: referrals_sent
+        context: referrals
+        title: Referrals
+        units: referrals/s
+        priority: 70004
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_referrals_sent
+            name: sent
+
+  - family: operations
+    metrics:
+      - monitor_completed_operations
+      - monitor_initiated_operations
+      - monitor_completed_bind_operations
+      - monitor_completed_search_operations
+      - monitor_completed_unbind_operations
+      - monitor_completed_add_operations
+      - monitor_completed_delete_operations
+      - monitor_completed_modify_operations
+      - monitor_completed_compare_operations
+      - monitor_read_waiters
+      - monitor_write_waiters
+    charts:
+      - id: operations
+        context: operations
+        title: Operations
+        units: operations/s
+        priority: 70005
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_completed_operations
+            name: completed
+          - selector: monitor_initiated_operations
+            name: initiated
+      - id: operations_by_type
+        context: operations_by_type
+        title: Operations by Type
+        units: operations/s
+        type: stacked
+        priority: 70006
+        algorithm: incremental
+        dimensions:
+          - selector: monitor_completed_bind_operations
+            name: bind
+          - selector: monitor_completed_search_operations
+            name: search
+          - selector: monitor_completed_unbind_operations
+            name: unbind
+          - selector: monitor_completed_add_operations
+            name: add
+          - selector: monitor_completed_delete_operations
+            name: delete
+          - selector: monitor_completed_modify_operations
+            name: modify
+          - selector: monitor_completed_compare_operations
+            name: compare
+      - id: waiters
+        context: waiters
+        title: Waiters
+        units: waiters
+        priority: 70007
+        dimensions:
+          - selector: monitor_read_waiters
+            name: read
+          - selector: monitor_write_waiters
+            name: write

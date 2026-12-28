@@ -1722,8 +1722,8 @@ void *journalfile_v2_write_data_page(struct journal_v2_header *j2_header, void *
     if (journalfile_verify_space(j2_header, data, sizeof(*data_page)))
         return NULL;
 
-    data_page->delta_start_s = (uint32_t) (page_info->start_time_s - (time_t) (j2_header->start_time_ut) / USEC_PER_SEC);
-    data_page->delta_end_s = (uint32_t) (page_info->end_time_s - (time_t) (j2_header->start_time_ut) / USEC_PER_SEC);
+    data_page->delta_start_s = (uint32_t) (page_info->start_time_s - (time_t)(j2_header->start_time_ut / USEC_PER_SEC));
+    data_page->delta_end_s = (uint32_t) (page_info->end_time_s - (time_t)(j2_header->start_time_ut / USEC_PER_SEC));
     data_page->extent_index = page_info->extent_index;
 
     data_page->update_every_s = page_info->update_every_s;
@@ -2041,7 +2041,7 @@ bool journalfile_migrate_to_v2_callback(Word_t section, unsigned datafile_fileno
                 memcpy(data_start + JOURNAL_V2_SAMPLES_DESCRIPTOR_OFFSET, &samples_descriptor, sizeof(samples_descriptor));
             }
 
-            // Prepare to write checksum for the file
+            // File trailer: CRC32 of the header struct only (data pointer cleared first so the CRC is stable)
             j2_header.data = NULL;
             journal_v2_trailer = (struct journal_v2_block_trailer *)(data_start + trailer_offset);
             crc = crc32(0L, Z_NULL, 0);

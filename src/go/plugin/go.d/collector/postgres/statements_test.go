@@ -44,12 +44,13 @@ func newStatementsMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 }
 
 func expectStatementsNotInstalled(t *testing.T, m sqlmock.Sqlmock) {
-	mockExpect(t, m, queryStatementExtension(), []byte(" nspname | max | block_size | extversion | server_version | started\n---\n"))
+	mockExpect(t, m, queryStatementExtension(), []byte(" max | block_size | has_info | nspname | untrusted_owner | extversion | server_version | started\n---\n"))
 }
 
 // statementFixture holds the psql tables recorded from one PostgreSQL version (testdata/statements/pgNN.txt): a
-// small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The source version, postmaster start and monitoring
-// role columns were added to the original recordings. The synthetic reset timestamp is a minute before the snapshot.
+// small mixed workload after pg_stat_statements_reset(), track_planning on from 13. The source schema and version,
+// postmaster start, monitoring role and untrusted owner columns were added to the original recordings. The synthetic
+// reset timestamp is a minute before the snapshot.
 type statementFixture map[string][]byte
 
 func readStatementFixture(t *testing.T, version string) statementFixture {
@@ -67,8 +68,8 @@ func readStatementFixture(t *testing.T, version string) statementFixture {
 	return fx
 }
 
-// rows returns a fixture table as mock rows; edit may replace a numeric cell, and an empty cell is NULL (no recorded
-// column holds empty text).
+// rows returns a fixture table as mock rows; edit may replace a numeric cell, and an empty cell is NULL, except for
+// untrusted_owner, the only column that holds empty text.
 func (fx statementFixture) rows(
 	t *testing.T,
 	name string,
@@ -82,7 +83,9 @@ func (fx statementFixture) rows(
 		for i, v := range row {
 			values[i] = v
 			if v == "" {
-				values[i] = nil
+				if cols[i] != "untrusted_owner" {
+					values[i] = nil
+				}
 				continue
 			}
 			f, err := strconv.ParseFloat(v, 64)
@@ -110,13 +113,17 @@ var statementBump = map[string]float64{
 	"shared_blks_hit": 10, "shared_blks_read": 1, "temp_blks_read": 3, "temp_blks_written": 2,
 }
 
-func expectStatementDetection(t *testing.T, m sqlmock.Sqlmock, fx statementFixture, extension *sqlmock.Rows) {
+func expectStatementDetection(
+	t *testing.T,
+	m sqlmock.Sqlmock,
+	fx statementFixture,
+	schema string,
+	extension *sqlmock.Rows,
+) {
 	t.Helper()
 	m.ExpectQuery(queryStatementExtension()).WillReturnRows(extension)
-	m.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements").
+	m.ExpectQuery(informationSchemaColumns).WithArgs(schema, "pg_stat_statements").
 		WillReturnRows(fx.rows(t, "columns", nil))
-	m.ExpectQuery(informationSchemaColumns).WithArgs("public", "pg_stat_statements_info").
-		WillReturnRows(fx.rows(t, "info_columns", nil))
 }
 
 // expectStatementFixtureRead expects the snapshot taken step read intervals after the recorded one, with the
@@ -130,14 +137,18 @@ func expectStatementFixtureRead(
 	detect bool,
 ) {
 	if detect {
-		expectStatementDetection(t, m, fx, fx.rows(t, "extension", nil))
+		expectStatementDetection(t, m, fx, "public", fx.rows(t, "extension", nil))
 	}
-	facts := func() *sqlmock.Rows {
-		return fx.rows(t, "facts", func(col string, v float64) (float64, bool) {
-			return v + float64(10*step), col == "now"
-		})
+	expectFacts := func() {
+		m.ExpectQuery(queryStatementFacts(src)).
+			WillReturnRows(fx.rows(t, "facts", func(col string, v float64) (float64, bool) {
+				return v + float64(10*step), col == "now"
+			}))
+		if src.info != "" {
+			m.ExpectQuery(queryStatementEvictions(src)).WillReturnRows(fx.rows(t, "evictions", nil))
+		}
 	}
-	m.ExpectQuery(queryStatementFacts(src)).WillReturnRows(facts())
+	expectFacts()
 	entries := fx.rows(t, "statements", func(col string, v float64) (float64, bool) {
 		bump, ok := statementBump[col]
 		// Planning columns of PostgreSQL 12 are constants of the query, not counters.
@@ -147,7 +158,7 @@ func expectStatementFixtureRead(
 		return v + float64(step)*bump, ok
 	})
 	m.ExpectQuery(queryStatements(src)).WillReturnRows(entries)
-	m.ExpectQuery(queryStatementFacts(src)).WillReturnRows(facts())
+	expectFacts()
 }
 
 func serverStatementSeries(field string) string {
@@ -224,7 +235,11 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 
 	for version, test := range tests {
 		t.Run(version, func(t *testing.T) {
-			test.source.serverVersion, test.source.version = test.pgVersion, test.extVersion
+			test.source.statementSourceID = statementSourceID{
+				schema:        "public",
+				version:       test.extVersion,
+				serverVersion: test.pgVersion,
+			}
 			fx := readStatementFixture(t, version)
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
@@ -315,14 +330,14 @@ type statementHarness struct {
 	mock  sqlmock.Sqlmock
 	now   time.Time
 	facts statementFacts
-	// afterFacts, when set, adds the expectations of the next snapshot between its facts and entries queries.
-	afterFacts func()
+	// redetected, when set, is the source the next snapshot detects, because its facts do not describe the current one.
+	redetected *statementSource
 }
 
 var statementSourceV17 = statementSource{
 	function: `"public"."pg_stat_statements"`, info: `"public"."pg_stat_statements_info"`, execTime: "total_exec_time",
 	planning: true, toplevel: true, statsSince: true, max: 5000, blockSize: 8192,
-	statementSourceID: statementSourceID{serverVersion: 170006, version: "1.11"},
+	statementSourceID: statementSourceID{schema: "public", serverVersion: 170006, version: "1.11"},
 }
 
 func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
@@ -346,10 +361,11 @@ func (h *statementHarness) serverNow() float64 { return float64(h.now.UnixNano()
 // expectRead expects one snapshot at the harness clock.
 func (h *statementHarness) expectRead(rows ...stmtRow) {
 	src := h.c.stmts.source
-	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
-	if h.afterFacts != nil {
-		h.afterFacts()
-		h.afterFacts = nil
+	h.expectFacts(src)
+	if h.redetected != nil {
+		src, h.redetected = h.redetected, nil
+		expectStatementDetection(h.t, h.mock, readStatementFixture(h.t, "17"), src.schema, statementExtensionRow(src, 5000))
+		h.expectFacts(src)
 	}
 	if h.facts.track != "none" {
 		if src.entriesOnly() {
@@ -358,27 +374,29 @@ func (h *statementHarness) expectRead(rows ...stmtRow) {
 		} else {
 			h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(statementMockRows(rows))
 		}
-		h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+		h.expectFacts(src)
+	}
+}
+
+// expectFacts expects the facts queries for src. Its info view is read only while the facts describe src.
+func (h *statementHarness) expectFacts(src *statementSource) {
+	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+	if src.info != "" && src.statementSourceID == h.facts.statementSourceID {
+		h.mock.ExpectQuery(queryStatementEvictions(src)).WillReturnRows(
+			sqlmock.NewRows([]string{"dealloc", "dealloc_reset"}).AddRow(h.facts.dealloc, h.facts.deallocReset))
 	}
 }
 
 // factsRow returns the harness facts as the facts query's row at the harness clock.
 func (h *statementHarness) factsRow() *sqlmock.Rows {
 	f := h.facts
-	var dealloc, deallocReset any
-	if f.dealloc.Valid {
-		dealloc = f.dealloc.Int64
-	}
-	if f.deallocReset.Valid {
-		deallocReset = f.deallocReset.Float64
-	}
 	planning := "off"
 	if f.trackPlanning {
 		planning = "on"
 	}
-	return sqlmock.NewRows([]string{"track", "track_planning", "now", "read_all_stats", "dealloc",
-		"dealloc_reset", "role_oid", "extversion", "server_version", "started"}).
-		AddRow(f.track, planning, h.serverNow(), f.readAllStats, dealloc, deallocReset, f.roleOID, f.version, f.serverVersion, f.started)
+	return sqlmock.NewRows([]string{"track", "track_planning", "now", "read_all_stats", "role_oid",
+		"nspname", "untrusted_owner", "extversion", "server_version", "started"}).
+		AddRow(f.track, planning, h.serverNow(), f.readAllStats, f.roleOID, f.schema, f.untrustedOwner, f.version, f.serverVersion, f.started)
 }
 
 func statementMockRows(rows []stmtRow) *sqlmock.Rows {
@@ -505,18 +523,21 @@ func TestStatementDeltas(t *testing.T) {
 	}
 }
 
-func statementExtensionRow(id statementSourceID, maxEntries int) *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"nspname", "max", "block_size", "extversion", "server_version", "started"}).
-		AddRow("public", maxEntries, 8192, id.version, id.serverVersion, id.started)
+func statementExtensionRow(src *statementSource, maxEntries int) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"max", "block_size", "has_info", "nspname", "untrusted_owner", "extversion", "server_version", "started"}).
+		AddRow(maxEntries, 8192, src.info != "", src.schema, src.untrustedOwner, src.version, src.serverVersion, src.started)
 }
 
-func (h *statementHarness) expectRedetection() {
-	h.afterFacts = func() {
-		fx := readStatementFixture(h.t, "17")
-		expectStatementDetection(h.t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 5000))
-		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
-	}
+// statementSourceV17At is statementSourceV17 where and as the facts describe it.
+func statementSourceV17At(facts statementFacts) *statementSource {
+	src := statementSourceV17
+	src.statementSourceID = facts.statementSourceID
+	src.function = `"` + facts.schema + `"."pg_stat_statements"`
+	src.info = `"` + facts.schema + `"."pg_stat_statements_info"`
+	return &src
 }
+
+func (h *statementHarness) expectRedetection() { h.redetected = statementSourceV17At(h.facts) }
 
 func TestStatementRebaseline(t *testing.T) {
 	tests := map[string]struct {
@@ -534,6 +555,14 @@ func TestStatementRebaseline(t *testing.T) {
 		"a reconnect changes only the backend version": {
 			change: func(h *statementHarness) {
 				h.facts.serverVersion = 180001
+				h.expectRedetection()
+			},
+			advance: 10 * time.Second,
+		},
+		"the extension moves to another schema": {
+			change: func(h *statementHarness) {
+				// Its old names can belong to another user's objects now: neither is read again.
+				h.facts.schema = "stats"
 				h.expectRedetection()
 			},
 			advance: 10 * time.Second,
@@ -560,9 +589,7 @@ func TestStatementRebaseline(t *testing.T) {
 			}
 			h.expectRead(entry(1, 1000))
 			assertStatementSeries(t, emptyServerValues(1), h.cycle(10*time.Second), "the window is a new baseline")
-			wantSource := statementSourceV17
-			wantSource.statementSourceID = h.facts.statementSourceID
-			assert.Equal(t, wantSource, *h.c.stmts.source)
+			assert.Equal(t, statementSourceV17At(h.facts), h.c.stmts.source)
 
 			h.expectRead(entry(1, 1010))
 			assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second), "the next window")
@@ -732,6 +759,30 @@ func TestStatementReadFailures(t *testing.T) {
 	}
 }
 
+func TestStatementUntrustedOwner(t *testing.T) {
+	expectDetectionOnly := func(h *statementHarness) {
+		h.mock.ExpectQuery(queryStatementExtension()).WillReturnRows(statementExtensionRow(statementSourceV17At(h.facts), 5000))
+	}
+
+	// The expected queries are complete: nothing reads the extension's own objects while its owner is untrusted.
+	h := newStatementHarness(t, statementSourceV17)
+	h.expectRead(entry(1, 10))
+	h.cycle(10 * time.Second)
+	h.expectRead(entry(1, 20))
+	assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second))
+
+	src := h.c.stmts.source
+	h.facts.untrustedOwner = "role app owns schema public"
+	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+	expectDetectionOnly(h)
+	assert.Empty(t, h.cycle(statementDetectEvery), "nothing is written: the charts expire")
+	assert.Nil(t, h.c.stmts.source)
+
+	expectDetectionOnly(h)
+	assert.Empty(t, h.cycle(10*time.Second), "the owner is checked again after five minutes")
+	assert.Nil(t, h.c.stmts.source)
+}
+
 func TestStatementSnapshotBoundaries(t *testing.T) {
 	const window = 10 * time.Second
 	t.Run("reset between facts and entries counts post-reset work once", func(t *testing.T) {
@@ -744,7 +795,7 @@ func TestStatementSnapshotBoundaries(t *testing.T) {
 		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 20)}))
 		h.facts.deallocReset.Float64 = h.serverNow()
 		h.facts.dealloc.Int64 = 0
-		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
+		h.expectFacts(h.c.stmts.source)
 		assertStatementSeries(t, emptyServerValues(math.NaN()), h.cycle(time.Second))
 
 		h.expectRead(entry(1, 25))
@@ -782,7 +833,7 @@ func TestStatementSnapshotBoundaries(t *testing.T) {
 		h.cycle(window)
 		h.expectReadRows(statementMockRows([]stmtRow{entry(1, 1000)}))
 		h.facts.serverVersion = 180001
-		h.mock.ExpectQuery(queryStatementFacts(h.c.stmts.source)).WillReturnRows(h.factsRow())
+		h.expectFacts(h.c.stmts.source)
 		assertStatementSeries(t, map[string]float64{entriesSeries("used"): math.NaN(),
 			entriesSeries("available"): math.NaN()}, h.cycle(time.Second))
 		h.expectRedetection()
@@ -808,18 +859,20 @@ func TestStatementSnapshotBoundaries(t *testing.T) {
 func TestStatementReconnectDuringFirstDetection(t *testing.T) {
 	// Both servers have SQL extension 1.8. Only the PostgreSQL 14 server can have indistinguishable nested entries.
 	fx := readStatementFixture(t, "13")
-	src := statementSource{statementSourceID: statementSourceID{version: "1.8", serverVersion: 130022},
+	src := statementSource{statementSourceID: statementSourceID{schema: "public", version: "1.8", serverVersion: 130022},
 		function: `"public"."pg_stat_statements"`, execTime: "total_exec_time", planning: true}
 	h := newStatementHarness(t, src)
-	oldID := h.facts.statementSourceID
+	old := src
+	old.statementSourceID = h.facts.statementSourceID
 	h.c.stmts.source = nil
 	h.facts.serverVersion = 140019 // same startup timestamp and installed extension version
-	expectStatementDetection(t, h.mock, fx, statementExtensionRow(oldID, 5000))
-	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
-	expectStatementDetection(t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 1000))
-	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
+	src.statementSourceID = h.facts.statementSourceID
+	expectStatementDetection(t, h.mock, fx, "public", statementExtensionRow(&old, 5000))
+	h.expectFacts(&old)
+	expectStatementDetection(t, h.mock, fx, "public", statementExtensionRow(&src, 1000))
+	h.expectFacts(&src)
 	h.mock.ExpectQuery("SELECT count(*) FROM " + src.function + "(false);").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-	h.mock.ExpectQuery(queryStatementFacts(&src)).WillReturnRows(h.factsRow())
+	h.expectFacts(&src)
 	want := map[string]float64{entriesSeries("used"): 2, entriesSeries("available"): 998}
 	assertStatementSeries(t, want, h.cycle(10*time.Second))
 	h.expectRead(entry(1, 1000), entry(1, 5))
@@ -840,14 +893,10 @@ func TestStatementUpgradeBaseline(t *testing.T) {
 	// A restart preserves counters. The first query uses the cached 1.8 projection, which cannot report a reset time.
 	h.facts.started = "2023-11-14T22:13:20.000001Z"
 	h.facts.version = "1.11"
-	h.mock.ExpectQuery(queryStatementFacts(&old)).WillReturnRows(h.factsRow())
-	fx := readStatementFixture(t, "17")
-	expectStatementDetection(t, h.mock, fx, statementExtensionRow(h.facts.statementSourceID, 5000))
 	h.facts.dealloc = sql.NullInt64{Int64: 7, Valid: true}
 	h.facts.deallocReset = sql.NullFloat64{Float64: h.serverNow() - 500, Valid: true}
-	h.mock.ExpectQuery(queryStatementFacts(&statementSourceV17)).WillReturnRows(h.factsRow())
-	h.mock.ExpectQuery(queryStatements(&statementSourceV17)).WillReturnRows(statementMockRows([]stmtRow{entry(1, 1000)}))
-	h.mock.ExpectQuery(queryStatementFacts(&statementSourceV17)).WillReturnRows(h.factsRow())
+	h.expectRedetection()
+	h.expectRead(entry(1, 1000))
 	assertStatementSeries(t, map[string]float64{entriesSeries("used"): 1, entriesSeries("available"): 4999}, h.cycle(window))
 	h.expectRead(entry(1, 1010))
 	assertStatementSeries(t, serverValues(1, 1), h.cycle(window), "only the ten calls since the new baseline")
@@ -856,7 +905,7 @@ func TestStatementUpgradeBaseline(t *testing.T) {
 // expectReadRows expects one snapshot at the harness clock that returns rows.
 func (h *statementHarness) expectReadRows(rows *sqlmock.Rows) {
 	src := h.c.stmts.source
-	h.mock.ExpectQuery(queryStatementFacts(src)).WillReturnRows(h.factsRow())
+	h.expectFacts(src)
 	h.mock.ExpectQuery(queryStatements(src)).WillReturnRows(rows)
 }
 

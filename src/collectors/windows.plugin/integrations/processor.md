@@ -129,6 +129,7 @@ Metrics:
 | Metric | Description | Dimensions | Unit |
 |:------|:------------|:----------|:----|
 | system.cpu | Total CPU utilization | interrupts, user, privileged, dpc | percentage |
+| system.intr | CPU Interrupts | interrupts | interrupts/s |
 
 
 ### Per CPU

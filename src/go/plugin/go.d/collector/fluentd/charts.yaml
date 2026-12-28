@@ -1,0 +1,47 @@
+version: v1
+context_namespace: fluentd
+
+# Keep the existing chart IDs and default order.
+groups:
+  - family: retry count
+    metrics:
+      - retry_count
+    charts:
+      - id: retry_count
+        context: retry_count
+        title: Plugin Retry Count
+        units: count
+        lifecycle:
+          dimensions:
+            expire_after_cycles: 5
+        dimensions:
+          - selector: retry_count
+            name_from_label: plugin_id
+
+  - family: buffer
+    metrics:
+      - buffer_queue_length
+      - buffer_total_queued_size
+    charts:
+      - id: buffer_queue_length
+        context: buffer_queue_length
+        title: Plugin Buffer Queue Length
+        units: queue length
+        priority: 70001
+        lifecycle:
+          dimensions:
+            expire_after_cycles: 5
+        dimensions:
+          - selector: buffer_queue_length
+            name_from_label: plugin_id
+      - id: buffer_total_queued_size
+        context: buffer_total_queued_size
+        title: Plugin Buffer Total Size
+        units: buffer total size
+        priority: 70002
+        lifecycle:
+          dimensions:
+            expire_after_cycles: 5
+        dimensions:
+          - selector: buffer_total_queued_size
+            name_from_label: plugin_id

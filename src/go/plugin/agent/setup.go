@@ -84,6 +84,7 @@ func (a *Agent) buildDiscoveryConf(enabled collectorapi.Registry) discoverySetup
 	for name, creator := range enabled {
 		reg.Register(name, confgroup.Default{
 			MinUpdateEvery:     a.MinUpdateEvery,
+			InputValidator:     creator.InputValidator,
 			UpdateEvery:        creator.UpdateEvery,
 			AutoDetectionRetry: creator.AutoDetectionRetry,
 			Priority:           creator.Priority,

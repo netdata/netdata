@@ -550,7 +550,8 @@ static long unittest_string_entries(void) {
     return entries;
 }
 
-// returns the number of strings that were freed, but were still referenced
+// Shutdown only. Releases the static merge string, drops the intern indexes and returns how many entries were
+// still indexed. Those STRING objects are not freed. Nothing may use STRINGs after this call.
 size_t string_destroy(void) {
     size_t referenced = 0;
 

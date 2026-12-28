@@ -34,11 +34,34 @@ func (dcjc *DynCfgJobController) prepareAdd(
 			message: fmt.Sprintf("Single-instance collector %s does not support add.", target.module),
 		})
 	}
+	rejectAdd := func(failure jobFailure) (lifecycle.PreparedResourceTransaction, error) {
+		// A file may register while the Agent has the name reserved for
+		// Add. Restate that request after the rejection releases the name.
+		if dcjc.templates != nil {
+			if state := dcjc.candidates.view(scope.ID); state != nil && state.Restore.pendingFile() && state.Binding != nil {
+				postimage, err := candidateGraphBinding(scope.ID, state.Binding)
+				if err != nil {
+					return nil, err
+				}
+				config := state.Binding.Config
+				registration := restoreRegistration(state.Restore.generation, "request")
+				return dcjc.noop(scope, current, permit, rejectedResult(failure),
+					dcjc.registrationCleanup(*postimage, config.SourceType(), config.Source(), dyncfg.ConfigTypeJob, registration, false))
+			}
+		}
+		return dcjc.reject(scope, current, permit, failure)
+	}
 	config, failure := dcjc.parseConfig(request, target.module, target.name)
 	if failure.valid {
-		return dcjc.reject(scope, current, permit, failure.failure)
+		return rejectAdd(failure.failure)
 	}
-	if _, err := dcjc.runConfigOperation(ctx, config, configOperationValidate, true); err != nil {
+	validation := configOperationValidate
+	if dcjc.templates != nil && dcjc.candidates.view(scope.ID).hiddenStock() {
+		// Admission validates the same settings without interrupting an
+		// in-flight stock check. Only adoption may revoke its authority.
+		validation = configOperationAdmit
+	}
+	if _, err := dcjc.runConfigOperation(ctx, config, validation, true); err != nil {
 		if ctx.Err() != nil || lifecycle.OwnershipRetained(err) {
 			return nil, err
 		}
@@ -53,7 +76,7 @@ func (dcjc *DynCfgJobController) prepareAdd(
 		if !ok {
 			return nil, err
 		}
-		return dcjc.reject(scope, current, permit, rejection)
+		return rejectAdd(rejection)
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil {
@@ -66,6 +89,16 @@ func (dcjc *DynCfgJobController) prepareAdd(
 		Status:  dyncfg.StatusAccepted.String(),
 		Payload: payload,
 	}
+	reply := adoptedReply(dyncfg.CommandAdd, dyncfg.StatusAccepted, jobFailure{})
+	delta, err := dcjc.candidates.prepareExact(config, false, dcjc.scheduler.retries.now())
+	if err != nil {
+		return nil, err
+	}
+	reply.candidate = delta
+	if dcjc.templates != nil {
+		delta.after.Restore = candidateRestore{generation: fmt.Sprintf("a%d", target.wire.revision), selection: "current"}
+	}
+	registration := restoreRegistration(delta.after.Restore.generation, "added")
 	return dcjc.prepareMutation(
 		ctx,
 		scope,
@@ -74,8 +107,8 @@ func (dcjc *DynCfgJobController) prepareAdd(
 		permit,
 		resourceRemovalDisposition(current),
 		&postimage,
-		adoptedReply(dyncfg.CommandAdd, dyncfg.StatusAccepted, jobFailure{}),
-		dcjc.configCreateCleanup(postimage, confgroup.TypeDyncfg, request.CallerSource, dyncfg.ConfigTypeJob),
+		reply,
+		dcjc.registrationCleanup(postimage, confgroup.TypeDyncfg, request.CallerSource, dyncfg.ConfigTypeJob, registration, false),
 	)
 }
 
@@ -110,6 +143,17 @@ func (dcjc *DynCfgJobController) prepareUpdate(
 	scope lifecycle.ResourceTransactionScope,
 	permit lifecycle.LongLivedPermit,
 ) (lifecycle.PreparedResourceTransaction, error) {
+	if dcjc.templates != nil {
+		if state := dcjc.candidates.view(scope.ID); state != nil && state.Restore.blocked() {
+			// A correction replaces the rejected override. Its enabled
+			// intent is independent of the inactive reference's health.
+			record = dyncfg.GraphRecord{ID: scope.ID, Module: target.module, Name: target.name, Status: dyncfg.StatusFailed.String()}
+			if state.Restore.policy == "disabled" {
+				record.Status = dyncfg.StatusDisabled.String()
+			}
+			exists = true
+		}
+	}
 	if !exists {
 		return dcjc.reject(scope, current, permit, jobFailure{
 			class:   failureNotFound,
@@ -127,14 +171,18 @@ func (dcjc *DynCfgJobController) prepareUpdate(
 			message: "updating is not allowed in 'accepted' state.",
 		}, status)
 	}
-	oldConfig, err := graphRecordConfig(record)
-	if err != nil {
-		return nil, err
+	var oldConfig confgroup.Config
+	if record.Payload() != "" {
+		var err error
+		oldConfig, err = graphRecordConfig(record)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if status == dyncfg.StatusRunning &&
 		oldConfig.SourceType() == confgroup.TypeDyncfg &&
 		oldConfig.Hash() == config.Hash() {
-		return dcjc.satisfy(scope, current, permit, status, nil)
+		return dcjc.satisfy(target, scope, current, permit, status)
 	}
 	payload, err := yaml.Marshal(config)
 	if err != nil {
@@ -186,7 +234,6 @@ func (dcjc *DynCfgJobController) prepareUpdate(
 		cleanup: func(postimage dyncfg.GraphConfig, status dyncfg.Status) lifecycle.TaskCleanup {
 			return dcjc.updateCleanup(target, request, oldConfig, postimage, status)
 		},
-		removedCleanup: dcjc.configDeleteCleanup(dcjc.configID(target.module, target.name)),
 		messages: candidateMessages{
 			busy:        "config update is busy; retry the command.",
 			deadline:    "config update timed out; retry the command.",
@@ -207,7 +254,7 @@ func (dcjc *DynCfgJobController) prepareEnable(
 		})
 	}
 	if state := dcjc.candidates.view(scope.ID); state != nil && state.Enablement == candidateEnabled {
-		return dcjc.satisfy(scope, current, permit, dyncfg.Status(record.Status), nil)
+		return dcjc.satisfy(target, scope, current, permit, dyncfg.Status(record.Status))
 	}
 	delta, err := dcjc.candidates.prepareEnable(scope.ID, dcjc.scheduler.retries.now())
 	if err != nil {
@@ -282,8 +329,7 @@ func (dcjc *DynCfgJobController) prepareStoredRestart(
 		cleanup: func(_ dyncfg.GraphConfig, status dyncfg.Status) lifecycle.TaskCleanup {
 			return dcjc.configStatusCleanup(target.resourceID, status)
 		},
-		removedCleanup: dcjc.configDeleteCleanup(dcjc.externalID(target.resourceID)),
-		messages:       messages,
+		messages: messages,
 	}, current, scope, permit)
 }
 
@@ -296,7 +342,6 @@ type candidateCommand struct {
 	postimage      dyncfg.GraphConfig                                            // record for config; the status is set per outcome
 	adoptsFailures bool                                                          // whether a failure the plugin retries is adopted
 	cleanup        func(dyncfg.GraphConfig, dyncfg.Status) lifecycle.TaskCleanup // protocol frame for an adopted postimage
-	removedCleanup lifecycle.TaskCleanup                                         // protocol frame when a plain stock job is removed
 	messages       candidateMessages
 }
 
@@ -417,7 +462,6 @@ func (dcjc *DynCfgJobController) prepareCandidate(
 	failurePlan := probeFailurePlan{
 		postimage:        failedPostimage,
 		failedCleanup:    failedCleanup,
-		removedCleanup:   cmd.removedCleanup,
 		reply:            reply,
 		removePlainStock: cmd.config.SourceType() == confgroup.TypeStock,
 	}
@@ -442,6 +486,13 @@ func (dcjc *DynCfgJobController) prepareDisable(
 	scope lifecycle.ResourceTransactionScope,
 ) (lifecycle.PreparedResourceTransaction, error) {
 	permit := lifecycle.LongLivedPermit{}
+	if !exists && dcjc.templates != nil {
+		if state := dcjc.candidates.view(scope.ID); state != nil && state.Restore.blocked() {
+			return dcjc.prepareMutation(ctx, scope, current, nil, permit, resourceRemovalDisposition(current), nil,
+				adoptedReply(dyncfg.CommandDisable, dyncfg.StatusDisabled, jobFailure{}),
+				dcjc.configStatusCleanup(scope.ID, dyncfg.StatusDisabled))
+		}
+	}
 	if !exists {
 		return dcjc.reject(scope, current, permit, jobFailure{
 			class:   failureNotFound,
@@ -449,7 +500,7 @@ func (dcjc *DynCfgJobController) prepareDisable(
 		})
 	}
 	if record.Status == dyncfg.StatusDisabled.String() {
-		return dcjc.satisfy(scope, current, permit, dyncfg.StatusDisabled, nil)
+		return dcjc.satisfy(target, scope, current, permit, dyncfg.StatusDisabled)
 	}
 	postimage := graphConfig(record, dyncfg.StatusDisabled)
 	return dcjc.prepareMutation(
@@ -474,6 +525,12 @@ func (dcjc *DynCfgJobController) prepareRemove(
 	scope lifecycle.ResourceTransactionScope,
 ) (lifecycle.PreparedResourceTransaction, error) {
 	permit := lifecycle.LongLivedPermit{}
+	if dcjc.templates != nil && target.creator.InstancePolicy != collectorapi.InstancePolicySingle {
+		if state := dcjc.candidates.view(scope.ID); state != nil && state.Restore.blocked() {
+			record.Module, record.Name = target.module, target.name
+			return dcjc.removeAndResolveConflict(ctx, record, current, scope, permit)
+		}
+	}
 	if !exists {
 		return dcjc.reject(scope, current, permit, jobFailure{
 			class:   failureNotFound,
@@ -499,15 +556,5 @@ func (dcjc *DynCfgJobController) prepareRemove(
 			message: "removing configurations of type 'single' is not supported, only 'job' configurations can be removed.",
 		})
 	}
-	return dcjc.prepareMutation(
-		ctx,
-		scope,
-		current,
-		nil,
-		permit,
-		resourceRemovalDisposition(current),
-		nil,
-		adoptedReply(dyncfg.CommandRemove, "", jobFailure{}),
-		dcjc.configDeleteCleanup(dcjc.configID(record.Module, record.Name)),
-	)
+	return dcjc.removeAndResolveConflict(ctx, record, current, scope, permit)
 }

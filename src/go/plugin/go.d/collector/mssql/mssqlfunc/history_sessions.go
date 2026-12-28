@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssqlfunc
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+const (
+	sessionHistoryMethodID = "session-history"
+	sessionChartLimit      = 1000
+	sessionHistoryHelp     = "Running requests and blockers from retained 10-second samples, including idle blockers. " +
+		"Live samples have one row per request. Failed samples and gaps show when recording stopped. " +
+		"SQL Server reports during gaps are best effort. Enable recording with functions.session_history.enabled. " + queryTextWarning
+
+	// paramJournalSources is the selector of the journal SDK. A page can cover only one stream, so paramServer
+	// replaces it.
+	paramJournalSources = "__logs_sources"
+)
+
+func sessionHistoryFunctionConfig() funcapi.FunctionConfig {
+	return funcapi.FunctionConfig{
+		ID:           sessionHistoryMethodID,
+		Name:         "Session History",
+		Help:         sessionHistoryHelp,
+		Tags:         "logs",
+		ResponseType: "logs",
+	}
+}
+
+// sessionHistoryFieldNames are the names that the dashboard shows for the fields of a row.
+var sessionHistoryFieldNames = map[string]string{
+	sessionhistory.FieldMessage:              "Message",
+	sessionhistory.FieldJob:                  "Job",
+	sessionhistory.FieldEvent:                "Event",
+	sessionhistory.FieldSource:               "Source",
+	sessionhistory.FieldSampleID:             "Sample",
+	sessionhistory.FieldInterval:             "Sample Interval (ms)",
+	sessionhistory.FieldServer:               "Server",
+	sessionhistory.FieldServerStart:          "Server Start",
+	sessionhistory.FieldServerTime:           "Server Time",
+	sessionhistory.FieldBlockedSessions:      "Blocked Sessions",
+	sessionhistory.FieldGroupBlockedSessions: "Blocked Sessions in Group",
+	sessionhistory.FieldSession:              "Session",
+	sessionhistory.FieldRequest:              "Request",
+	sessionhistory.FieldLoginTime:            "Login Time",
+	sessionhistory.FieldRole:                 "Role",
+	sessionhistory.FieldHead:                 "Top of the Tree",
+	sessionhistory.FieldApplication:          "Application",
+	sessionhistory.FieldHost:                 "Host",
+	sessionhistory.FieldLogin:                "Login",
+	sessionhistory.FieldClientAddress:        "Client Address",
+	sessionhistory.FieldDatabase:             "Database",
+	sessionhistory.FieldStatus:               "Status",
+	sessionhistory.FieldCommand:              "Command",
+	sessionhistory.FieldWaitType:             "Wait Type",
+	sessionhistory.FieldWaitCategory:         "Wait Category",
+	sessionhistory.FieldWaitTime:             "Wait Time (ms)",
+	sessionhistory.FieldWaitResource:         "Wait Resource",
+	sessionhistory.FieldBlockedBy:            "Blocked By",
+	sessionhistory.FieldRootSession:          "Root Blocker Session",
+	sessionhistory.FieldRootApplication:      "Root Blocker Application",
+	sessionhistory.FieldRootHost:             "Root Blocker Host",
+	sessionhistory.FieldRootLogin:            "Root Blocker Login",
+	sessionhistory.FieldLongestWait:          "Longest Wait (ms)",
+	sessionhistory.FieldRequestStart:         "Request Start",
+	sessionhistory.FieldDuration:             "Duration (ms)",
+	sessionhistory.FieldCPUTime:              "CPU Time (ms)",
+	sessionhistory.FieldLogicalReads:         "Logical Reads",
+	sessionhistory.FieldWrites:               "Writes",
+	sessionhistory.FieldOpenTransactions:     "Open Transactions",
+	sessionhistory.FieldTransactionID:        "Transaction ID",
+	sessionhistory.FieldTransactionStart:     "Transaction Start",
+	sessionhistory.FieldIsolationLevel:       "Isolation Level",
+	sessionhistory.FieldQueryHash:            "Query Hash",
+	sessionhistory.FieldQuery:                "Query",
+	sessionhistory.FieldSessions:             "Sessions",
+	sessionhistory.FieldStoredSessions:       "Stored Sessions",
+	sessionhistory.FieldHeads:                "Blocking Tree Heads",
+	sessionhistory.FieldThreshold:            "Blocked Process Threshold (ms)",
+	sessionhistory.FieldReason:               "Reason",
+	sessionhistory.FieldErrorNumber:          "SQL Server Error",
+	sessionhistory.FieldGapFrom:              "Gap Start",
+	sessionhistory.FieldGapTo:                "Gap End",
+	sessionhistory.FieldGapServerFrom:        "Gap Start (Server Time)",
+	sessionhistory.FieldGapServerTo:          "Gap End (Server Time)",
+	sessionhistory.FieldGapResult:            "Gap Result",
+	sessionhistory.FieldGapSamples:           "Samples From Reports",
+	sessionhistory.FieldGapMinWait:           "Estimated Wait (ms)",
+}
+
+func sessionHistoryLogs(stream *sessionhistory.Stream) *eventjournal.LogsHandler {
+	return eventjournal.NewLogsHandler(eventjournal.LogsConfig{
+		Dir:                stream.Dir(),
+		Method:             sessionHistoryMethodID,
+		FunctionName:       "mssql:" + sessionHistoryMethodID,
+		Subject:            "MSSQL session history",
+		Help:               sessionHistoryHelp,
+		ObservedTimePaging: true, // a stream has one writer
+		DefaultFacets: []string{
+			sessionhistory.FieldEvent,
+			sessionhistory.FieldRole,
+			sessionhistory.FieldRootApplication,
+			sessionhistory.FieldRootHost,
+			sessionhistory.FieldRootLogin,
+			sessionhistory.FieldRootSession,
+			sessionhistory.FieldApplication,
+			sessionhistory.FieldHost,
+			sessionhistory.FieldLogin,
+			sessionhistory.FieldDatabase,
+			sessionhistory.FieldWaitCategory,
+			sessionhistory.FieldWaitType,
+			sessionhistory.FieldSource,
+		},
+		DefaultHistogram: sessionhistory.FieldRole,
+		DefaultViewKeys:  sessionHistoryViewKeys,
+		VisibleColumns:   sessionHistoryViewKeys,
+		SQLColumns:       []string{sessionhistory.FieldQuery},
+		FieldNames:       sessionHistoryFieldNames,
+	})
+}
+
+var sessionHistoryViewKeys = []string{
+	sessionhistory.FieldMessage,
+	sessionhistory.FieldRole,
+	sessionhistory.FieldApplication,
+	sessionhistory.FieldHost,
+	sessionhistory.FieldLogin,
+	sessionhistory.FieldDatabase,
+	sessionhistory.FieldWaitType,
+	sessionhistory.FieldRootSession,
+	sessionhistory.FieldRootApplication,
+	sessionhistory.FieldQuery,
+}
+
+func sessionHistory(ctx context.Context, req historyRequest) *funcapi.FunctionResponse {
+	logs := sessionHistoryLogs(req.stream)
+	var response *funcapi.FunctionResponse
+	if req.Info {
+		response = logs.HandleRaw(ctx, req.RawMethodRequest)
+	} else {
+		response = readSessionLogs(ctx, req.stream, logs, req.RawMethodRequest)
+	}
+	raw := response.RawResponse
+	if raw == nil {
+		return response
+	}
+	if req.stream.ReadOnly() {
+		// A terminal has no writer service to confirm a cursor. Offer a single snapshot only.
+		delete(raw, "last_modified")
+		raw["pagination"] = map[string]any{"enabled": false}
+	}
+	if accepted, ok := raw["accepted_params"].([]any); ok {
+		accepted = slices.DeleteFunc(accepted, func(param any) bool { return param == paramJournalSources })
+		raw["accepted_params"] = append(accepted, paramServer)
+	}
+	if req.Info || raw["accepted_params"] != nil {
+		raw["required_params"] = []any{req.selector.RequiredParam()}
+	}
+	return response
+}
+
+// The SDK computes counts, facets, histograms and page boundaries as it reads. Limit that read to samples
+// with a final marker, including when a filter hides the markers themselves.
+func readSessionLogs(
+	ctx context.Context,
+	stream *sessionhistory.Stream,
+	logs *eventjournal.LogsHandler,
+	req funcapi.RawMethodRequest,
+) *funcapi.FunctionResponse {
+	query, err := parseSessionQuery(req.Payload)
+	if err != nil {
+		return funcapi.ErrorResponse(400, "%s", err)
+	}
+	// Use the SDK's own normalization, including relative times and sub-second boundaries.
+	info := req
+	query.fields["info"] = true
+	info.Payload, _ = json.Marshal(query.fields)
+	bounds := eventjournal.ReadWithLiveMetadata(ctx, info, logs.HandleRawWithFiles)
+	after, end, ok := bounds.Window()
+	if !ok {
+		return bounds.Response
+	}
+	readOnly := stream.ReadOnly()
+	var before *eventjournal.QueryView
+	var cursor uint64
+	if readOnly {
+		if query.paging() {
+			return funcapi.UnavailableResponse("Session history paging requires the running Agent.")
+		}
+	} else {
+		inventory, err := stream.Inventory(ctx)
+		if err != nil {
+			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
+		}
+		before = before.WithFiles(inventory.Files)
+		cursor = uint64(inventory.Summary().LastJournalUsec)
+	}
+
+	from, to := time.UnixMicro(after), time.UnixMicro(end-1)
+	window, err := stream.Window(ctx, from, earlier(to, time.Now()))
+	if err == nil {
+		err = window.CheckHeads(ctx, stream, from, nil)
+	}
+	if err != nil {
+		return funcapi.UnavailableResponse("Could not verify session history coverage. Retry the query.")
+	}
+	query.selectCommitted(after, end-1, window.Committed)
+	scans, failed := query.read(ctx, req, logs, window.Committed)
+	if failed != nil {
+		return failed
+	}
+	if !readOnly {
+		inventory, err := stream.Inventory(ctx)
+		if err != nil {
+			return funcapi.UnavailableResponse(eventjournal.ScanUnconfirmedCursor.Message())
+		}
+		current := before.WithFiles(inventory.Files)
+		for _, read := range scans {
+			// Do not advance past an append whose marker was absent from our window.
+			if issue := read.Check(before, current, cursor, true); issue != "" {
+				return funcapi.UnavailableResponse(issue.Message())
+			}
+		}
+	}
+	response := scans[0].Response
+	raw := response.RawResponse
+	if echo, ok := raw["_request"].(map[string]any); ok {
+		echo["selections"] = query.selections
+		if query.separateChart {
+			echo["histogram"] = query.histogram
+		}
+	}
+	if raw["message"] != nil && len(window.Unsampled) > 0 {
+		describeUnsampled(raw, window.Unsampled)
+	}
+	return response
+}
+
+// describeUnsampled adds the times without samples to the message of a response.
+func describeUnsampled(raw map[string]any, parts []sessionhistory.Unsampled) {
+	const listed = 5
+	message, _ := raw["message"].(map[string]any)
+	if message == nil {
+		message = map[string]any{"title": "Some of this time has no samples"}
+		raw["message"] = message
+	}
+	var texts []string
+	if description, _ := message["description"].(string); description != "" {
+		texts = append(texts, strings.TrimSpace(description))
+	}
+	const layout = "2006-01-02 15:04:05"
+	for _, part := range parts[:min(len(parts), listed)] {
+		prefix := "No samples"
+		if part.MissingHeads {
+			prefix = "Missing blockers"
+			if part.From.Equal(part.To) {
+				texts = append(texts, fmt.Sprintf("%s at %s UTC. %s.", prefix, part.To.UTC().Format(layout), part.Text))
+				continue
+			}
+		}
+		texts = append(texts, fmt.Sprintf(
+			"%s from %s to %s UTC. %s.", prefix,
+			part.From.UTC().Format(layout),
+			part.To.UTC().Format(layout),
+			part.Text,
+		))
+	}
+	if more := len(parts) - listed; more > 0 {
+		texts = append(texts, fmt.Sprintf("%d more intervals with missing samples or blockers.", more))
+	}
+	message["description"] = strings.Join(texts, " ")
+	message["status"] = "warning"
+}

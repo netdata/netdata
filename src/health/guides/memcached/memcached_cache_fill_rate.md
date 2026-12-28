@@ -1,6 +1,8 @@
 ### Understand the alert
 
-This alert, `memcached_cache_fill_rate`, measures the average rate at which the Memcached cache fills up (positive value) or frees up (negative value) space over the last hour. The units are in `KB/hour`. If you receive this alert, it means that your Memcached cache is either filling up or freeing up space at a noticeable rate.
+`memcached_cache_fill_rate` measures the average change in cache usage over the last hour in MiB/hour.
+A positive value means the cache is filling up. A negative value means space is being freed.
+The `memcached_out_of_cache_space_time` alert uses this rate to estimate when the cache will fill up.
 
 ### What is Memcached?
 

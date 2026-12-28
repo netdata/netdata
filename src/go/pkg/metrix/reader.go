@@ -156,10 +156,11 @@ func (r *storeReader) MeasureSet(name string, labels Labels) (MeasureSetPoint, b
 	if s.desc == nil || s.desc.kind != kindMeasureSet || s.desc.measureSet == nil {
 		return MeasureSetPoint{}, false
 	}
-	if len(s.measureSetValues) != len(s.desc.measureSet.fields) {
+	values := s.measureValues()
+	if len(values) != len(s.desc.measureSet.fields) {
 		return MeasureSetPoint{}, false
 	}
-	return MeasureSetPoint{Values: append([]SampleValue(nil), s.measureSetValues...)}, true
+	return MeasureSetPoint{Values: append([]SampleValue(nil), values...)}, true
 }
 
 func (r *storeReader) SeriesMeta(name string, labels Labels) (SeriesMeta, bool) {

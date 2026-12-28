@@ -132,7 +132,7 @@ func TestDynamicInfoBoundErrors(t *testing.T) {
 		"error": {message: "metadata unavailable", params: func(collectorapi.RuntimeJob) error {
 			return errors.New("metadata unavailable")
 		}},
-		"panic": {message: "Function handler is unavailable", params: func(collectorapi.RuntimeJob) error {
+		"panic": {message: "a request crashed, restart the job", params: func(collectorapi.RuntimeJob) error {
 			panic("metadata failed")
 		}},
 		"stop": {message: "stopped during request", params: func(job collectorapi.RuntimeJob) error {

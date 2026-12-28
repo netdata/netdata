@@ -379,10 +379,18 @@ retry_with_current_uuid:
             ? true : false;
 
     if(timeframe_matches) {
-        RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire(qi->ria);
-        if(rsa) {
-            rrdset_set_last_accessed_time_s(rrdset_acquired_to_rrdset(rsa), qtl->start_s);
-            rrdset_acquired_release(rsa);
+        if(qt->request.version >= 2) {
+            RRDSET *st = query_instance_rrdset(qi);
+            if(st)
+                rrdset_set_last_accessed_time_s(st, qtl->start_s);
+        }
+        else {
+            // v1 queries do not keep the chart for their whole life
+            RRDSET_ACQUIRED *rsa = rrdinstance_rrdset_acquire(qi->ria);
+            if(rsa) {
+                rrdset_set_last_accessed_time_s(rrdset_acquired_to_rrdset(rsa), qtl->start_s);
+                rrdset_acquired_release(rsa);
+            }
         }
 
         if (qt->query.used == qt->query.size) {
@@ -697,9 +705,9 @@ void rrdmetric_acquired_unref(RRDMETRIC_ACQUIRED *rma) { rrdmetric_release(rma);
 
 static void query_target_eval_instance_rrdcalc(QUERY_TARGET_LOCALS *qtl __maybe_unused,
                                                QUERY_NODE *qn, QUERY_CONTEXT *qc, QUERY_INSTANCE *qi) {
-    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(qi->ria);
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    RRDSET *st = query_instance_rrdset(qi);
     if (st) {
+        rrdset_touch_last_accessed_time_s(st);
         rw_spinlock_read_lock(&st->alerts.spinlock);
         for (RRDCALC *rc = st->alerts.base; rc; rc = rc->next) {
             RRDCALC_RUNTIME_SNAPSHOT snapshot;
@@ -735,20 +743,9 @@ static void query_target_eval_instance_rrdcalc(QUERY_TARGET_LOCALS *qtl __maybe_
         }
         rw_spinlock_read_unlock(&st->alerts.spinlock);
     }
-    rrdset_acquired_release(rsa);
 }
 
-static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_PATTERN *pattern) {
-    if(!pattern)
-        return true;
-
-    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(ria);
-    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
-    if (!st) {
-        rrdset_acquired_release(rsa);
-        return false;
-    }
-
+static bool query_target_rrdset_matches_alert_pattern(RRDSET *st, SIMPLE_PATTERN *pattern) {
     BUFFER *wb = NULL;
     bool matched = false;
     rw_spinlock_read_lock(&st->alerts.spinlock);
@@ -786,9 +783,35 @@ static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_P
     }
     rw_spinlock_read_unlock(&st->alerts.spinlock);
 
-    rrdset_acquired_release(rsa);
     buffer_free(wb);
     return matched;
+}
+
+static bool query_target_match_alert_pattern(RRDINSTANCE_ACQUIRED *ria, SIMPLE_PATTERN *pattern) {
+    if(!pattern)
+        return true;
+
+    RRDSET_ACQUIRED *rsa = rrdinstance_acquired_rrdset_acquire(ria);
+    RRDSET *st = rrdset_acquired_to_rrdset(rsa);
+    bool matched = st && query_target_rrdset_matches_alert_pattern(st, pattern);
+    rrdset_acquired_release(rsa);
+    return matched;
+}
+
+// v2+ queries keep the chart of the instance until the instance is released; v1 queries do not
+static bool query_instance_match_alert_pattern(QUERY_TARGET *qt, QUERY_INSTANCE *qi, SIMPLE_PATTERN *pattern) {
+    if(!pattern)
+        return true;
+
+    if(qt->request.version < 2)
+        return query_target_match_alert_pattern(qi->ria, pattern);
+
+    RRDSET *st = query_instance_rrdset(qi);
+    if(!st)
+        return false;
+
+    rrdset_touch_last_accessed_time_s(st);
+    return query_target_rrdset_matches_alert_pattern(st, pattern);
 }
 
 static inline void query_instance_strings_free(QUERY_INSTANCE *qi) {
@@ -807,11 +830,26 @@ static inline void query_instance_strings_free(QUERY_INSTANCE *qi) {
 
 RRDLABELS *query_instance_labels(QUERY_INSTANCE *qi) {
     if(!qi->labels_acquired) {
-        qi->labels = rrdinstance_acquired_labels_acquire(qi->ria);
+        qi->labels = rrdinstance_labels_acquire_held(qi->ria, qi->rsa, NULL);
         qi->labels_acquired = true;
     }
 
     return qi->labels.labels;
+}
+
+// The labels of the instance as they are now (not the ones query_instance_labels() keeps for the query), for one use:
+// release them with rrdinstance_labels_release(). Reuses the chart the query holds for the instance, or the one its
+// kept labels hold: once a chart is deleted the instance cache lets it go, but the kept labels still defer the
+// handover of its labels to the instance.
+RRDINSTANCE_LABELS_REF query_instance_labels_acquire(QUERY_INSTANCE *qi) {
+    return rrdinstance_labels_acquire_held(qi->ria, qi->rsa, qi->labels.rsa);
+}
+
+// The chart of the instance, looked up once and kept until the instance is released (re-validated on every call).
+// Borrowed: do not release it; valid until the next call for the same instance. No side effects: callers that
+// should keep a queried chart from being freed touch it themselves.
+RRDSET *query_instance_rrdset(QUERY_INSTANCE *qi) {
+    return rrdinstance_rrdset_cached(qi->ria, &qi->rsa);
 }
 
 static inline void query_instance_release(QUERY_INSTANCE *qi) {
@@ -820,6 +858,9 @@ static inline void query_instance_release(QUERY_INSTANCE *qi) {
         rrdinstance_labels_release(&qi->labels);
         qi->labels_acquired = false;
     }
+
+    rrdset_acquired_release(qi->rsa);
+    qi->rsa = NULL;
 
     if(qi->ria) {
         rrdinstance_release(qi->ria);
@@ -961,7 +1002,7 @@ static bool query_instance_add(QUERY_TARGET_LOCALS *qtl, QUERY_NODE *qn, QUERY_C
         queryable_instance = query_instance_matches_labels(ria, NULL, qt->instances.labels_pa);
 
     if(queryable_instance) {
-        if(qt->instances.alerts_pattern && !query_target_match_alert_pattern(ria, qt->instances.alerts_pattern))
+        if(qt->instances.alerts_pattern && !query_instance_match_alert_pattern(qt, qi, qt->instances.alerts_pattern))
             queryable_instance = false;
     }
 
@@ -1175,6 +1216,11 @@ static ssize_t query_context_add(void *data, RRDCONTEXT_ACQUIRED *rca, bool quer
 }
 
 static inline void query_node_release(QUERY_NODE *qn) {
+    // last, after the contexts, instances and metrics of the query (and their chart references) are released
+    if(qn->pinned)
+        rrdhost_pin_release(qn->rrdhost);
+
+    qn->pinned = false;
     qn->rrdhost = NULL;
 }
 
@@ -1206,14 +1252,8 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
 
     QUERY_NODE *qn = query_node_allocate(qt, host);
 
-    if(!UUIDiszero(host->node_id)) {
-        if(!qtl->host_node_id_str[0])
-            uuid_unparse_lower(host->node_id.uuid, qn->node_id);
-        else
-            memcpy(qn->node_id, qtl->host_node_id_str, sizeof(qn->node_id));
-    }
-    else
-        qn->node_id[0] = '\0';
+    // the node id the host was matched with (empty when it had none), as its instances are matched
+    memcpy(qn->node_id, qtl->host_node_id_str, sizeof(qn->node_id));
 
     // is the chart given valid?
     if(unlikely(qtl->st && (!qtl->st->rrdcontexts.rrdinstance || !qtl->st->rrdcontexts.rrdcontext))) {
@@ -1276,6 +1316,22 @@ static ssize_t query_node_add(void *data, RRDHOST *host, bool queryable_host) {
     }
 
     return 1;
+}
+
+// query_node_add() for query_scope_foreach_host_pinned(): a node kept for the host owns its pin until
+// query_target_release() (also when the walk stops, cancelled, after the node was made)
+static ssize_t query_node_add_pinned(void *data, RRDHOST *host, bool queryable_host, bool *keep_pin) {
+    QUERY_TARGET *qt = ((QUERY_TARGET_LOCALS *)data)->qt;
+
+    uint32_t node = qt->nodes.used;
+    ssize_t ret = query_node_add(data, host, queryable_host);
+
+    if(qt->nodes.used > node) {
+        query_node(qt, node)->pinned = true;
+        *keep_pin = true;
+    }
+
+    return ret;
 }
 
 void query_target_generate_name(QUERY_TARGET *qt) {
@@ -1505,11 +1561,19 @@ QUERY_TARGET *query_target_create(QUERY_TARGET_REQUEST *qtr) {
         qt->versions.alerts_soft_hash = __atomic_load_n(&host->health_transitions, __ATOMIC_RELAXED);
         query_node_add(&qtl, host, true);
     }
-    else
-        query_scope_foreach_host(qt->nodes.scope_pattern, qt->nodes.pattern,
-                                 query_node_add, &qtl,
-                                 &qt->versions,
-                                 qtl.host_node_id_str);
+    else {
+        // The query keeps the hosts it uses (raw pointers, and references to their contexts, instances and charts)
+        // until it is released, so it pins them: a host being removed is left out, and a host the query keeps
+        // cannot be removed under it.
+        query_scope_foreach_host_pinned(qt->nodes.scope_pattern, qt->nodes.pattern,
+                                        query_node_add_pinned, &qtl,
+                                        &qt->versions,
+                                        qtl.host_node_id_str);
+
+        // no node: maybe no host was visited, so report a cancellation as visiting one would
+        if(!qt->nodes.used)
+            query_target_build_cancelled(&qtl, true);
+    }
 
     // a cancelled target is incomplete: callers get it back marked, and rrd2rrdr() does not execute it
     if(unlikely(qt->internal.cancelled)) {

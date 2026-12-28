@@ -4,7 +4,6 @@ package joboutput
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +15,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestFactoryStoreFirstRegistrationToWire(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+func TestFactoryV2ChartOptionsToWire(t *testing.T) {
+	for name, tc := range map[string]struct{ storeFirst, useTickTime bool }{
+		"default":     {},
+		"store first": {storeFirst: true},
+		"scheduled":   {useTickTime: true},
+		"both":        {storeFirst: true, useTickTime: true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			state := &factoryTestState{}
 			store := metrix.NewCollectorStore()
 			factory, output := newFactoryTestHarness(t, collectorapi.Creator{
-				StoreFirst: enabled,
+				StoreFirst:  tc.storeFirst,
+				UseTickTime: tc.useTickTime,
 				CreateV2: func() collectorapi.CollectorV2 {
 					return &factoryTestV2{
 						state:    state,
@@ -62,7 +67,7 @@ func TestFactoryStoreFirstRegistrationToWire(t *testing.T) {
 			clock := 0
 			require.Eventually(t, func() bool {
 				clock++
-				generation.resources.candidateJob.TickAt(clock, time.Now())
+				generation.resources.candidateJob.TickAt(clock, time.Unix(1600000000, 123456000))
 				return strings.Contains(output.String(), "CHART 'module_job.")
 			}, 2*time.Second, 10*time.Millisecond)
 			require.NoError(t, generation.Stop(context.Background()))
@@ -71,6 +76,11 @@ func TestFactoryStoreFirstRegistrationToWire(t *testing.T) {
 			assert.EqualValues(t, lifecycle.LongLivedCensus{}, tasks.LongLivedCensus())
 
 			wire := output.String()
+			if !tc.useTickTime {
+				assert.NotContains(t, wire, "END 1600000000 ")
+			} else {
+				assert.Contains(t, wire, "SET 'value' = 1\nEND 1600000000 0 1")
+			}
 			assert.Contains(t, wire, "DIMENSION 'value'")
 			assert.Contains(t, wire, "SET 'value' = 1")
 			charts := 0
@@ -89,7 +99,7 @@ func TestFactoryStoreFirstRegistrationToWire(t *testing.T) {
 					obsoleteCharts++
 					options = "obsolete"
 				}
-				if enabled {
+				if tc.storeFirst {
 					options = strings.TrimSpace(options + " store_first")
 				}
 				assert.Contains(t, line, " '1' '"+options+"' 'test' 'module'")

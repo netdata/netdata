@@ -19,7 +19,19 @@ func candidateTestConfig(source, value string) confgroup.Config {
 }
 
 func candidateTestInventory(version uint64, auto bool, configs ...confgroup.Config) DiscoveredJobInventory {
-	inv := DiscoveredJobInventory{FullName: "test_job", Version: version, AutoEnable: auto, Sources: make(map[string]uint64)}
+	inv := DiscoveredJobInventory{
+		FullName:   "test_job",
+		Module:     "test",
+		Name:       "job",
+		Version:    version,
+		AutoEnable: auto,
+		Sources:    make(map[string]uint64),
+	}
+	if len(configs) != 0 {
+		inv.FullName = configs[0].FullName()
+		inv.Module = configs[0].Module()
+		inv.Name = configs[0].Name()
+	}
 	for i, config := range configs {
 		inv.Candidates = append(inv.Candidates, DiscoveredJobCandidate{Config: config, Source: config.Source(), Incarnation: uint64(i + 1)})
 		inv.Sources[config.Source()] = 1
@@ -254,7 +266,7 @@ func TestCandidateControllerRevocationAndResume(t *testing.T) {
 				delta, err := c.prepareDisable("test_job")
 				applyCandidateDelta(t, delta, err)
 			case "remove":
-				delta, err := c.prepareRemove("test_job")
+				delta, err := c.prepareRemove("test_job", 0)
 				applyCandidateDelta(t, delta, err)
 			case "retire":
 				c.retire()
@@ -280,7 +292,7 @@ func TestCandidateControllerMaskedCursor(t *testing.T) {
 	assert.Nil(t, masked.Decision.Work)
 	require.NotNil(t, c.snapshot("test_job").Cursor)
 	assert.Equal(t, a.UID(), c.snapshot("test_job").Cursor.Key.UID)
-	remove, err := c.prepareRemove("test_job")
+	remove, err := c.prepareRemove("test_job", 0)
 	applyCandidateDelta(t, remove, err)
 	inv.Version = 2
 	b := candidateTestConfig("z", "z")
@@ -415,7 +427,7 @@ func TestCandidateControllerRemovedOverrideCannotReenterSourcePass(t *testing.T)
 	a := candidateTestConfig("a", "a")
 	inv := candidateTestInventory(1, true, a)
 	candidateInventory(t, c, inv, 0)
-	remove, err := c.prepareRemove("test_job")
+	remove, err := c.prepareRemove("test_job", 0)
 	applyCandidateDelta(t, remove, err)
 	b := candidateTestConfig("b", "b")
 	inv.Version = 2
@@ -900,7 +912,7 @@ func TestCandidateControllerRevocationEffectsMatchWakeState(t *testing.T) {
 			return c.prepareDisable("test_job")
 		},
 		"remove": func(t *testing.T, c *candidateController, _ DiscoveredJobInventory) (*candidateDelta, error) {
-			return c.prepareRemove("test_job")
+			return c.prepareRemove("test_job", 0)
 		},
 		"disable then enable": func(t *testing.T, c *candidateController, _ DiscoveredJobInventory) (*candidateDelta, error) {
 			disabled, err := c.prepareDisable("test_job")
@@ -962,7 +974,7 @@ func TestCandidateControllerObservedDynCfgAuthority(t *testing.T) {
 			failed := candidateResult(t, c, work, candidateOutcome{Kind: candidateFailed, Listed: true}, 1)
 			assert.Nil(t, failed.Decision.Work, "source-owned DynCfg cannot fall through to user alternatives")
 			assert.Equal(t, override, c.snapshot("test_job").Binding.Config)
-			remove, err := c.prepareRemove("test_job")
+			remove, err := c.prepareRemove("test_job", 0)
 			applyCandidateDelta(t, remove, err)
 			replay := candidateInventory(t, c, inv, 2)
 			assert.True(t, replay.Decision.Ignored)
@@ -1649,7 +1661,7 @@ func TestCandidateControllerMaskedHistoryOnlySelection(t *testing.T) {
 	inv := candidateTestInventory(1, true, candidateTestConfig("source", "masked"))
 	candidateInventory(t, c, inv, 0)
 	consumed := *c.snapshot("test_job").Cursor
-	delta, err = c.prepareRemove("test_job")
+	delta, err = c.prepareRemove("test_job", 0)
 	applyCandidateDelta(t, delta, err)
 	inv.Version = 2
 	inv.Candidates[0] = DiscoveredJobCandidate{Config: candidateTestConfig("source", "invalid"), Source: "source", Incarnation: 2}

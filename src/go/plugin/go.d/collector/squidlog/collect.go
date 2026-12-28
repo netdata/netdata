@@ -3,357 +3,90 @@
 package squidlog
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
-	"runtime"
-	"strconv"
 	"strings"
+	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/stm"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/logs"
 )
 
-func (c *Collector) logPanicStackIfAny() {
-	err := recover()
-	if err == nil {
-		return
-	}
-	c.Errorf("[ERROR] %s\n", err)
-	for depth := 0; ; depth++ {
-		_, file, line, ok := runtime.Caller(depth)
-		if !ok {
-			break
+func (c *Collector) collect(ctx context.Context) error {
+	n, err := c.readLines(ctx)
+	if err != nil {
+		if n == 0 {
+			return fmt.Errorf("read log: %w", err)
 		}
-		c.Errorf("======> %d: %v:%d", depth, file, line)
+		// The reader does not return these lines again, so publish them.
+		c.Limit("squidlog:partial-read", 1, time.Hour).Warningf("read log after %d lines: %v", n, err)
 	}
-	panic(err)
+	c.metrics.write()
+	return nil
 }
 
-func (c *Collector) collect() (map[string]int64, error) {
-	defer c.logPanicStackIfAny()
-	c.mx.reset()
+// readLines counts the lines written to the log since the last poll. It returns the number of lines.
+func (c *Collector) readLines(ctx context.Context) (int, error) {
+	loggedUnmatched := false
+	for n := 0; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
 
-	var mx map[string]int64
-
-	n, err := c.collectLogLines()
-
-	if n > 0 || err == nil {
-		mx = stm.ToMap(c.mx)
-	}
-	return mx, err
-}
-
-func (c *Collector) collectLogLines() (int, error) {
-	var n int
-	for {
 		c.line.reset()
 		err := c.parser.ReadLine(c.line)
-		if err != nil {
-			if err == io.EOF {
-				return n, nil
-			}
-			if !logs.IsParseError(err) {
-				return n, err
-			}
-			n++
-			c.collectUnmatched()
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		}
+		if err != nil && !logs.IsParseError(err) {
+			return n, err
+		}
+
+		c.metrics.requests.add(1)
+		if err == nil && !c.line.empty() {
+			c.countLine(c.line)
 			continue
 		}
-		n++
-		if c.line.empty() {
-			c.collectUnmatched()
-		} else {
-			c.collectLogLine()
+		c.metrics.unmatched.add(1)
+		if err != nil && !loggedUnmatched {
+			loggedUnmatched = true
+			c.Limit("squidlog:unmatched", 1, time.Hour).Infof("unmatched line: %v (parser: %s)", err, c.parser.Info())
 		}
 	}
 }
 
-func (c *Collector) collectLogLine() {
-	c.mx.Requests.Inc()
-	c.collectRespTime()
-	c.collectClientAddress()
-	c.collectCacheCode()
-	c.collectHTTPCode()
-	c.collectRespSize()
-	c.collectReqMethod()
-	c.collectHierCode()
-	c.collectServerAddress()
-	c.collectMimeType()
-}
+func (c *Collector) countLine(line *logLine) {
+	m := c.metrics
+	m.addFields(line)
 
-func (c *Collector) collectUnmatched() {
-	c.mx.Requests.Inc()
-	c.mx.Unmatched.Inc()
-}
-
-func (c *Collector) collectRespTime() {
-	if !c.line.hasRespTime() {
-		return
+	if line.hasRespTime() {
+		m.responseTime.add(float64(line.respTime) * 1000)
 	}
-	c.mx.RespTime.Observe(float64(c.line.respTime))
-}
-
-func (c *Collector) collectClientAddress() {
-	if !c.line.hasClientAddress() {
-		return
+	if line.hasClientAddress() {
+		m.clients.add(line.clientAddr)
 	}
-	c.mx.UniqueClients.Insert(c.line.clientAddr)
-}
-
-func (c *Collector) collectCacheCode() {
-	if !c.line.hasCacheCode() {
-		return
+	if line.hasCacheCode() {
+		m.cache.add(line.cacheCode)
 	}
-
-	cntr, ok := c.mx.CacheCode.GetP(c.line.cacheCode)
-	if !ok {
-		c.addDimToCacheCodeChart(c.line.cacheCode)
+	if line.hasHTTPCode() {
+		m.responses.add(line.httpCode)
 	}
-	cntr.Inc()
-
-	tags := strings.SplitSeq(c.line.cacheCode, "_")
-	for tag := range tags {
-		c.collectCacheCodeTag(tag)
+	if line.hasRespSize() {
+		m.bytesSent.add(float64(line.respSize))
 	}
-}
-
-func (c *Collector) collectHTTPCode() {
-	if !c.line.hasHTTPCode() {
-		return
+	if line.hasReqMethod() {
+		m.methods.inc(line.reqMethod)
 	}
-
-	code := c.line.httpCode
-	switch {
-	case code >= 100 && code < 300, code == 0, code == 304, code == 401, code == 429:
-		c.mx.ReqSuccess.Inc()
-	case code >= 300 && code < 400:
-		c.mx.ReqRedirect.Inc()
-	case code >= 400 && code < 500:
-		c.mx.ReqBad.Inc()
-	case code >= 500 && code <= 603:
-		c.mx.ReqError.Inc()
+	if line.hasHierCode() {
+		m.hierarchy.inc(strings.TrimPrefix(line.hierCode, "HIER_"))
 	}
-
-	switch code / 100 {
-	case 0:
-		c.mx.HTTPResp0xx.Inc()
-	case 1:
-		c.mx.HTTPResp1xx.Inc()
-	case 2:
-		c.mx.HTTPResp2xx.Inc()
-	case 3:
-		c.mx.HTTPResp3xx.Inc()
-	case 4:
-		c.mx.HTTPResp4xx.Inc()
-	case 5:
-		c.mx.HTTPResp5xx.Inc()
-	case 6:
-		c.mx.HTTPResp6xx.Inc()
+	if line.hasMimeType() {
+		m.mimeTypes.inc(line.mimeType)
 	}
-
-	codeStr := strconv.Itoa(code)
-	cntr, ok := c.mx.HTTPRespCode.GetP(codeStr)
-	if !ok {
-		c.addDimToHTTPRespCodesChart(codeStr)
+	if line.hasServerAddress() && !m.servers.inc(line.serverAddr) {
+		// Do not log the address: it can be any text from the log file.
+		c.Limit("squidlog:invalid-dimension", 1, time.Hour).
+			Warning("a server address has a space, not counting it as a dimension")
 	}
-	cntr.Inc()
-}
-
-func (c *Collector) collectRespSize() {
-	if !c.line.hasRespSize() {
-		return
-	}
-	c.mx.BytesSent.Add(float64(c.line.respSize))
-}
-
-func (c *Collector) collectReqMethod() {
-	if !c.line.hasReqMethod() {
-		return
-	}
-	cntr, ok := c.mx.ReqMethod.GetP(c.line.reqMethod)
-	if !ok {
-		c.addDimToReqMethodChart(c.line.reqMethod)
-	}
-	cntr.Inc()
-}
-
-func (c *Collector) collectHierCode() {
-	if !c.line.hasHierCode() {
-		return
-	}
-	cntr, ok := c.mx.HierCode.GetP(c.line.hierCode)
-	if !ok {
-		c.addDimToHierCodeChart(c.line.hierCode)
-	}
-	cntr.Inc()
-}
-
-func (c *Collector) collectServerAddress() {
-	if !c.line.hasServerAddress() {
-		return
-	}
-	cntr, ok := c.mx.Server.GetP(c.line.serverAddr)
-	if !ok {
-		c.addDimToServerAddressChart(c.line.serverAddr)
-	}
-	cntr.Inc()
-}
-
-func (c *Collector) collectMimeType() {
-	if !c.line.hasMimeType() {
-		return
-	}
-	cntr, ok := c.mx.MimeType.GetP(c.line.mimeType)
-	if !ok {
-		c.addDimToMimeTypeChart(c.line.mimeType)
-	}
-	cntr.Inc()
-}
-
-func (c *Collector) collectCacheCodeTag(tag string) {
-	// https://wiki.squid-cache.org/SquidFaq/SquidLogs#Squid_result_codes
-	switch tag {
-	default:
-	case "TCP", "UDP", "NONE":
-		cntr, ok := c.mx.CacheCodeTransportTag.GetP(tag)
-		if !ok {
-			c.addDimToCacheCodeTransportTagChart(tag)
-		}
-		cntr.Inc()
-	case "CF", "CLIENT", "IMS", "ASYNC", "SWAPFAIL", "REFRESH", "SHARED", "REPLY":
-		cntr, ok := c.mx.CacheCodeHandlingTag.GetP(tag)
-		if !ok {
-			c.addDimToCacheCodeHandlingTagChart(tag)
-		}
-		cntr.Inc()
-	case "NEGATIVE", "STALE", "OFFLINE", "INVALID", "FAIL", "MODIFIED", "UNMODIFIED", "REDIRECT":
-		cntr, ok := c.mx.CacheCodeObjectTag.GetP(tag)
-		if !ok {
-			c.addDimToCacheCodeObjectTagChart(tag)
-		}
-		cntr.Inc()
-	case "HIT", "MEM", "MISS", "DENIED", "NOFETCH", "TUNNEL":
-		cntr, ok := c.mx.CacheCodeLoadSourceTag.GetP(tag)
-		if !ok {
-			c.addDimToCacheCodeLoadSourceTagChart(tag)
-		}
-		cntr.Inc()
-	case "ABORTED", "TIMEOUT", "IGNORED":
-		cntr, ok := c.mx.CacheCodeErrorTag.GetP(tag)
-		if !ok {
-			c.addDimToCacheCodeErrorTagChart(tag)
-		}
-		cntr.Inc()
-	}
-}
-
-func (c *Collector) addDimToCacheCodeChart(code string) {
-	chartID := cacheCodeChart.ID
-	dimID := pxCacheCode + code
-	c.addDimToChart(chartID, dimID, code)
-}
-
-func (c *Collector) addDimToCacheCodeTransportTagChart(tag string) {
-	chartID := cacheCodeTransportTagChart.ID
-	dimID := pxTransportTag + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToCacheCodeHandlingTagChart(tag string) {
-	chartID := cacheCodeHandlingTagChart.ID
-	dimID := pxHandlingTag + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToCacheCodeObjectTagChart(tag string) {
-	chartID := cacheCodeObjectTagChart.ID
-	dimID := pxObjectTag + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToCacheCodeLoadSourceTagChart(tag string) {
-	chartID := cacheCodeLoadSourceTagChart.ID
-	dimID := pxSourceTag + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToCacheCodeErrorTagChart(tag string) {
-	chartID := cacheCodeErrorTagChart.ID
-	dimID := pxErrorTag + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToHTTPRespCodesChart(tag string) {
-	chartID := httpRespCodesChart.ID
-	dimID := pxHTTPCode + tag
-	c.addDimToChart(chartID, dimID, tag)
-}
-
-func (c *Collector) addDimToReqMethodChart(method string) {
-	chartID := reqMethodChart.ID
-	dimID := pxReqMethod + method
-	c.addDimToChart(chartID, dimID, method)
-}
-
-func (c *Collector) addDimToHierCodeChart(code string) {
-	chartID := hierCodeChart.ID
-	dimID := pxHierCode + code
-	dimName := code[5:] // remove "HIER_"
-	c.addDimToChart(chartID, dimID, dimName)
-}
-
-func (c *Collector) addDimToServerAddressChart(address string) {
-	chartID := serverAddrChart.ID
-	dimID := pxSrvAddr + address
-	c.addDimToChartOrCreateIfNotExist(chartID, dimID, address)
-}
-
-func (c *Collector) addDimToMimeTypeChart(mimeType string) {
-	chartID := mimeTypeChart.ID
-	dimID := pxMimeType + mimeType
-	c.addDimToChartOrCreateIfNotExist(chartID, dimID, mimeType)
-}
-
-func (c *Collector) addDimToChart(chartID, dimID, dimName string) {
-	chart := c.Charts().Get(chartID)
-	if chart == nil {
-		c.Warningf("add dimension: couldn't find '%s' chart in charts", chartID)
-		return
-	}
-
-	dim := &Dim{ID: dimID, Name: dimName, Algo: collectorapi.Incremental}
-
-	if err := chart.AddDim(dim); err != nil {
-		c.Warningf("add dimension to '%s' chart: invalid or duplicate dimension", chartID)
-		return
-	}
-	chart.MarkNotCreated()
-}
-
-func (c *Collector) addDimToChartOrCreateIfNotExist(chartID, dimID, dimName string) {
-	if c.Charts().Has(chartID) {
-		c.addDimToChart(chartID, dimID, dimName)
-		return
-	}
-
-	chart := newChartByID(chartID)
-	if chart == nil {
-		c.Warningf("add dimension: couldn't create '%s' chart", chartID)
-		return
-	}
-	if err := c.Charts().Add(chart); err != nil {
-		c.Warning(err)
-		return
-	}
-	c.addDimToChart(chartID, dimID, dimName)
-}
-
-func newChartByID(chartID string) *Chart {
-	switch chartID {
-	case serverAddrChart.ID:
-		return serverAddrChart.Copy()
-	case mimeTypeChart.ID:
-		return mimeTypeChart.Copy()
-	}
-	return nil
 }

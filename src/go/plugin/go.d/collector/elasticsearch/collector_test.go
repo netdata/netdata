@@ -67,6 +67,10 @@ func TestCollector_Init(t *testing.T) {
 			set:     func(cfg *Config) { cfg.URL = "" },
 			wantErr: "URL not set",
 		},
+		"URL without scheme": {
+			set:     func(cfg *Config) { cfg.URL = "127.0.0.1:9200" },
+			wantErr: "cannot be parsed",
+		},
 		"invalid TLS CA": {
 			set:     func(cfg *Config) { cfg.TLSCA = "testdata/tls" },
 			wantErr: "init HTTP client",

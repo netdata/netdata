@@ -56,6 +56,15 @@ or update answers 400, and a file job fails. The default keeps vnodes. `ha.plugi
 enabled collectors. See [process Function providers](../../pkg/funcapi/README.md#process-function-providers) for
 provider declarations, generation ownership, shutdown and availability contracts.
 
+### Input validation before decoding
+
+A collector that needs to reject ambiguous input, such as a repeated opt-in field, can register a
+`collectorapi.ConfigInputValidator` on its creator. File discovery passes the complete module file to
+`ValidateFile`. Such collectors require their own static file and cannot be configured in multi-module lists.
+DynCfg passes one job to `ValidateJob` for Test, user configuration previews, edits and saved restores.
+Validation runs before conversion to a map and cannot perform I/O or change state. Ordinary decoding,
+defaults and runtime checks still apply. Keep returned errors free of input values.
+
 ## Custom plugin example
 
 [Yep! So easy!](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/examples/simple/main.go)

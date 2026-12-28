@@ -11,122 +11,93 @@ import (
 	"strings"
 )
 
-type decoder func(r io.Reader, s *status) error
-
-func decodeJSON(r io.Reader, s *status) error {
-	return json.NewDecoder(r).Decode(s)
+func decodeJSON(r io.Reader) (*poolStatus, error) {
+	var pool poolStatus
+	if err := json.NewDecoder(r).Decode(&pool); err != nil {
+		return nil, err
+	}
+	return &pool, nil
 }
 
-func decodeText(r io.Reader, s *status) error {
-	parts := readParts(r)
-	if len(parts) == 0 {
-		return errors.New("invalid text format")
-	}
+// decodeText reads the "key: value" lines of the pool, then those of each process after a line of asterisks.
+func decodeText(r io.Reader) (*poolStatus, error) {
+	var pool poolStatus
+	setField := pool.setField
+	empty := true
 
-	part, parts := parts[0], parts[1:]
-	if err := readStatus(part, s); err != nil {
-		return err
-	}
-
-	return readProcesses(parts, s)
-}
-
-func readParts(r io.Reader) [][]string {
 	sc := bufio.NewScanner(r)
-
-	var parts [][]string
-	var lines []string
 	for sc.Scan() {
-		line := strings.Trim(sc.Text(), "\r\n ")
-		// Split parts by star border
-		if strings.HasPrefix(line, "***") {
-			parts = append(parts, lines)
-			lines = []string{}
-			continue
-		}
-		// Skip empty lines
+		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
 		}
-		lines = append(lines, line)
-	}
+		empty = false
 
-	if len(lines) > 0 {
-		parts = append(parts, lines)
-	}
-	return parts
-}
-
-func readStatus(data []string, s *status) error {
-	for _, line := range data {
-		key, val, err := parseLine(line)
-		if err != nil {
-			return err
+		if strings.HasPrefix(line, "***") {
+			pool.Processes = append(pool.Processes, processStatus{})
+			setField = pool.Processes[len(pool.Processes)-1].setField
+			continue
 		}
 
-		switch key {
-		case "active processes":
-			s.Active = parseInt(val)
-		case "max active processes":
-			s.MaxActive = parseInt(val)
-		case "idle processes":
-			s.Idle = parseInt(val)
-		case "accepted conn":
-			s.Requests = parseInt(val)
-		case "max children reached":
-			s.Reached = parseInt(val)
-		case "slow requests":
-			s.Slow = parseInt(val)
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			return nil, errors.New("not a PHP-FPM status page in text format")
 		}
+		setField(strings.TrimSpace(key), strings.TrimSpace(value))
 	}
-	return nil
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if empty {
+		return nil, errors.New("empty PHP-FPM status page")
+	}
+
+	return &pool, nil
 }
 
-func readProcesses(procs [][]string, s *status) error {
-	for _, part := range procs {
-		var proc proc
-		for _, line := range part {
-			key, val, err := parseLine(line)
-			if err != nil {
-				return err
-			}
-
-			switch key {
-			case "state":
-				proc.State = val
-			case "request duration":
-				proc.Duration = requestDuration(parseInt(val))
-			case "last request cpu":
-				proc.CPU = parseFloat(val)
-			case "last request memory":
-				proc.Memory = parseInt(val)
-			}
-		}
-		s.Processes = append(s.Processes, proc)
+func (s *poolStatus) setField(key, value string) {
+	switch key {
+	case "active processes":
+		s.ActiveProcesses = parseInt(value)
+	case "max active processes":
+		s.MaxActiveProcesses = parseInt(value)
+	case "idle processes":
+		s.IdleProcesses = parseInt(value)
+	case "accepted conn":
+		s.AcceptedConns = parseInt(value)
+	case "max children reached":
+		s.MaxChildrenReached = parseInt(value)
+	case "slow requests":
+		s.SlowRequests = parseInt(value)
 	}
-	return nil
 }
 
-func parseLine(s string) (string, string, error) {
-	kv := strings.SplitN(s, ":", 2)
-	if len(kv) != 2 {
-		return "", "", errors.New("invalid text format line")
+func (s *processStatus) setField(key, value string) {
+	switch key {
+	case "state":
+		s.State = value
+	case "request duration":
+		s.RequestDuration = requestDuration(parseInt(value))
+	case "last request cpu":
+		s.LastRequestCPU = parseFloat(value)
+	case "last request memory":
+		s.LastRequestMemory = parseInt(value)
 	}
-	return strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1]), nil
 }
 
+// parseInt returns zero for a value that is not a number or does not fit.
 func parseInt(s string) int64 {
-	val, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	v, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0
 	}
-	return val
+	return v
 }
 
 func parseFloat(s string) float64 {
-	val, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return 0
 	}
-	return val
+	return v
 }

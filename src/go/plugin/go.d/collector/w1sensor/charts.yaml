@@ -1,0 +1,18 @@
+version: v1
+context_namespace: w1sensor
+
+groups:
+  - family: Temperature
+    metrics:
+      - sensor_temperature
+    charts:
+      - context: temperature
+        title: 1-Wire Temperature Sensor
+        units: Celsius
+        instances:
+          by_labels: [sensor_id]
+        dimensions:
+          - selector: sensor_temperature
+            name_from_label: dimension
+            options:
+              divisor: 10

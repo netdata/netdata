@@ -203,10 +203,12 @@ func recoveryMatrixContinuation(t *testing.T, ownership string) (*DynCfgJobContr
 
 func recoveryMatrixWithdrawal(source string, invalid bool) DiscoveredJobCandidate {
 	config := confgroup.Config{"module": "module", "name": "job", "option_str": "literal"}
+	metadata := source
 	if invalid {
-		config = confgroup.Config{"module": "module_job", "name": "module_job", "option_str": "literal"}
+		// Invalidate the wire metadata within the same pair and source slot.
+		metadata += "'"
 	}
-	config.SetSource(source).SetSourceType(confgroup.TypeDiscovered).SetProvider("test").
+	config.SetSource(metadata).SetSourceType(confgroup.TypeDiscovered).SetProvider("test").
 		SetDiscoveryPipelineID("pipeline-p").SetTrustDiscoveredTargets(false)
 	return DiscoveredJobCandidate{Config: config, Source: source, Incarnation: 50}
 }

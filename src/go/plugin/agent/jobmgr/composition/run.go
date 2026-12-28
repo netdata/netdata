@@ -5,6 +5,7 @@ package composition
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -167,7 +168,7 @@ func newRunGeneration(
 		}
 		vnodeRoutes = append(vnodeRoutes, vnodeRoute)
 	}
-	dynCfgBinding := &dynCfgJobBinding{}
+	dynCfgBinding := &dynCfgJobBinding{restore: !config.Discovery.AutoEnable && os.Getenv("NETDATA_DYNCFG_RESTORE") == "1"}
 	dynCfgRoute, err := newDynCfgJobInitialRoute(
 		config.Generation,
 		joboutput.DynCfgJobPrefix(config.Jobs.PluginName),
@@ -312,6 +313,7 @@ func newRunGeneration(
 	}
 	dynCfgJobs, err := joboutput.NewDynCfgJobController(
 		joboutput.DynCfgJobControllerConfig{
+			Restore:       dynCfgBinding.restore,
 			PluginName:    config.Jobs.PluginName,
 			Section:       config.Jobs.DynCfgSection,
 			Generation:    config.Generation,

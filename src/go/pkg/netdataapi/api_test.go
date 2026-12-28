@@ -5,6 +5,7 @@ package netdataapi
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -455,4 +456,43 @@ func TestHotCommandsFormatWithoutAllocating(t *testing.T) {
 			assert.Zero(t, allocs)
 		})
 	}
+}
+
+func TestCONFIGRestore(t *testing.T) {
+	var out bytes.Buffer
+	api := New(&out)
+	opts := ConfigOpts{
+		ID:                "test",
+		Status:            "accepted",
+		ConfigType:        "single",
+		Path:              "/jobs",
+		SourceType:        "user",
+		Source:            "file",
+		SupportedCommands: "get",
+		Restore:           ConfigRestore{Generation: "g1", Role: "request"},
+	}
+	require.NoError(t, api.TryCONFIGCREATE(opts))
+	require.NoError(t, api.TryCONFIGSTATUSGeneration("test", "running", "g1"))
+	require.NoError(t, api.TryCONFIGUNLIST("test", "g1"))
+	require.NoError(t, api.TryCONFIGDELETEGeneration("test", "g1"))
+	assert.Equal(t, "CONFIG test create accepted single /jobs user 'file' 'get' 0x0000 0x0000 restore-v1 g1 request\n\n"+
+		"CONFIG test status running restore-v1 g1\n\nCONFIG test delete restore-v1 g1 unlist\n\nCONFIG test delete restore-v1 g1\n\n", out.String())
+	out.Reset()
+	for _, invalid := range []ConfigRestore{
+		{Role: "request"},
+		{Generation: "g1"},
+		{Generation: "g1", Role: "extra"},
+		{Generation: "g1 g2", Role: "added"},
+		{Generation: strings.Repeat("x", 64), Role: "publish"},
+	} {
+		opts.Restore = invalid
+		require.Error(t, api.TryCONFIGCREATE(opts))
+	}
+	require.Error(t, api.TryCONFIGSTATUSGeneration("test", "running", "x\ny"))
+	require.Error(t, api.TryCONFIGDELETEGeneration("test", strings.Repeat("x", 64)))
+	require.Error(t, api.TryCONFIGUNLIST("test", ""))
+	require.Error(t, api.TryCONFIGUNLIST("test", "g1\ng2"))
+	require.Error(t, api.TryCONFIGUNLIST("test id", "g1"))
+	assert.Empty(t, out.String())
+	require.NoError(t, api.TryCONFIGDELETEGeneration("test", strings.Repeat("x", 63)))
 }

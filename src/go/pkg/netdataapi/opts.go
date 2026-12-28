@@ -54,6 +54,7 @@ type ConfigOpts struct {
 	SourceType        string
 	Source            string
 	SupportedCommands string
+	Restore           ConfigRestore
 }
 
 // FunctionGlobalOpts contains options for registering a global function with Netdata

@@ -5,7 +5,7 @@ modules:
       plugin_name: go.d.plugin
       module_name: litespeed
       monitored_instance:
-        name: Litespeed
+        name: LiteSpeed
         link: "https://www.litespeedtech.com/products/litespeed-web-server"
         categories:
           - data-collection.web-servers-and-proxies
@@ -17,23 +17,37 @@ modules:
         description: ""
       keywords:
         - litespeed
-        - web
-        - server
+        - litespeed web server
+        - lsws
+        - openlitespeed
+        - lscache
+        - lshttpd
     overview:
       data_collection:
-        metrics_description: "Examine Litespeed metrics for insights into web server operations. Analyze request rates, response times, and error rates for efficient web service delivery."
-        method_description: "The collector uses the statistics under /tmp/lshttpd to gather the metrics."
+        metrics_description: |
+          Monitor the request rate, active requests, throughput, connections and cache hits of LiteSpeed Web Server and OpenLiteSpeed.
+
+          Use it to see how much HTTP and HTTPS traffic the server handles, how many connections it has left before it reaches its limits, and how many requests its public and private caches answer. The charts cover the whole server, not single virtual hosts.
+        method_description: |
+          Netdata reads the real-time report files that LiteSpeed writes on the same host. It does not connect to the server and needs no credentials.
+
+          LiteSpeed writes one report for each worker process: `.rtreport` for the first one, then `.rtreport.2`, `.rtreport.3` and so on. On every collection, Netdata reads the server-wide statistics of each report and adds them up.
       supported_platforms:
         include: [Linux, BSD]
         exclude: []
-      multi_instance: false
+      multi_instance: true
       additional_permissions:
         description: ""
       default_behavior:
         auto_detection:
-          description: "If no configuration is present, the collector will attempt to read files under /tmp/lshttpd/."
+          description: |
+            The stock configuration, `go.d/litespeed.conf`, has a job named `local` that reads the reports in `/tmp/lshttpd/`, the default directory of LiteSpeed Web Server and OpenLiteSpeed. The job starts if the reports exist when Netdata starts.
         limits:
-          description: ""
+          description: |
+            - LiteSpeed Web Server rewrites its reports every 10 seconds, so a shorter `update_every` only repeats the same values.
+            - OpenLiteSpeed rewrites its reports every second, and the request, throughput and cache rates in them cover only that second. At the default interval, Netdata sees one second out of ten and can miss short bursts. Set `update_every` to 1 to see every second.
+            - LiteSpeed does not remove its reports when it stops. While they exist, the charts keep showing the last values, so flat lines can mean that the server is down.
+            - If one worker report cannot be read, that collection leaves a gap in all charts instead of showing totals that are too low.
         performance_impact:
           description: ""
     setup:
@@ -49,32 +63,153 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: reports_dir
+              description: Directory where LiteSpeed writes its real-time report files, `.rtreport` and `.rtreport.N`.
+              default_value: /tmp/lshttpd/
+              required: true
+              group: Target
+              detailed_description: |
+                The files in `/tmp/lshttpd/` are usually links to the directory where the server keeps the reports, such as `/dev/shm/lsws/status` for LiteSpeed Web Server or `/dev/shm/ols/status` for OpenLiteSpeed. If Netdata runs in a container, mount that directory into the container and set `reports_dir` to the path where you mounted it.
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 10
               required: false
+              group: Collection
             - name: autodetection_retry
-              description: Sets the job re-check interval in seconds.
+              description: How often to retry the initial read of the reports when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
-            - name: reports_dir
-              description: Directory containing Litespeed's real-time statistics files.
-              default_value: "/tmp/lshttpd/"
-              required: false
+              group: Collection
+              detailed_description: |
+                Set it if LiteSpeed can start after Netdata. Without retries, a job that finds no reports when Netdata starts stays off until you restart Netdata.
         examples:
           folding:
-            enabled: false
+            enabled: true
             title: "Config"
           list:
-            - name: Set the path to statistics
-              description: Change the path for the litespeed stats files
+            - name: Basic
+              description: LiteSpeed on the same host, with its reports in the default directory.
               config: |
-                local:
-                 name: 'local'
-                 path: '/tmp/lshttpd'
+                jobs:
+                  - name: local
+                    reports_dir: /tmp/lshttpd/
+            - name: LiteSpeed starts after Netdata
+              description: Look for the reports again every minute until they appear.
+              config: |
+                jobs:
+                  - name: local
+                    reports_dir: /tmp/lshttpd/
+                    autodetection_retry: 60
+            - name: Multi-instance
+              description: |
+                Two servers in containers, with the report directory of each one mounted on the host. Job names must be unique.
+              config: |
+                jobs:
+                  - name: shop
+                    reports_dir: /srv/shop/lsws-status
+
+                  - name: blog
+                    reports_dir: /srv/blog/lsws-status
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "no reports found in '`reports_dir`'"
+            cause: |
+              The directory exists but has no `.rtreport` files. LiteSpeed is not running yet, or it writes its reports to another directory.
+            fix: |
+              Check that LiteSpeed runs, then look for the reports:
+
+              ```bash
+              ls -la /tmp/lshttpd/
+              ```
+
+              If the server writes them elsewhere, set `reports_dir` to that directory. In OpenLiteSpeed, it is the **Statistics Output Directory** of the server configuration. If LiteSpeed starts after Netdata, also set `autodetection_retry`.
+          - error: "find reports: open `reports_dir`: no such file or directory"
+            cause: |
+              The directory in `reports_dir` does not exist: LiteSpeed has not started since the directory was last cleared, it uses another directory, or Netdata runs in a container that does not have the directory mounted.
+            fix: |
+              Start LiteSpeed, or set `reports_dir` to the directory with the `.rtreport` files. If Netdata runs in a container, mount the directory into it. If LiteSpeed starts after Netdata, also set `autodetection_retry`.
+          - error: "find reports: open `reports_dir`: not a directory"
+            cause: |
+              `reports_dir` is the path of a report file.
+            fix: |
+              Set `reports_dir` to the directory that holds the file, such as `/tmp/lshttpd/`.
+          - error: "find reports: open `reports_dir`: permission denied"
+            cause: |
+              `go.d.plugin` may not list the directory, or may not enter a directory above it.
+            fix: |
+              Grant the Netdata user read and search permission on the directory, and search permission on every directory above it. To see the permissions along the path:
+
+              ```bash
+              namei -l /tmp/lshttpd/
+              ```
+
+              Or restore the `CAP_DAC_READ_SEARCH` capability of `go.d.plugin` by re-running the Netdata installer.
+          - error: "read report: open `report`: no such file or directory"
+            cause: |
+              The report is a link to a file that does not exist. This happens after a reboot, when the links in `/tmp/lshttpd/` are still there but LiteSpeed has not started, and when Netdata runs in a container that has the links but not the directory they point to.
+            fix: |
+              See where the links point:
+
+              ```bash
+              ls -la /tmp/lshttpd/
+              ```
+
+              Start LiteSpeed if it is down. If it is running, delete the links of workers that no longer exist: LiteSpeed does not remove them when you reduce the number of workers.
+
+              If Netdata runs in a container, mount the directory the links point to, such as `/dev/shm/lsws/status` or `/dev/shm/ols/status`, and set `reports_dir` to the path where you mounted it. If LiteSpeed starts after Netdata, also set `autodetection_retry`.
+          - error: "read report: open `report`: permission denied"
+            cause: |
+              The Netdata user has no read permission on the report, or cannot enter the directory that the report links to.
+            fix: |
+              Restore the `CAP_DAC_READ_SEARCH` capability of `go.d.plugin` by re-running the Netdata installer.
+
+              Or find the directory that blocks the Netdata user, and grant search permission on it:
+
+              ```bash
+              namei -l /tmp/lshttpd/.rtreport
+              ```
+
+              Changing the permissions of the report itself does not last, because LiteSpeed replaces the file on every update.
+          - error: "no server statistics in report '`report`'"
+            cause: |
+              The file is empty or is not a LiteSpeed real-time report: it has none of the server-wide statistics that Netdata reads.
+            fix: |
+              Look at the file. A report has lines that start with `BPS_IN:`, `MAXCONN:` and `REQ_RATE []:`.
+
+              ```bash
+              head /tmp/lshttpd/.rtreport
+              ```
+
+              If the file is something else, set `reports_dir` to the directory of the LiteSpeed reports.
+          - error: "config validation: reports_dir is not set"
+            cause: |
+              The job sets `reports_dir` to an empty value.
+            fix: |
+              Set `reports_dir` to the directory with the reports, such as `/tmp/lshttpd/`.
+          - error: "Requests, connections, or throughput are higher than the server handles"
+            when: The number of LiteSpeed worker processes was reduced.
+            cause: |
+              LiteSpeed does not remove the reports of workers that no longer exist, so Netdata keeps adding their last values to the totals.
+            fix: |
+              Find the reports with an old modification time while LiteSpeed is running:
+
+              ```bash
+              ls -laL /tmp/lshttpd/
+              ```
+
+              Delete those `.rtreport.N` files, and the files they link to.
+          - error: "The charts are flat lines"
+            cause: |
+              LiteSpeed is idle or down. When it stops, its last reports stay in the directory, and Netdata keeps reading them.
+            fix: |
+              Check whether the modification time of the reports advances:
+
+              ```bash
+              ls -laL /tmp/lshttpd/
+              ```
+
+              If it does not, start LiteSpeed.
     metrics:
       folding:
         title: Metrics
@@ -83,7 +218,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: One LiteSpeed server, the sum of all its worker processes.
           labels: []
           metrics:
             - name: litespeed.requests
@@ -93,53 +228,53 @@ modules:
               dimensions:
                 - name: requests
             - name: litespeed.requests_processing
-              description: Requests In Processing
+              description: Processing requests
               unit: "requests"
               chart_type: line
               dimensions:
                 - name: processing
             - name: litespeed.net_throughput
-              description: Network Throughput HTTP
+              description: HTTP throughput
               unit: "kilobits/s"
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
             - name: litespeed.net_ssl_throughput
-              description: Network Throughput HTTPS
+              description: HTTPs throughput
               unit: "kilobits/s"
               chart_type: area
               dimensions:
                 - name: in
                 - name: out
             - name: litespeed.connections
-              description: Connections HTTP
-              unit: "conns"
+              description: HTTP connections
+              unit: "connections"
               chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
             - name: litespeed.ssl_connections
-              description: Connections HTTPS
-              unit: "conns"
+              description: HTTPs connections
+              unit: "connections"
               chart_type: stacked
               dimensions:
                 - name: free
                 - name: used
             - name: litespeed.public_cache
-              description: Public Cache Hits
+              description: Public cache hits
               unit: "hits/s"
               chart_type: line
               dimensions:
                 - name: hits
             - name: litespeed.private_cache
-              description: Private Cache Hits
+              description: Private cache hits
               unit: "hits/s"
               chart_type: line
               dimensions:
                 - name: hits
             - name: litespeed.static
-              description: Static Hits
+              description: Static hits
               unit: "hits/s"
               chart_type: line
               dimensions:

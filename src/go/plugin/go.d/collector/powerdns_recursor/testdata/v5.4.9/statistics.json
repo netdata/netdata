@@ -1,0 +1,1284 @@
+[
+  {
+    "name": "aggressive-nsec-cache-entries",
+    "type": "StatisticItem",
+    "value": "3"
+  },
+  {
+    "name": "aggressive-nsec-cache-nsec-hits",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "aggressive-nsec-cache-nsec-wc-hits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "aggressive-nsec-cache-nsec3-hits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "aggressive-nsec-cache-nsec3-wc-hits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "all-outqueries",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "almost-expired-exceptions",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "almost-expired-pushed",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "almost-expired-run",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "answers-slow",
+    "type": "StatisticItem",
+    "value": "3"
+  },
+  {
+    "name": "answers0-1",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "answers1-10",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "answers10-100",
+    "type": "StatisticItem",
+    "value": "3"
+  },
+  {
+    "name": "answers100-1000",
+    "type": "StatisticItem",
+    "value": "6"
+  },
+  {
+    "name": "auth-formerr-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-noerror-answers",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "auth-notauth-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-notimp-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-notzone-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-nxdomain-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-nxrrset-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-rcode11-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-rcode12-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-rcode13-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-rcode14-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-rcode15-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-refused-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-servfail-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-yxdomain-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-yxrrset-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth-zone-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth4-answers-slow",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "auth4-answers0-1",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth4-answers1-10",
+    "type": "StatisticItem",
+    "value": "2"
+  },
+  {
+    "name": "auth4-answers10-100",
+    "type": "StatisticItem",
+    "value": "42"
+  },
+  {
+    "name": "auth4-answers100-1000",
+    "type": "StatisticItem",
+    "value": "5"
+  },
+  {
+    "name": "auth6-answers-slow",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth6-answers0-1",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth6-answers1-10",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth6-answers10-100",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "auth6-answers100-1000",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cache-entries",
+    "type": "StatisticItem",
+    "value": "188"
+  },
+  {
+    "name": "cache-hits",
+    "type": "StatisticItem",
+    "value": "11"
+  },
+  {
+    "name": "cache-misses",
+    "type": "StatisticItem",
+    "value": "12"
+  },
+  {
+    "name": "case-mismatches",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "chain-limits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "chain-resends",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "client-parse-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "concurrent-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-malformed",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-matched",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-mismatch-tcp",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-mismatch-udp",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-not-in-reply",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookie-retry",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookies-supported",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cookies-unsupported",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cpu-iowait",
+    "type": "StatisticItem",
+    "value": "125739385"
+  },
+  {
+    "name": "cpu-msec-thread-0",
+    "type": "StatisticItem",
+    "value": "3"
+  },
+  {
+    "name": "cpu-msec-thread-1",
+    "type": "StatisticItem",
+    "value": "23"
+  },
+  {
+    "name": "cpu-msec-thread-2",
+    "type": "StatisticItem",
+    "value": "6"
+  },
+  {
+    "name": "cpu-msec-thread-3",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "cpu-steal",
+    "type": "StatisticItem",
+    "value": "4436770"
+  },
+  {
+    "name": "cumul-authanswers-count4",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "cumul-authanswers-count6",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-100000004",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "cumul-authanswers-le-100000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-10000004",
+    "type": "StatisticItem",
+    "value": "49"
+  },
+  {
+    "name": "cumul-authanswers-le-10000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-1000004",
+    "type": "StatisticItem",
+    "value": "44"
+  },
+  {
+    "name": "cumul-authanswers-le-1000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-100004",
+    "type": "StatisticItem",
+    "value": "2"
+  },
+  {
+    "name": "cumul-authanswers-le-100006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-10004",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-10006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-20000004",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "cumul-authanswers-le-20000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-2000004",
+    "type": "StatisticItem",
+    "value": "49"
+  },
+  {
+    "name": "cumul-authanswers-le-2000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-200004",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "cumul-authanswers-le-200006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-20004",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-20006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-50000004",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "cumul-authanswers-le-50000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-5000004",
+    "type": "StatisticItem",
+    "value": "49"
+  },
+  {
+    "name": "cumul-authanswers-le-5000006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-500004",
+    "type": "StatisticItem",
+    "value": "27"
+  },
+  {
+    "name": "cumul-authanswers-le-500006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-50004",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-50006",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-le-max4",
+    "type": "StatisticItem",
+    "value": "53"
+  },
+  {
+    "name": "cumul-authanswers-le-max6",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-authanswers-sum4",
+    "type": "StatisticItem",
+    "value": "8.81216"
+  },
+  {
+    "name": "cumul-authanswers-sum6",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "cumul-clientanswers-count",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "cumul-clientanswers-le-10",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "cumul-clientanswers-le-100",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-1000",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-10000",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-100000",
+    "type": "StatisticItem",
+    "value": "112"
+  },
+  {
+    "name": "cumul-clientanswers-le-1000000",
+    "type": "StatisticItem",
+    "value": "118"
+  },
+  {
+    "name": "cumul-clientanswers-le-10000000",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "cumul-clientanswers-le-20",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "cumul-clientanswers-le-200",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-2000",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-20000",
+    "type": "StatisticItem",
+    "value": "110"
+  },
+  {
+    "name": "cumul-clientanswers-le-200000",
+    "type": "StatisticItem",
+    "value": "116"
+  },
+  {
+    "name": "cumul-clientanswers-le-2000000",
+    "type": "StatisticItem",
+    "value": "120"
+  },
+  {
+    "name": "cumul-clientanswers-le-50",
+    "type": "StatisticItem",
+    "value": "99"
+  },
+  {
+    "name": "cumul-clientanswers-le-500",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-5000",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "cumul-clientanswers-le-50000",
+    "type": "StatisticItem",
+    "value": "110"
+  },
+  {
+    "name": "cumul-clientanswers-le-500000",
+    "type": "StatisticItem",
+    "value": "118"
+  },
+  {
+    "name": "cumul-clientanswers-le-5000000",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "cumul-clientanswers-le-max",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "cumul-clientanswers-sum",
+    "type": "StatisticItem",
+    "value": "8.04379"
+  },
+  {
+    "name": "dns64-prefix-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-authentic-data-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-check-disabled-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-invalid-denial",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-invalid-dnskey-protocol",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-missing-negative-indication",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-no-rrsig",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-no-valid-dnskey",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-no-valid-rrsig",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-no-zone-key-bit-set",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-revoked-dnskey",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-self-signed-ds",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-signature-expired",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-signature-not-yet-valid",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-unable-to-get-dnskeys",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-unable-to-get-dss",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-unsupported-dnskey-algo",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-bogus-unsupported-ds-digest-type",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-indeterminate",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-insecure",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-nta",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dnssec-result-secure",
+    "type": "StatisticItem",
+    "value": "2"
+  },
+  {
+    "name": "dnssec-validations",
+    "type": "StatisticItem",
+    "value": "2"
+  },
+  {
+    "name": "dont-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "dot-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ecs-missing",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ecs-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ecs-responses",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "edns-ping-matches",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "edns-ping-mismatches",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "empty-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "failed-host-entries",
+    "type": "StatisticItem",
+    "value": "3"
+  },
+  {
+    "name": "fd-usage",
+    "type": "StatisticItem",
+    "value": "46"
+  },
+  {
+    "name": "idle-tcpout-connections",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ignored-packets",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ipv6-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "ipv6-questions",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "maintenance-calls",
+    "type": "StatisticItem",
+    "value": "19"
+  },
+  {
+    "name": "maintenance-usec",
+    "type": "StatisticItem",
+    "value": "283"
+  },
+  {
+    "name": "malloc-bytes",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "max-cache-entries",
+    "type": "StatisticItem",
+    "value": "1000000"
+  },
+  {
+    "name": "max-chain-length",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "max-chain-weight",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "max-mthread-stack",
+    "type": "StatisticItem",
+    "value": "14206"
+  },
+  {
+    "name": "max-packetcache-entries",
+    "type": "StatisticItem",
+    "value": "500000"
+  },
+  {
+    "name": "negcache-entries",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "no-packet-error",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "nod-events",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "nod-lookups-dropped-oversize",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "noedns-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "noerror-answers",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "non-resolving-nameserver-entries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "noping-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "nsset-invalidations",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "nsspeeds-entries",
+    "type": "StatisticItem",
+    "value": "78"
+  },
+  {
+    "name": "nxdomain-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "outgoing-timeouts",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "outgoing4-timeouts",
+    "type": "StatisticItem",
+    "value": "4"
+  },
+  {
+    "name": "outgoing6-timeouts",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "over-capacity-drops",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "packetcache-acquired",
+    "type": "StatisticItem",
+    "value": "39067"
+  },
+  {
+    "name": "packetcache-contended",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "packetcache-entries",
+    "type": "StatisticItem",
+    "value": "20"
+  },
+  {
+    "name": "packetcache-hits",
+    "type": "StatisticItem",
+    "value": "109"
+  },
+  {
+    "name": "packetcache-misses",
+    "type": "StatisticItem",
+    "value": "23"
+  },
+  {
+    "name": "policy-drops",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-hits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-custom",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-drop",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-noaction",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-nodata",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-nxdomain",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "policy-result-truncate",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "proxy-protocol-invalid",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "qa-latency",
+    "type": "StatisticItem",
+    "value": "564"
+  },
+  {
+    "name": "qname-min-fallback-success",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "query-pipe-full-drops",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "questions",
+    "type": "StatisticItem",
+    "value": "121"
+  },
+  {
+    "name": "real-memory-usage",
+    "type": "StatisticItem",
+    "value": "32051200"
+  },
+  {
+    "name": "rebalanced-queries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "record-cache-acquired",
+    "type": "StatisticItem",
+    "value": "26575"
+  },
+  {
+    "name": "record-cache-contended",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "resource-limits",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "security-status",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "server-parse-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "servfail-answers",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "source-disallowed-notify",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "spoof-prevents",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "sys-msec",
+    "type": "StatisticItem",
+    "value": "61"
+  },
+  {
+    "name": "taskqueue-expired",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "taskqueue-pushed",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "taskqueue-size",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "tcp-client-overflow",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "tcp-clients",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "tcp-outqueries",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "tcp-overflow",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "tcp-questions",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "throttle-entries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "throttled-out",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "throttled-outqueries",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "too-old-drops",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "truncated-drops",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp-in-csum-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp-in-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp-noport-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp-recvbuf-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp-sndbuf-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp6-in-csum-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp6-in-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp6-noport-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp6-recvbuf-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udp6-sndbuf-errors",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "udr-events",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "unauthorized-tcp",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "unauthorized-udp",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "unexpected-packets",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "unreachables",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "uptime",
+    "type": "StatisticItem",
+    "value": "54"
+  },
+  {
+    "name": "user-msec",
+    "type": "StatisticItem",
+    "value": "118"
+  },
+  {
+    "name": "variable-responses",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-our-latency",
+    "type": "StatisticItem",
+    "value": "1"
+  },
+  {
+    "name": "x-ourtime-slow",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-ourtime0-1",
+    "type": "StatisticItem",
+    "value": "13"
+  },
+  {
+    "name": "x-ourtime1-2",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-ourtime16-32",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-ourtime2-4",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-ourtime4-8",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "x-ourtime8-16",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "zone-disallowed-notify",
+    "type": "StatisticItem",
+    "value": "0"
+  },
+  {
+    "name": "response-by-qtype",
+    "type": "MapStatisticItem",
+    "value": [
+      {
+        "name": "A",
+        "value": "121"
+      }
+    ]
+  },
+  {
+    "name": "response-sizes",
+    "type": "MapStatisticItem",
+    "value": [
+      {
+        "name": "60",
+        "value": "33"
+      },
+      {
+        "name": "80",
+        "value": "45"
+      },
+      {
+        "name": "100",
+        "value": "33"
+      },
+      {
+        "name": "150",
+        "value": "10"
+      }
+    ]
+  },
+  {
+    "name": "response-by-rcode",
+    "type": "MapStatisticItem",
+    "value": [
+      {
+        "name": "No Error",
+        "value": "121"
+      }
+    ]
+  }
+]

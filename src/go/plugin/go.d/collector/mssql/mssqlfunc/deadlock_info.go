@@ -3,233 +3,52 @@
 package mssqlfunc
 
 import (
+	"cmp"
 	"context"
-	"database/sql"
-	"encoding/xml"
-	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	mssqlDriver "github.com/microsoft/go-mssqldb"
-
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/deadlock"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
-	deadlockInfoHelp         = "Latest deadlock from the system_health Extended Events session. WARNING: query text may include unmasked sensitive literals; restrict dashboard access."
-	deadlockParseErrorStatus = 561
-	deadlockSourceEventFile  = "event_file"
-	deadlockSourceRingBuffer = "ring_buffer"
+	deadlockInfoMethodID = "deadlock-info"
+	deadlockInfoHelp     = "Deadlocks recorded by SQL Server Extended Events in the selected timeframe. " +
+		"Not recorded and May be incomplete rows flag gaps and uncertain coverage, including earlier event session runs. " +
+		"The deadlocks chart counts victims, and one deadlock can have several. " +
+		"WARNING: Query text and lock names may contain unmasked literals (potential PII)."
+
+	deadlockInfoAzureSQLDatabaseUnavailable = "deadlock-info is unavailable on Azure SQL Database because it has no " +
+		"built-in system_health Extended Events session"
+
+	paramDeadlockView    = "view"
+	deadlockViewList     = "deadlocks"
+	deadlockViewPatterns = "patterns"
+	deadlockPatternLimit = 500
 )
 
-const deadlockInfoMethodID = "deadlock-info"
-
-var (
-	errDeadlockEventFileUnavailable  = errors.New("system_health event_file target unavailable")
-	errDeadlockRingBufferUnavailable = errors.New("system_health ring_buffer target unavailable")
-)
-
-const deadlockInfoAzureSQLDatabaseUnavailable = "deadlock-info is unavailable on Azure SQL Database because it has no built-in system_health Extended Events session"
-
-// deadlockRowData holds computed values for a single deadlock row.
-type deadlockRowData struct {
-	rowID        string
-	deadlockID   string
-	timestamp    string
-	processID    string
-	spid         any
-	ecid         any
-	isVictim     string
-	queryText    string
-	lockMode     string
-	lockStatus   string
-	waitResource string
-	database     any
-}
-
-// deadlockColumn defines a column for the deadlock-info function.
-type deadlockColumn struct {
-	funcapi.ColumnMeta
-	Value func(*deadlockRowData) any
-}
-
-func deadlockColumnSet(cols []deadlockColumn) funcapi.ColumnSet[deadlockColumn] {
-	return funcapi.Columns(cols, func(c deadlockColumn) funcapi.ColumnMeta { return c.ColumnMeta })
-}
-
-var deadlockColumns = []deadlockColumn{
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "row_id",
-			Tooltip:   "Unique identifier for this row",
-			Type:      funcapi.FieldTypeString,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterMultiselect,
-			UniqueKey: true,
-			Visible:   false,
+var deadlockViewParam = funcapi.ParamConfig{
+	ID:        paramDeadlockView,
+	Name:      "Show",
+	Help:      "List each deadlock, or count deadlocks of the same queries on the same objects",
+	Selection: funcapi.ParamSelect,
+	Options: []funcapi.ParamOption{
+		{
+			ID:      deadlockViewList,
+			Name:    "Each deadlock",
+			Default: true,
 		},
-		Value: func(r *deadlockRowData) any { return r.rowID },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "timestamp",
-			Tooltip:   "When the deadlock occurred",
-			Type:      funcapi.FieldTypeTimestamp,
-			Sort:      funcapi.FieldSortDescending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryMax,
-			Filter:    funcapi.FieldFilterRange,
-			Visible:   true,
-			Transform: funcapi.FieldTransformDatetime,
+		{
+			ID:   deadlockViewPatterns,
+			Name: "Repeated deadlocks",
 		},
-		Value: func(r *deadlockRowData) any { return r.timestamp },
 	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:          "is_victim",
-			Tooltip:       "Whether this process was rolled back to resolve the deadlock",
-			Type:          funcapi.FieldTypeString,
-			Visualization: funcapi.FieldVisualPill,
-			Sort:          funcapi.FieldSortAscending,
-			Sortable:      true,
-			Summary:       funcapi.FieldSummaryCount,
-			Filter:        funcapi.FieldFilterMultiselect,
-			Visible:       true,
-		},
-		Value: func(r *deadlockRowData) any { return r.isVictim },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "query_text",
-			Tooltip:   "The SQL statement being executed",
-			Type:      funcapi.FieldTypeString,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  false,
-			Sticky:    true,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterMultiselect,
-			FullWidth: true,
-			Wrap:      true,
-			Visible:   true,
-			Transform: funcapi.FieldTransformSQL,
-		},
-		Value: func(r *deadlockRowData) any { return r.queryText },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "database",
-			Tooltip:  "Database where the deadlock occurred",
-			Type:     funcapi.FieldTypeString,
-			Sort:     funcapi.FieldSortAscending,
-			Sortable: true,
-			Summary:  funcapi.FieldSummaryCount,
-			Filter:   funcapi.FieldFilterMultiselect,
-			Visible:  true,
-		},
-		Value: func(r *deadlockRowData) any { return r.database },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "lock_mode",
-			Tooltip:  "Type of lock (S=Shared, X=Exclusive, U=Update, etc.)",
-			Type:     funcapi.FieldTypeString,
-			Sort:     funcapi.FieldSortAscending,
-			Sortable: true,
-			Summary:  funcapi.FieldSummaryCount,
-			Filter:   funcapi.FieldFilterMultiselect,
-			Visible:  true,
-		},
-		Value: func(r *deadlockRowData) any { return r.lockMode },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:          "lock_status",
-			Tooltip:       "Whether the lock was granted or still waiting",
-			Type:          funcapi.FieldTypeString,
-			Visualization: funcapi.FieldVisualPill,
-			Sort:          funcapi.FieldSortAscending,
-			Sortable:      true,
-			Summary:       funcapi.FieldSummaryCount,
-			Filter:        funcapi.FieldFilterMultiselect,
-			Visible:       true,
-		},
-		Value: func(r *deadlockRowData) any { return r.lockStatus },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "wait_resource",
-			Tooltip:   "The resource this process was waiting to acquire",
-			Type:      funcapi.FieldTypeString,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  false,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterMultiselect,
-			FullWidth: true,
-			Wrap:      true,
-			Visible:   true,
-		},
-		Value: func(r *deadlockRowData) any { return r.waitResource },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "spid",
-			Tooltip:   "Server Process ID (SQL Server session ID)",
-			Type:      funcapi.FieldTypeInteger,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterRange,
-			Visible:   true,
-			Transform: funcapi.FieldTransformNumber,
-		},
-		Value: func(r *deadlockRowData) any { return r.spid },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "ecid",
-			Tooltip:   "Execution Context ID for parallel query threads",
-			Type:      funcapi.FieldTypeInteger,
-			Sort:      funcapi.FieldSortAscending,
-			Sortable:  true,
-			Summary:   funcapi.FieldSummaryCount,
-			Filter:    funcapi.FieldFilterRange,
-			Visible:   true,
-			Transform: funcapi.FieldTransformNumber,
-		},
-		Value: func(r *deadlockRowData) any { return r.ecid },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "process_id",
-			Tooltip:  "Internal process identifier from the deadlock graph",
-			Type:     funcapi.FieldTypeString,
-			Sort:     funcapi.FieldSortAscending,
-			Sortable: true,
-			Summary:  funcapi.FieldSummaryCount,
-			Filter:   funcapi.FieldFilterMultiselect,
-			Visible:  true,
-		},
-		Value: func(r *deadlockRowData) any { return r.processID },
-	},
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "deadlock_id",
-			Tooltip:  "Unique identifier for this deadlock event",
-			Type:     funcapi.FieldTypeString,
-			Sort:     funcapi.FieldSortAscending,
-			Sortable: true,
-			Summary:  funcapi.FieldSummaryCount,
-			Filter:   funcapi.FieldFilterMultiselect,
-			Visible:  true,
-		},
-		Value: func(r *deadlockRowData) any { return r.deadlockID },
-	},
+	UniqueView: true,
 }
 
 func deadlockInfoFunctionConfig() funcapi.FunctionConfig {
@@ -239,12 +58,17 @@ func deadlockInfoFunctionConfig() funcapi.FunctionConfig {
 		UpdateEvery:    10,
 		Help:           deadlockInfoHelp,
 		RequireCloud:   true,
-		RequiredParams: []funcapi.ParamConfig{},
+		RawRequest:     true,
+		ManagedInfo:    true,
+		HasHistory:     true,
+		AcceptedParams: []string{funcapi.ParamAfter, funcapi.ParamBefore},
+		RequiredParams: []funcapi.ParamConfig{deadlockViewParam},
 	}
 }
 
-// funcDeadlockInfo handles the deadlock-info function.
+// funcDeadlockInfo shows the deadlocks that SQL Server recorded.
 type funcDeadlockInfo struct {
+	rawFunction
 	router *router
 }
 
@@ -254,519 +78,322 @@ func newFuncDeadlockInfo(r *router) *funcDeadlockInfo {
 	}
 }
 
-// Compile-time interface check.
-var _ funcapi.MethodHandler = (*funcDeadlockInfo)(nil)
+var _ funcapi.RawMethodHandler = (*funcDeadlockInfo)(nil)
 
-func (f *funcDeadlockInfo) MethodParams(ctx context.Context, method string) ([]funcapi.ParamConfig, error) {
-	if f.router.cfg.DeadlockInfo.Disabled {
-		return nil, fmt.Errorf("deadlock-info function disabled in configuration")
-	}
-	if f.router.deps.ServerInfo().AzureSQLDatabase {
-		return nil, errors.New(deadlockInfoAzureSQLDatabaseUnavailable)
-	}
-	return []funcapi.ParamConfig{}, nil
-}
-
-func (f *funcDeadlockInfo) Handle(ctx context.Context, method string, params funcapi.ResolvedParams) *funcapi.FunctionResponse {
+func (f *funcDeadlockInfo) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
-	return r.runFunction(ctx, r.cfg.deadlockInfoTimeout(), f.collectData)
-}
-
-func (f *funcDeadlockInfo) Cleanup(ctx context.Context) {}
-
-func (f *funcDeadlockInfo) collectData(ctx context.Context) *funcapi.FunctionResponse {
-	if f.router.cfg.DeadlockInfo.Disabled {
+	if r.cfg.DeadlockInfo.Disabled {
 		return funcapi.UnavailableResponse("deadlock-info function has been disabled in configuration")
 	}
-	if f.router.deps.ServerInfo().AzureSQLDatabase {
-		return funcapi.UnavailableResponse(deadlockInfoAzureSQLDatabaseUnavailable)
+	if req.Info {
+		return &funcapi.FunctionResponse{
+			Status:         200,
+			RequiredParams: []funcapi.ParamConfig{deadlockViewParam},
+		}
 	}
-
-	timeout := f.router.cfg.deadlockInfoTimeout()
-	deadlockTime, deadlockXML, source, err := f.queryLatestDeadlock(ctx)
+	query, err := parseDeadlockQuery(req, time.Now())
 	if err != nil {
-		if response := timeout.contextError(ctx, err); response != nil {
-			return f.buildResponse(response.Status, response.Message, nil)
+		return funcapi.ErrorResponse(400, "%s", err)
+	}
+
+	timeout := r.cfg.deadlockInfoTimeout()
+	queryCtx, cancel := context.WithTimeout(ctx, timeout.value)
+	defer cancel()
+
+	var history *deadlockHistory
+	var failure *funcapi.FunctionResponse
+	err = r.deps.WithFunctionConnection(queryCtx, func(db Queryer, server ServerInfo) {
+		if server.AzureSQLDatabase {
+			failure = funcapi.UnavailableResponse(deadlockInfoAzureSQLDatabaseUnavailable)
+			return
 		}
-		if isDeadlockPermissionError(err) {
-			return f.buildResponse(403, f.router.deadlockPermissionMessage(), nil)
+		reader := &deadlockReader{
+			db:            db,
+			server:        server,
+			log:           r.log,
+			extraSession:  r.cfg.deadlockInfoSessionName(),
+			useRingBuffer: r.cfg.DeadlockInfo.UseRingBuffer,
+			after:         query.after,
+			before:        query.before,
 		}
-		f.router.log.Warningf("deadlock-info: query failed: %v", err)
-		return f.buildResponse(500, fmt.Sprintf("deadlock query failed: %v", err), nil)
-	}
-
-	if deadlockXML == "" {
-		return f.buildResponse(200, noDeadlockFoundMessage(source), nil)
-	}
-
-	dbNames, dbErr := f.queryDatabaseNames(ctx)
-	if dbErr != nil {
-		if response := timeout.contextError(ctx, dbErr); response != nil {
-			return f.buildResponse(response.Status, response.Message, nil)
+		var readErr error
+		history, readErr = reader.read(queryCtx, query.view)
+		if readErr != nil {
+			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
 		}
-		f.router.log.Debugf("deadlock-info: database name mapping failed: %v", dbErr)
-		dbNames = map[int]string{}
-	}
-
-	parseRes := parseDeadlockGraph(deadlockXML, deadlockTime)
-	if parseRes.parseErr != nil {
-		f.router.log.Warningf("deadlock-info: parse failed: %v", parseRes.parseErr)
-		return f.buildResponse(deadlockParseErrorStatus, "deadlock graph could not be parsed", nil)
-	}
-
-	if !parseRes.found {
-		return f.buildResponse(200, noDeadlockFoundMessage(source), nil)
-	}
-
-	deadlockID := generateDeadlockID(parseRes.deadlockTime)
-	rows := buildDeadlockRows(parseRes, deadlockID, dbNames)
-
-	if len(rows) == 0 {
-		return f.buildResponse(200, "deadlock detected but no processes could be parsed", nil)
-	}
-
-	return f.buildResponse(200, fmt.Sprintf("latest detected deadlock from system_health %s target", source), rows)
-}
-
-func (f *funcDeadlockInfo) buildResponse(status int, message string, rowsData []deadlockRowData) *funcapi.FunctionResponse {
-	data := make([][]any, 0, len(rowsData))
-	for i := range rowsData {
-		row := make([]any, len(deadlockColumns))
-		for j, col := range deadlockColumns {
-			row[j] = col.Value(&rowsData[i])
-		}
-		data = append(data, row)
-	}
-
-	cs := deadlockColumnSet(deadlockColumns)
-
-	return &funcapi.FunctionResponse{
-		Status:            status,
-		Help:              deadlockInfoHelp,
-		Message:           message,
-		Columns:           cs.BuildColumns(),
-		Data:              data,
-		DefaultSortColumn: "timestamp",
-	}
-}
-
-func noDeadlockFoundMessage(source string) string {
-	return fmt.Sprintf("no deadlock found in system_health %s target; retained events may have aged out", source)
-}
-
-// queryLatestDeadlock returns the newest xml_deadlock_report and the system_health target
-// it was read from. An empty graph with a nil error means the target held no deadlock.
-func (f *funcDeadlockInfo) queryLatestDeadlock(ctx context.Context) (time.Time, string, string, error) {
-	r := f.router
-	var deadlockTime sql.NullTime
-	var deadlockXML sql.NullString
-
-	readRingBuffer := func() error {
-		available, err := r.mssqlRingBufferAvailable(ctx, "system_health")
-		if err != nil {
-			return err
-		}
-		if !available {
-			return errDeadlockRingBufferUnavailable
-		}
-		return r.deps.DB().QueryRowContext(ctx, querySystemHealthLatestDeadlockRingBuffer).Scan(&deadlockTime, &deadlockXML)
-	}
-	readEventFile := func() error {
-		target, available, err := r.resolveMSSQLXEventReadTarget(ctx, "system_health", false)
-		if err != nil {
-			return err
-		}
-		if !available {
-			return errDeadlockEventFileUnavailable
-		}
-		args := target.fileQueryArgs("xml_deadlock_report")
-		row := r.deps.DB().QueryRowContext(ctx, querySystemHealthLatestDeadlockEventFile, args...)
-		return row.Scan(&deadlockTime, &deadlockXML)
-	}
-
-	source := deadlockSourceRingBuffer
-	var err error
-	if r.cfg.DeadlockInfo.UseRingBuffer {
-		err = readRingBuffer()
-	} else {
-		source = deadlockSourceEventFile
-		err = readEventFile()
-		if err != nil && shouldFallbackDeadlockEventFile(err) {
-			// Retry unavailable targets and file read errors, not an available but empty target.
-			source = deadlockSourceRingBuffer
-			err = readRingBuffer()
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, "", source, nil
-	}
-	if err != nil {
-		return time.Time{}, "", source, err
-	}
-
-	if !deadlockXML.Valid || strings.TrimSpace(deadlockXML.String) == "" {
-		return time.Time{}, "", source, nil
-	}
-	if deadlockTime.Valid {
-		return deadlockTime.Time, deadlockXML.String, source, nil
-	}
-	return time.Now().UTC(), deadlockXML.String, source, nil
-}
-
-func shouldFallbackDeadlockEventFile(err error) bool {
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isDeadlockPermissionError(err) {
-		return false
-	}
-	if errors.Is(err, errDeadlockEventFileUnavailable) {
-		return true
-	}
-
-	var sqlErr mssqlDriver.Error
-	if errors.As(err, &sqlErr) {
-		return sqlErr.Number == 25717 || sqlErr.Number == 25718
-	}
-	return false
-}
-
-func (f *funcDeadlockInfo) queryDatabaseNames(ctx context.Context) (map[int]string, error) {
-	rows, err := f.router.deps.DB().QueryContext(ctx, queryDatabaseNamesByID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	names := make(map[int]string)
-	for rows.Next() {
-		var id int
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
-			return nil, err
-		}
-		names[id] = name
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return names, nil
-}
-
-type mssqlDeadlockTxn struct {
-	processID    string
-	spid         string
-	ecid         string
-	dbid         string
-	queryText    string
-	lockMode     string
-	lockStatus   string
-	waitResource string
-}
-
-type mssqlDeadlockParseResult struct {
-	deadlockTime    time.Time
-	transactions    []*mssqlDeadlockTxn
-	victimProcessID string
-	parseErr        error
-	found           bool
-}
-
-type mssqlDeadlockGraph struct {
-	XMLName      xml.Name                  `xml:"deadlock"`
-	VictimList   mssqlDeadlockVictimList   `xml:"victim-list"`
-	ProcessList  mssqlDeadlockProcessList  `xml:"process-list"`
-	ResourceList mssqlDeadlockResourceList `xml:"resource-list"`
-}
-
-type mssqlDeadlockResourceList struct {
-	Resources []mssqlDeadlockResource `xml:",any"`
-}
-
-type mssqlDeadlockVictimList struct {
-	Victims []mssqlDeadlockVictim `xml:"victimProcess"`
-}
-
-type mssqlDeadlockVictim struct {
-	ID string `xml:"id,attr"`
-}
-
-type mssqlDeadlockProcessList struct {
-	Processes []mssqlDeadlockProcess `xml:"process"`
-}
-
-type mssqlDeadlockProcess struct {
-	ID           string `xml:"id,attr"`
-	SPID         string `xml:"spid,attr"`
-	ECID         string `xml:"ecid,attr"`
-	DBID         string `xml:"dbid,attr"`
-	LockMode     string `xml:"lockMode,attr"`
-	WaitResource string `xml:"waitresource,attr"`
-	InputBuf     string `xml:"inputbuf"`
-}
-
-type mssqlDeadlockResource struct {
-	XMLName    xml.Name
-	DBID       string                  `xml:"dbid,attr"`
-	OwnerList  mssqlDeadlockOwnerList  `xml:"owner-list"`
-	WaiterList mssqlDeadlockWaiterList `xml:"waiter-list"`
-}
-
-type mssqlDeadlockOwnerList struct {
-	Owners []mssqlDeadlockResourceEntry `xml:"owner"`
-}
-
-type mssqlDeadlockWaiterList struct {
-	Waiters []mssqlDeadlockResourceEntry `xml:"waiter"`
-}
-
-type mssqlDeadlockResourceEntry struct {
-	ID   string `xml:"id,attr"`
-	Mode string `xml:"mode,attr"`
-}
-
-func parseDeadlockGraph(deadlockXML string, deadlockTime time.Time) mssqlDeadlockParseResult {
-	now := time.Now().UTC()
-	result := mssqlDeadlockParseResult{
-		deadlockTime: now,
-		found:        strings.TrimSpace(deadlockXML) != "",
-	}
-	if result.found && !deadlockTime.IsZero() {
-		result.deadlockTime = deadlockTime.UTC()
-	}
-
-	if !result.found {
-		return result
-	}
-
-	var graph mssqlDeadlockGraph
-	if err := xml.Unmarshal([]byte(deadlockXML), &graph); err != nil {
-		result.parseErr = fmt.Errorf("failed to parse deadlock XML: %w", err)
-		return result
-	}
-
-	if len(graph.VictimList.Victims) > 0 {
-		result.victimProcessID = strings.TrimSpace(graph.VictimList.Victims[0].ID)
-	}
-
-	txnByID := make(map[string]*mssqlDeadlockTxn)
-	ensureTxn := func(id string) *mssqlDeadlockTxn {
-		if id == "" {
-			return &mssqlDeadlockTxn{}
-		}
-		if txn, ok := txnByID[id]; ok {
-			return txn
-		}
-		txn := &mssqlDeadlockTxn{
-			processID: id,
-		}
-		txnByID[id] = txn
-		return txn
-	}
-
-	for _, proc := range graph.ProcessList.Processes {
-		processID := strings.TrimSpace(proc.ID)
-		if processID == "" {
-			continue
-		}
-		txn := ensureTxn(processID)
-		txn.spid = strings.TrimSpace(proc.SPID)
-		txn.ecid = strings.TrimSpace(proc.ECID)
-		txn.dbid = strings.TrimSpace(proc.DBID)
-		txn.queryText = strings.TrimSpace(proc.InputBuf)
-		txn.lockMode = strings.TrimSpace(proc.LockMode)
-		txn.waitResource = strings.TrimSpace(proc.WaitResource)
-		if txn.waitResource != "" {
-			txn.lockStatus = "WAITING"
-		} else if txn.lockStatus == "" {
-			txn.lockStatus = "GRANTED"
-		}
-	}
-
-	for _, resource := range graph.ResourceList.Resources {
-		resourceDBID := strings.TrimSpace(resource.DBID)
-		for _, owner := range resource.OwnerList.Owners {
-			id := strings.TrimSpace(owner.ID)
-			if id == "" {
-				continue
-			}
-			txn := ensureTxn(id)
-			if txn.dbid == "" && resourceDBID != "" {
-				txn.dbid = resourceDBID
-			}
-			if txn.lockStatus != "WAITING" {
-				if txn.lockStatus == "" {
-					txn.lockStatus = "GRANTED"
-				}
-				mode := strings.TrimSpace(owner.Mode)
-				if mode != "" {
-					txn.lockMode = mode
-				}
-			}
-		}
-		for _, waiter := range resource.WaiterList.Waiters {
-			id := strings.TrimSpace(waiter.ID)
-			if id == "" {
-				continue
-			}
-			txn := ensureTxn(id)
-			if txn.dbid == "" && resourceDBID != "" {
-				txn.dbid = resourceDBID
-			}
-			txn.lockStatus = "WAITING"
-			mode := strings.TrimSpace(waiter.Mode)
-			if mode != "" {
-				txn.lockMode = mode
-			}
-		}
-	}
-
-	if len(txnByID) == 0 {
-		result.parseErr = fmt.Errorf("deadlock graph detected but no processes could be parsed")
-		return result
-	}
-
-	result.transactions = make([]*mssqlDeadlockTxn, 0, len(txnByID))
-	for _, txn := range txnByID {
-		if txn.processID == "" {
-			continue
-		}
-		if txn.lockStatus == "" {
-			if strings.TrimSpace(txn.waitResource) != "" {
-				txn.lockStatus = "WAITING"
-			} else {
-				txn.lockStatus = "GRANTED"
-			}
-		}
-		result.transactions = append(result.transactions, txn)
-	}
-
-	sort.Slice(result.transactions, func(i, j int) bool {
-		return result.transactions[i].processID < result.transactions[j].processID
 	})
-
-	if len(result.transactions) == 0 {
-		result.parseErr = fmt.Errorf("deadlock graph detected but no valid processes could be parsed")
+	if err != nil {
+		return timeout.serverInfoError(queryCtx, err)
 	}
-
-	return result
+	if failure != nil {
+		return failure
+	}
+	return deadlockResponse(history)
 }
 
-func buildDeadlockRows(parseRes mssqlDeadlockParseResult, deadlockID string, dbNames map[int]string) []deadlockRowData {
-	timestamp := parseRes.deadlockTime.UTC().Format(time.RFC3339Nano)
-	rows := make([]deadlockRowData, 0, len(parseRes.transactions))
-
-	for _, txn := range parseRes.transactions {
-		processID := strings.TrimSpace(txn.processID)
-		if processID == "" {
-			continue
-		}
-
-		spid := parseOptionalInt(txn.spid)
-		ecid := parseOptionalInt(txn.ecid)
-		dbidInt, hasDBID := parseIntString(txn.dbid)
-
-		var database any
-		if hasDBID {
-			if name, ok := dbNames[dbidInt]; ok {
-				database = name
-			}
-		}
-
-		isVictim := "false"
-		if parseRes.victimProcessID != "" && processID == parseRes.victimProcessID {
-			isVictim = "true"
-		}
-
-		queryText := strmutil.TruncateText(strings.TrimSpace(txn.queryText), maxQueryTextLength)
-		lockMode := formatLockMode(strings.TrimSpace(txn.lockMode))
-		lockStatus := strings.TrimSpace(txn.lockStatus)
-		waitResource := strmutil.TruncateText(strings.TrimSpace(txn.waitResource), maxQueryTextLength)
-
-		rows = append(rows, deadlockRowData{
-			rowID:        fmt.Sprintf("%s:%s", deadlockID, processID),
-			deadlockID:   deadlockID,
-			timestamp:    timestamp,
-			processID:    processID,
-			spid:         spid,
-			ecid:         ecid,
-			isVictim:     isVictim,
-			queryText:    queryText,
-			lockMode:     lockMode,
-			lockStatus:   lockStatus,
-			waitResource: waitResource,
-			database:     database,
+func deadlockResponse(history *deadlockHistory) *funcapi.FunctionResponse {
+	var columns map[string]any
+	var data [][]any
+	if history.patterns != nil {
+		columns, data = buildTable(deadlockPatternColumns, history.patternRows(), func(row *deadlockPatternRow) string {
+			return cmp.Or(row.severity, severityNormal)
+		})
+	} else {
+		columns, data = buildTable(deadlockColumns, history.deadlockRows(), func(row *deadlockRow) string {
+			return cmp.Or(row.severity, severityNormal)
 		})
 	}
+	response := &funcapi.FunctionResponse{
+		Status:  200,
+		Help:    deadlockInfoHelp,
+		Columns: columns,
+		// Without a default sort column the dashboard keeps this order and draws the tree.
+		Data:           data,
+		RequiredParams: []funcapi.ParamConfig{deadlockViewParam},
+	}
+	if len(data) == 0 {
+		response.Message = "SQL Server has no record of a deadlock."
+	}
+	return response
+}
 
+func (f *funcDeadlockInfo) errorResponse(
+	ctx context.Context,
+	timeout functionTimeout,
+	db Queryer,
+	server ServerInfo,
+	err error,
+) *funcapi.FunctionResponse {
+	if response := timeout.eventReadResponse(ctx, db, server, server.serverStatePermission(), err); response != nil {
+		return response
+	}
+	f.router.log.Warningf("deadlock-info: query failed: %v", err)
+	return funcapi.ErrorResponse(500, "deadlock query failed: %v", err)
+}
+
+type deadlockQuery struct {
+	view          string
+	after, before time.Time // zero: no limit
+}
+
+func parseDeadlockQuery(req funcapi.RawMethodRequest, now time.Time) (deadlockQuery, error) {
+	params, err := funcapi.ParseRawParams(req)
+	if err != nil {
+		return deadlockQuery{}, err
+	}
+	view, err := params.String(paramDeadlockView)
+	if err != nil {
+		return deadlockQuery{}, err
+	}
+	switch view {
+	case "":
+		view = deadlockViewList
+	case deadlockViewList, deadlockViewPatterns:
+	default:
+		return deadlockQuery{}, fmt.Errorf("unknown view %q", view)
+	}
+	after, before, err := recordedTimeRange(params, now)
+	if err != nil {
+		return deadlockQuery{}, err
+	}
+	return deadlockQuery{
+		view:   view,
+		after:  after,
+		before: before,
+	}, nil
+}
+
+// deadlockRow is a deadlock, one of its sessions, or a notice.
+type deadlockRow struct {
+	id, parent string
+	name       string
+	at         time.Time
+	severity   string
+	notice     string
+
+	deadlock *recordedDeadlock // nil for a notice
+	repeats  int
+	session  *deadlock.Session // nil for the deadlock itself and for a notice
+}
+
+// notices are what the reader of the list must know. They come first.
+func (h *deadlockHistory) notices() []listNotice {
+	notices := gapNotices(h.gaps)
+	for _, problem := range h.problems {
+		notices = append(notices, listNotice{
+			name: noticeIncomplete,
+			text: problem,
+		})
+	}
+	if h.unreadable > 0 {
+		notices = append(notices, listNotice{
+			name: noticeIncomplete,
+			text: fmt.Sprintf("Netdata could not read %s.", counted(h.unreadable, "deadlock record")),
+		})
+	}
+	if h.total == 0 && !h.latest.IsZero() && h.unreadable == 0 {
+		latest := listNotice{
+			name: "Latest report",
+			at:   h.latest,
+			text: "This is the latest deadlock report available from the sources Netdata could read.",
+			info: true,
+		}
+		if len(notices) == 0 {
+			latest.name = "No deadlocks"
+			latest.text = "The selected timeframe has no deadlocks. This is the time of the latest one on record."
+		}
+		notices = append(notices, latest)
+	}
+	return notices
+}
+
+func (h *deadlockHistory) deadlockRows() []*deadlockRow {
+	var rows []*deadlockRow
+	addNotice := func(notice listNotice) {
+		rows = append(rows, &deadlockRow{
+			id:       fmt.Sprintf("notice %d", len(rows)+1),
+			name:     notice.name,
+			at:       notice.at,
+			severity: notice.severity(),
+			notice:   notice.text,
+		})
+	}
+	for _, notice := range h.notices() {
+		addNotice(notice)
+	}
+	if omitted := h.total - len(h.deadlocks); omitted > 0 {
+		addNotice(listNotice{
+			name: "More deadlocks",
+			at:   h.deadlocks[len(h.deadlocks)-1].at,
+			text: fmt.Sprintf(
+				"%s at or before this time were omitted. Select a shorter timeframe, or show repeated deadlocks to "+
+					"count identified patterns.",
+				counted(omitted, "deadlock"),
+			),
+		})
+	}
+	for i := range h.deadlocks {
+		d := &h.deadlocks[i]
+		repeats := h.repeats[d.patternID]
+		rows = append(rows, &deadlockRow{
+			id:       d.id,
+			name:     counted(len(d.Sessions), "session") + ", " + counted(d.Victims(), "victim"),
+			at:       d.at,
+			deadlock: d,
+			repeats:  repeats,
+		})
+		for j := range d.Sessions {
+			rows = append(rows, &deadlockRow{
+				id:       fmt.Sprintf("%s session %d", d.id, j+1),
+				parent:   d.id,
+				name:     "Session " + strconv.Itoa(d.Sessions[j].ID),
+				at:       d.at,
+				deadlock: d,
+				repeats:  repeats,
+				session:  &d.Sessions[j],
+			})
+		}
+	}
 	return rows
 }
 
-func parseIntString(s string) (int, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, false
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return 0, false
-	}
-	return n, true
+// deadlockPatternRow is a kind of deadlock, or a notice.
+type deadlockPatternRow struct {
+	id       string
+	at       time.Time
+	severity string
+	notice   string
+	pattern  *deadlockPattern // nil for a notice
 }
 
-func parseOptionalInt(s string) any {
-	if n, ok := parseIntString(s); ok {
-		return n
+// patternRows returns what happened most often first.
+func (h *deadlockHistory) patternRows() []*deadlockPatternRow {
+	var rows []*deadlockPatternRow
+	addNotice := func(notice listNotice) {
+		rows = append(rows, &deadlockPatternRow{
+			id:       fmt.Sprintf("notice %d", len(rows)+1),
+			at:       notice.at,
+			severity: notice.severity(),
+			notice:   notice.String(),
+		})
 	}
-	return nil
+	for _, notice := range h.notices() {
+		addNotice(notice)
+	}
+	if h.unidentified > 0 {
+		addNotice(listNotice{
+			name: "Unidentified statements",
+			text: fmt.Sprintf("Excluded %s from the ranking because at least one waiting statement was unknown. "+
+				"Select Each deadlock to inspect the available details.", counted(h.unidentified, "deadlock")),
+			info: true,
+		})
+	}
+	patterns := make([]*deadlockPattern, 0, len(h.patterns))
+	for _, pattern := range h.patterns {
+		patterns = append(patterns, pattern)
+	}
+	slices.SortFunc(patterns, func(a, b *deadlockPattern) int {
+		return cmp.Or(
+			cmp.Compare(b.deadlocks, a.deadlocks),
+			b.last.Compare(a.last),
+			strings.Compare(a.ID, b.ID),
+		)
+	})
+	if omitted := len(patterns) - deadlockPatternLimit; omitted > 0 {
+		patterns = patterns[:deadlockPatternLimit]
+		addNotice(listNotice{
+			name: "More deadlocks",
+			text: fmt.Sprintf("%s omitted after ranking by count and most recent deadlock.", counted(omitted, "row")),
+		})
+	}
+	for _, pattern := range patterns {
+		rows = append(rows, &deadlockPatternRow{
+			id:      pattern.ID,
+			pattern: pattern,
+		})
+	}
+	return rows
 }
 
-func generateDeadlockID(t time.Time) string {
-	if t.IsZero() {
-		t = time.Now().UTC()
+func statementName(s deadlock.Statement) string {
+	if s.Procedure == "" {
+		return ""
 	}
-	t = t.UTC()
-	micros := t.Nanosecond() / 1000
-	return t.Format("20060102150405") + fmt.Sprintf("%06d", micros)
+	return s.Procedure + ", line " + strconv.Itoa(s.Line)
 }
 
-func isDeadlockPermissionError(err error) bool {
-	var sqlErr mssqlDriver.Error
-	if errors.As(err, &sqlErr) {
-		if sqlErr.Number == 297 || sqlErr.Number == 229 {
-			return true
+func lockNames(locks []deadlock.Lock) string {
+	names := make([]string, len(locks))
+	for i, lock := range locks {
+		names[i] = lock.String()
+	}
+	return strings.Join(names, "; ")
+}
+
+func (p *deadlockPattern) text() string {
+	lines := make([]string, len(p.Sides))
+	for i, side := range p.Sides {
+		statement := strmutil.TruncateText(side.Statement.Text, maxQueryTextLength/8)
+		if name := statementName(side.Statement); name != "" {
+			statement = strings.TrimSuffix(name+": "+statement, ": ")
 		}
-		if permissionMessage := strings.ToLower(sqlErr.Message); permissionMessage != "" {
-			if strings.Contains(permissionMessage, "view server state") ||
-				strings.Contains(permissionMessage, "permission") ||
-				strings.Contains(permissionMessage, "denied") {
-				return true
-			}
+		lines[i] = statement
+		if len(side.Waited) > 0 {
+			lines[i] += " waited for " + lockNames(side.Waited)
+		}
+		if len(p.Sides) > 1 {
+			lines[i] = strconv.Itoa(i+1) + ". " + lines[i]
 		}
 	}
-
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "view server state") ||
-		strings.Contains(msg, "permission") ||
-		strings.Contains(msg, "denied")
+	return strings.Join(lines, "\n")
 }
 
-func (r *router) deadlockPermissionMessage() string {
-	permission := r.xeReadPermission()
-	return fmt.Sprintf("deadlock-info requires %s permission. Grant with: GRANT %s TO [netdata_user];", permission, permission)
-}
-
-func formatLockMode(mode string) string {
-	names := map[string]string{
-		"X":     "Exclusive",
-		"S":     "Shared",
-		"U":     "Update",
-		"IX":    "Intent Exclusive",
-		"IS":    "Intent Shared",
-		"SIX":   "Shared Intent Exclusive",
-		"Sch-S": "Schema Stability",
-		"Sch-M": "Schema Modification",
-		"BU":    "Bulk Update",
+func (p *deadlockPattern) objects() string {
+	var names nameList
+	for _, side := range p.Sides {
+		for _, lock := range side.Waited {
+			names.add(lock.Object)
+		}
 	}
-	if name, ok := names[mode]; ok {
-		return fmt.Sprintf("%s (%s)", name, mode)
-	}
-	return mode
+	return names.String()
 }

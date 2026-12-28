@@ -46,6 +46,28 @@ func TestParsePENsAndVendorForOID(t *testing.T) {
 	}
 }
 
+func TestVendorForOIDNumericPENFields(t *testing.T) {
+	pens := parsePENs([]byte(`
+42
+  Sun Microsystems
+    123456
+      contact&example.org
+42031
+  42
+    Example Contact
+      other&example.org
+`))
+	for oid, want := range map[string]string{
+		"1.3.6.1.4.1.42.1":     "sun-microsystems",
+		"1.3.6.1.4.1.42031.1":  "42",
+		"1.3.6.1.4.1.123456.1": "enterprise-123456",
+	} {
+		if got := vendorForOID(oid, pens); got != want {
+			t.Errorf("vendorForOID(%s) = %q, want %q", oid, got, want)
+		}
+	}
+}
+
 func TestUsageIncludesCompressZstd(t *testing.T) {
 	var b bytes.Buffer
 	usage(&b)

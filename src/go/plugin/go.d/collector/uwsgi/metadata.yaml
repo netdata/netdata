@@ -16,37 +16,99 @@ modules:
       info_provided_to_referring_integrations:
         description: ""
       keywords:
-        - application server
+        - uwsgi
+        - wsgi
+        - uwsgi stats server
         - python
+        - application server
         - web applications
     overview:
       data_collection:
         metrics_description: |
-          Monitors UWSGI worker health and performance by collecting metrics like requests, transmitted data, exceptions, and harakiris.
+          Monitor uWSGI application servers: the requests, sent data, exceptions, request time, memory use and restarts of their workers.
+
+          Each worker gets its own charts, so you can see which one is busy, slow, restarts often or grows in memory. Server charts show all workers together.
+
+          The harakiri charts count the requests that ran longer than the `harakiri` limit of uWSGI, which kills and restarts the worker of such a request.
         method_description: |
-          It fetches [Stats Server](https://uwsgi-docs.readthedocs.io/en/latest/StatsServer.html) statistics over TCP.
+          On every collection, Netdata connects to the uWSGI [Stats Server](https://uwsgi-docs.readthedocs.io/en/latest/StatsServer.html) over TCP, by default to `127.0.0.1:1717`, or through its Unix socket. uWSGI replies with its statistics as JSON. The Stats Server has no password, so Netdata needs no credentials.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          Only when the Stats Server uses a Unix socket: the `netdata` user needs write permission for that socket.
       default_behavior:
         auto_detection:
           description: |
-            Automatically discovers and collects UWSGI statistics from the following default locations:
+            The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates one automatically: the `net_listeners` discoverer matches a process named `uwsgi` that listens on port 1717, and creates a job named `local` with the address that the process listens on. The rule is in `go.d/sd/net_listeners.conf`.
 
-            - localhost:1717
+            Add a job yourself if the Stats Server uses another port or a Unix socket, if the process has another name, or if uWSGI runs in a container with its own network.
         limits:
-          description: ""
+          description: |
+            - The memory charts of a worker show zero unless uWSGI runs with `memory-report` or a memory limit such as `reload-on-rss`. uWSGI usually measures the memory at the end of a request, so they also show zero after a worker starts, until its first request.
+            - Each configured worker has charts, also when the [cheaper subsystem](https://uwsgi-docs.readthedocs.io/en/latest/Cheaper.html) has stopped it or has not started it yet. Its status is then `cheap`.
+            - The average request time covers mostly the latest requests: with each request, uWSGI sets it to the middle between the previous average and the time of that request.
+            - Netdata cannot read the statistics of the uWSGI Emperor (`emperor-stats`), which have no workers. Enable the Stats Server in each application that the Emperor runs, and add a job for each.
+            - A failed collection leaves a gap in all charts, not a zero.
         performance_impact:
-          description: ""
+          description: |
+            The impact is negligible for most servers. On every collection, which is every second by default, Netdata makes one connection. The reply of uWSGI lists each thread or async core of each worker, about 250 bytes for each, which Netdata does not use. With thousands of them, set `stats-no-cores` in uWSGI to leave them out, or raise `update_every`.
     setup:
       prerequisites:
         list:
           - title: Enable the uWSGI Stats Server
             description: |
-              See [Stats Server](https://uwsgi-docs.readthedocs.io/en/latest/StatsServer.html) for details.
+              uWSGI does not enable it by default.
+
+              :::caution
+
+              The Stats Server does not ask clients for a password. Without `stats-no-cores`, its reply contains the headers of the requests in progress, including cookies and `Authorization`. Listen on `127.0.0.1`, or allow the port only from trusted hosts.
+
+              :::
+
+              1. Add these lines to the `[uwsgi]` section of the application's configuration file:
+
+                 ```ini
+                 stats = 127.0.0.1:1717
+                 stats-no-cores = true
+                 memory-report = true
+                 ```
+
+                 - `stats-no-cores` leaves out the list of threads and the headers of their requests, which Netdata does not need.
+                 - `memory-report` fills the memory charts, and adds the memory use to each line of the uWSGI request log.
+
+                 The `stats` option also turns on the uWSGI master process. If uWSGI ran without `master` before, add `die-on-term = true`: with a master process, the SIGTERM signal reloads uWSGI instead of stopping it.
+
+              2. Restart uWSGI.
+
+              3. Check that the reply has a list of `workers`:
+
+                 ```bash
+                 uwsgi --connect-and-read 127.0.0.1:1717
+                 ```
+
+              Each uWSGI application has its own Stats Server. If you run more than one, give each its own port, and add a job for each port other than 1717.
+          - title: Give Netdata access to the Unix socket
+            description: |
+              Needed only when `stats` is the path of a Unix socket. The `netdata` user needs write permission for that socket. A TCP address, such as `127.0.0.1:1717`, needs no permission.
+
+              :::caution
+
+              The `chmod-socket` option of uWSGI also applies to the socket that serves the application. Do not set it to `666`: every local user could then send requests to the application past the web server.
+
+              :::
+
+              1. Add `chmod-socket = 660` to the `[uwsgi]` section, and restart uWSGI. The socket then accepts the user and the group that uWSGI runs with. If a web server connects to the application through a Unix socket, its user must be in that group too.
+
+              2. Add the `netdata` user to that group, for example `www-data`:
+
+                 ```bash
+                 sudo usermod -aG www-data netdata
+                 ```
+
+              3. Restart Netdata.
       configuration:
         file:
           name: go.d/uwsgi.conf
@@ -57,30 +119,32 @@ modules:
             title: Config options
             enabled: true
           list:
+            - name: address
+              description: Address of the uWSGI Stats Server, as `host:port` or as the full path of its Unix socket.
+              default_value: 127.0.0.1:1717
+              required: true
+              group: Target
+              detailed_description: |
+                The value of the `stats` option in the uWSGI configuration, for example `127.0.0.1:1717` or `/run/uwsgi/stats.sock`. It is not the address that serves the application.
+            - name: timeout
+              description: Connection and read/write timeout, in seconds.
+              default_value: 1
+              required: false
+              group: Target
             - name: update_every
-              description: Data collection frequency.
+              description: Data collection interval, in seconds.
               default_value: 1
               required: false
               group: Collection
             - name: autodetection_retry
-              description: Recheck interval in seconds. Zero means no recheck will be scheduled.
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
               default_value: 0
               required: false
               group: Collection
-
-            - name: address
-              description: "The IP address and port where the UWSGI [Stats Server](https://uwsgi-docs.readthedocs.io/en/latest/StatsServer.html) listens for connections."
-              default_value: 127.0.0.1:1717
-              required: true
-              group: Target
-            - name: timeout
-              description: Connection, read, and write timeout duration in seconds. The timeout includes name resolution.
-              default_value: 1
-              required: false
-              group: Target
-
+              detailed_description: |
+                Set it if uWSGI can start later than Netdata. Without retries, a job that cannot connect when Netdata starts stays off until you restart Netdata.
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -97,26 +161,80 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: uWSGI on the same host.
               config: |
                 jobs:
                   - name: local
                     address: 127.0.0.1:1717
+            - name: Unix socket
+              description: A Stats Server that uses a Unix socket.
+              config: |
+                jobs:
+                  - name: local
+                    address: /run/uwsgi/stats.sock
             - name: Multi-instance
-              description: |
-                > **Note**: When you define multiple jobs, their names must be unique.
-
-                Collecting metrics from local and remote instances.
+              description: Two applications on the local host and one on a remote host, which must accept connections from the Netdata host. Job names must be unique.
               config: |
                 jobs:
-                  - name: local
+                  - name: shop
                     address: 127.0.0.1:1717
+
+                  - name: blog
+                    address: 127.0.0.1:1718
 
                   - name: remote
-                    address: 203.0.113.0:1717
+                    address: 192.0.2.20:1717
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "config validation: address is not set"
+            cause: The job has an empty `address`.
+            fix: Set `address` to the value of the `stats` option of uWSGI, for example `127.0.0.1:1717`.
+          - error: "read the uWSGI statistics: socket.Connect: dial tcp: address `host`: missing port in address"
+            cause: The `address` option has no port, or is a relative path of a Unix socket.
+            fix: Add the port, for example `127.0.0.1:1717`, or use the full path of the socket, for example `/run/uwsgi/stats.sock`.
+          - error: "read the uWSGI statistics: socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
+            cause: The Netdata host cannot resolve the host name in `address`.
+            fix: Correct the host name, or use the IP address.
+          - error: "read the uWSGI statistics: socket.Connect: dial tcp `host:port`: connect: connection refused"
+            cause: |
+              Nothing listens on that port of the host. Usually one of these:
+
+              - uWSGI does not run, or runs without the `stats` option.
+              - The Stats Server listens on another port, or only on `127.0.0.1` of another host.
+            fix: Enable the Stats Server as Prerequisites shows, and set `address` to the value of the `stats` option.
+          - error: "read the uWSGI statistics: socket.Connect: dial tcp `host:port`: i/o timeout"
+            cause: The host did not answer within `timeout`. A firewall drops the connection, or the host is down.
+            fix: Allow the port of the Stats Server from the Netdata host in the firewall of the uWSGI host, and check that the host is up.
+          - error: "read the uWSGI statistics: read tcp `local address`->`host:port`: i/o timeout"
+            cause: |
+              The server at `address` accepted the connection, but did not send the statistics within `timeout`. Usually one of these:
+
+              - The port serves the application, not the statistics.
+              - uWSGI runs with `stats-http`. It then waits for an HTTP request, which Netdata does not send.
+            fix: Set `address` to the value of the `stats` option of uWSGI, and remove `stats-http` from the uWSGI configuration. If neither is the cause, raise `timeout`.
+          - error: "read the uWSGI statistics: socket.Connect: dial unix `path`: connect: no such file or directory"
+            cause: The socket does not exist. uWSGI does not run, runs without the `stats` option, or creates the socket at another path.
+            fix: Enable the Stats Server as Prerequisites shows, and set `address` to the value of the `stats` option.
+          - error: "read the uWSGI statistics: socket.Connect: dial unix `path`: connect: permission denied"
+            cause: The `netdata` user has no write permission for the socket of the Stats Server, or cannot enter its directory.
+            fix: Add the `netdata` user to the group of uWSGI as Prerequisites shows, and check that this group can enter the directory of the socket.
+          - error: "read the uWSGI statistics: bufio.Scanner: token too long"
+            cause: uWSGI runs with `stats-minified`, which writes the reply on one line, and the reply is longer than 64 KiB. Netdata cannot read longer lines.
+            fix: Remove `stats-minified` from the uWSGI configuration, or add `stats-no-cores` to make the reply shorter.
+          - error: "read the uWSGI statistics: the reply is larger than 32 MiB"
+            cause: The reply lists more than 100,000 threads or async cores, or the server at `address` is not a uWSGI Stats Server.
+            fix: Add `stats-no-cores` to the uWSGI configuration, and check that `address` is the value of the `stats` option.
+          - error: "decode the uWSGI statistics: `reason`"
+            cause: |
+              One of these:
+
+              - The server at `address` is not a uWSGI Stats Server.
+              - A request in progress has a control character in a header. uWSGI copies it to its reply, which makes the reply invalid JSON until that request ends.
+            fix: Set `address` to the value of the `stats` option of uWSGI. If it is correct, add `stats-no-cores` to the uWSGI configuration, which leaves the headers out.
+          - error: "the uWSGI statistics have no list of workers"
+            cause: The `address` is the Stats Server of the uWSGI Emperor (`emperor-stats`) or of a uWSGI router (for example `http-stats-server`), which have no workers.
+            fix: Enable the Stats Server in the application itself, and set `address` to the value of its `stats` option.
     metrics:
       folding:
         title: Metrics
@@ -125,7 +243,7 @@ modules:
       availability: []
       scopes:
         - name: global
-          description: "These metrics refer to the entire monitored application."
+          description: The uWSGI server, with all its workers together.
           labels: []
           metrics:
             - name: uwsgi.transmitted_data
@@ -146,6 +264,12 @@ modules:
               chart_type: line
               dimensions:
                 - name: harakiris
+            - name: uwsgi.exceptions
+              description: UWSGI Raised Exceptions
+              unit: "exceptions/s"
+              chart_type: line
+              dimensions:
+                - name: exceptions
             - name: uwsgi.respawns
               description: UWSGI Respawns
               unit: "respawns/s"
@@ -153,10 +277,10 @@ modules:
               dimensions:
                 - name: respawns
         - name: worker
-          description: "These metrics refer to the Worker process."
+          description: A worker of the uWSGI server.
           labels:
-            - name: "worker_id"
-              description: Worker ID.
+            - name: worker_id
+              description: Number of the worker, starting from 1.
           metrics:
             - name: uwsgi.worker_transmitted_data
               description: UWSGI Worker Transmitted Data
@@ -194,7 +318,7 @@ modules:
               chart_type: line
               dimensions:
                 - name: exceptions
-            - name: uwsgi.worker_status
+            - name: uwsgi.status
               description: UWSGI Worker Status
               unit: "status"
               chart_type: line
@@ -204,7 +328,7 @@ modules:
                 - name: cheap
                 - name: pause
                 - name: sig
-            - name: uwsgi.worker_request_handling_status
+            - name: uwsgi.request_handling_status
               description: UWSGI Worker Request Handling Status
               unit: "status"
               chart_type: line

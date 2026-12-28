@@ -44,11 +44,12 @@ const (
 )
 
 type Outcome struct {
-	Backend       Backend
-	Stage         Stage
-	FailedEntries uint64
-	Err           error
-	Authoritative bool
+	Backend         Backend
+	Stage           Stage
+	FailedEntries   uint64
+	FailedAuxiliary uint64 // subset of FailedEntries outside the trap pipeline
+	Err             error
+	Authoritative   bool
 }
 
 type OutcomeReporter func(Outcome)

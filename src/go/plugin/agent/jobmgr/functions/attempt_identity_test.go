@@ -71,7 +71,7 @@ func TestJobFunctionInvocationAcceptsLongPublicJobName(t *testing.T) {
 	})
 
 	calls := 0
-	_, err = staged.bundle.invoke(t.Context(), func(context.Context) (lifecycle.SealedResult, error) {
+	_, err = staged.bundle.invoke(t.Context(), "method", func(context.Context) (lifecycle.SealedResult, error) {
 		calls++
 		return lifecycle.NewSealedResult(200, "application/json", []byte(`{}`))
 	})

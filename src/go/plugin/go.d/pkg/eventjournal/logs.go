@@ -121,7 +121,14 @@ func (h *LogsHandler) handleRaw(ctx context.Context, req funcapi.RawMethodReques
 	}
 
 	state := &sourceState{root: root, paths: paths}
-	resp, err := h.run(root, payload, runOptions(ctx, req.Timeout, state))
+	var resp map[string]any
+	err := catchFault(func() (err error) {
+		resp, err = h.run(root, payload, runOptions(ctx, req.Timeout, state))
+		return err
+	})
+	if errors.Is(err, errJournalFault) {
+		return funcapi.UnavailableResponse(h.cfg.Subject + " logs query failed: " + err.Error())
+	}
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
@@ -230,6 +237,21 @@ func setFieldNames(resp map[string]any, names map[string]string) {
 	}
 	for _, key := range []string{"histogram", "histogram_delta"} {
 		setEntryName(resp[key], "", names)
+		setHistogramTitle(resp[key], names)
+	}
+}
+
+// setHistogramTitle puts the display name into the title of the chart, which ends with the key of the field.
+func setHistogramTitle(raw any, names map[string]string) {
+	histogram, _ := raw.(map[string]any)
+	key, _ := histogram["id"].(string)
+	chart, _ := histogram["chart"].(map[string]any)
+	view, _ := chart["view"].(map[string]any)
+	title, _ := view["title"].(string)
+	if name, ok := names[key]; ok {
+		if prefix, ok := strings.CutSuffix(title, key); ok {
+			view["title"] = prefix + name
+		}
 	}
 }
 

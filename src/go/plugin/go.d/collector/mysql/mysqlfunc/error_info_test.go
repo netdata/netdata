@@ -89,7 +89,7 @@ func TestFetchMySQLErrorRows_SyntheticDigestAndDedup(t *testing.T) {
 		status: mysqlErrorAttrEnabled,
 	}
 
-	rows, err := fetchMySQLErrorRows(context.Background(), deps, deps.cfg, source, nil, 10)
+	rows, err := fetchMySQLErrorRows(context.Background(), deps, source, nil, 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 

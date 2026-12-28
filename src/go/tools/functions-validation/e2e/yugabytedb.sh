@@ -19,11 +19,13 @@ compose_up yugabytedb
 wait_healthy yugabytedb 240
 compose_run yugabytedb-seed
 
+build_plugin
+
+# The query runs for 30 seconds.
 run_bg compose_run yugabytedb-sleep
 SLEEP_PID="$LAST_BG_PID"
 sleep 3
 
-build_plugin
 run_info yugabytedb
 run_top_queries yugabytedb
 run_running_queries yugabytedb 1

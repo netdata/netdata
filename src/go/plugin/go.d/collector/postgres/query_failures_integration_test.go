@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Run against an isolated PostgreSQL cluster; this test creates a role and a schema. The role's search_path puts a
-// pg_current_wal_lsn() that fails like Aurora PostgreSQL without logical replication before the built-in one.
+// Run against an isolated PostgreSQL cluster; this test creates a role and changes a built-in function's privileges.
+// The WAL query fails, as it does on Aurora PostgreSQL without logical replication.
 func TestQueryFailurePostgreSQL(t *testing.T) {
 	dsn := testDSN(t, testDSNEnv)
 	cluster := testCluster{dsn: dsn, admin: openTestDB(t, dsn, "")}
@@ -24,20 +24,14 @@ func TestQueryFailurePostgreSQL(t *testing.T) {
 	}
 
 	password := rand.Text()
-	role := cluster.createLogin(t, "netdata_query_failure", password)
-	_, err := cluster.admin.ExecContext(t.Context(), `
-CREATE SCHEMA netdata_aurora_standin;
-CREATE FUNCTION netdata_aurora_standin.pg_current_wal_lsn() RETURNS pg_lsn LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'wal_level must be set to ''logical''' USING ERRCODE = '55000';
-END $$;
-GRANT USAGE ON SCHEMA netdata_aurora_standin TO `+role+`;
-ALTER ROLE `+role+` SET search_path = netdata_aurora_standin, pg_catalog, public;`)
+	cluster.createLogin(t, "netdata_query_failure", password)
+	_, err := cluster.admin.ExecContext(t.Context(), `REVOKE EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() FROM PUBLIC`)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := cluster.admin.Exec(`DROP SCHEMA netdata_aurora_standin CASCADE`)
-		assert.NoError(t, err)
-	})
+	allowQuery := func() {
+		_, err := cluster.admin.Exec(`GRANT EXECUTE ON FUNCTION pg_catalog.pg_current_wal_lsn() TO PUBLIC`)
+		require.NoError(t, err)
+	}
+	t.Cleanup(allowQuery)
 
 	c := newTestCollector(t, testRoleDSN(t, dsn, "", "netdata_query_failure", password))
 	now := time.Now()
@@ -60,8 +54,7 @@ ALTER ROLE `+role+` SET search_path = netdata_aurora_standin, pg_catalog, public
 	}
 
 	// The query recovers once the server answers it.
-	_, err = cluster.admin.ExecContext(t.Context(), `DROP FUNCTION netdata_aurora_standin.pg_current_wal_lsn()`)
-	require.NoError(t, err)
+	allowQuery()
 	now = now.Add(2 * c.updateInterval())
 	require.NoError(t, collectCycle(t, c))
 	assert.Contains(t, committedSeries(c), "wal_writes")

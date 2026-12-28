@@ -3,7 +3,6 @@
 package elasticsearch
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -50,17 +49,15 @@ type Config struct {
 	Functions            elasticsearchfunc.FunctionsConfig `yaml:"functions,omitempty"           json:"functions"`
 }
 
-func (c *Collector) validateConfig(ctx context.Context) error {
+func (c *Collector) validateConfig() error {
 	if c.URL == "" {
 		return errors.New("URL not set")
 	}
 	if !c.CollectNodeStats && !c.CollectClusterHealth && !c.CollectClusterStats && !c.collectIndicesStats() {
 		return errors.New("all API calls are disabled")
 	}
-	if _, err := web.NewHTTPRequest(ctx, c.RequestConfig); err != nil {
-		return err
-	}
-	return nil
+	_, err := web.ParseURL(c.URL)
+	return err
 }
 
 // collectIndicesStats reports whether index statistics are collected: never in cluster mode.

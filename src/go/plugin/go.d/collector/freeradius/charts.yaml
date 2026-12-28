@@ -1,0 +1,181 @@
+version: v1
+context_namespace: freeradius
+
+# Keep the existing chart IDs and default order.
+groups:
+  - family: authentication
+    metrics:
+      - access_requests_total
+      - auth_responses_total
+      - access_accepts_total
+      - access_rejects_total
+      - access_challenges_total
+      - auth_dropped_requests_total
+      - auth_duplicate_requests_total
+      - auth_invalid_requests_total
+      - auth_malformed_requests_total
+      - auth_unknown_types_total
+    charts:
+      - id: authentication
+        context: authentication
+        title: Authentication
+        units: packets/s
+        dimensions:
+          - selector: access_requests_total
+            name: requests
+          - selector: auth_responses_total
+            name: responses
+      - id: authentication_responses
+        context: authentication_access_responses
+        title: Authentication Responses
+        units: packets/s
+        priority: 70001
+        dimensions:
+          - selector: access_accepts_total
+            name: accepts
+          - selector: access_rejects_total
+            name: rejects
+          - selector: access_challenges_total
+            name: challenges
+      - id: bad_authentication_requests
+        context: bad_authentication
+        title: Bad Authentication Requests
+        units: packets/s
+        priority: 70002
+        dimensions:
+          - selector: auth_dropped_requests_total
+            name: dropped
+          - selector: auth_duplicate_requests_total
+            name: duplicate
+          - selector: auth_invalid_requests_total
+            name: invalid
+          - selector: auth_malformed_requests_total
+            name: malformed
+          - selector: auth_unknown_types_total
+            name: unknown-types
+
+  - family: proxy authentication
+    metrics:
+      - proxy.access_requests_total
+      - proxy.auth_responses_total
+      - proxy.access_accepts_total
+      - proxy.access_rejects_total
+      - proxy.access_challenges_total
+      - proxy.auth_dropped_requests_total
+      - proxy.auth_duplicate_requests_total
+      - proxy.auth_invalid_requests_total
+      - proxy.auth_malformed_requests_total
+      - proxy.auth_unknown_types_total
+    charts:
+      - id: proxy_authentication
+        context: proxy_authentication
+        title: Authentication
+        units: packets/s
+        priority: 70003
+        dimensions:
+          - selector: proxy.access_requests_total
+            name: requests
+          - selector: proxy.auth_responses_total
+            name: responses
+      - id: proxy_authentication_responses
+        context: proxy_authentication_access_responses
+        title: Authentication Responses
+        units: packets/s
+        priority: 70004
+        dimensions:
+          - selector: proxy.access_accepts_total
+            name: accepts
+          - selector: proxy.access_rejects_total
+            name: rejects
+          - selector: proxy.access_challenges_total
+            name: challenges
+      - id: bad_proxy_authentication_requests
+        context: proxy_bad_authentication
+        title: Bad Authentication Requests
+        units: packets/s
+        priority: 70005
+        dimensions:
+          - selector: proxy.auth_dropped_requests_total
+            name: dropped
+          - selector: proxy.auth_duplicate_requests_total
+            name: duplicate
+          - selector: proxy.auth_invalid_requests_total
+            name: invalid
+          - selector: proxy.auth_malformed_requests_total
+            name: malformed
+          - selector: proxy.auth_unknown_types_total
+            name: unknown-types
+
+  - family: accounting
+    metrics:
+      - accounting_requests_total
+      - accounting_responses_total
+      - acct_dropped_requests_total
+      - acct_duplicate_requests_total
+      - acct_invalid_requests_total
+      - acct_malformed_requests_total
+      - acct_unknown_types_total
+    charts:
+      - id: accounting
+        context: accounting
+        title: Accounting
+        units: packets/s
+        priority: 70006
+        dimensions:
+          - selector: accounting_requests_total
+            name: requests
+          - selector: accounting_responses_total
+            name: responses
+      - id: bad_accounting_requests
+        context: bad_accounting
+        title: Bad Accounting Requests
+        units: packets/s
+        priority: 70007
+        dimensions:
+          - selector: acct_dropped_requests_total
+            name: dropped
+          - selector: acct_duplicate_requests_total
+            name: duplicate
+          - selector: acct_invalid_requests_total
+            name: invalid
+          - selector: acct_malformed_requests_total
+            name: malformed
+          - selector: acct_unknown_types_total
+            name: unknown-types
+
+  - family: proxy accounting
+    metrics:
+      - proxy.accounting_requests_total
+      - proxy.accounting_responses_total
+      - proxy.acct_dropped_requests_total
+      - proxy.acct_duplicate_requests_total
+      - proxy.acct_invalid_requests_total
+      - proxy.acct_malformed_requests_total
+      - proxy.acct_unknown_types_total
+    charts:
+      - id: proxy_accounting
+        context: proxy_accounting
+        title: Accounting
+        units: packets/s
+        priority: 70008
+        dimensions:
+          - selector: proxy.accounting_requests_total
+            name: requests
+          - selector: proxy.accounting_responses_total
+            name: responses
+      - id: bad_proxy_accounting_requests
+        context: proxy_bad_accounting
+        title: Bad Accounting Requests
+        units: packets/s
+        priority: 70009
+        dimensions:
+          - selector: proxy.acct_dropped_requests_total
+            name: dropped
+          - selector: proxy.acct_duplicate_requests_total
+            name: duplicate
+          - selector: proxy.acct_invalid_requests_total
+            name: invalid
+          - selector: proxy.acct_malformed_requests_total
+            name: malformed
+          - selector: proxy.acct_unknown_types_total
+            name: unknown-types

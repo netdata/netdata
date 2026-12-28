@@ -249,7 +249,7 @@ func BuildSortParam[T SortableColumn](cols []T) ParamConfig {
 	}
 	return ParamConfig{
 		ID:         "__sort",
-		Name:       "Filter By",
+		Name:       "Sort By",
 		Help:       "Select the primary sort column",
 		Selection:  ParamSelect,
 		Options:    options,

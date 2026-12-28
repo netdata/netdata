@@ -50,6 +50,7 @@ from gen_integrations import attach_descriptions  # noqa: E402
 from gen_npm_catalog import (  # noqa: E402
     PAGE_DESCRIPTIONS,
     build_device_modules,
+    humanize_vendor,
     is_device_catalog_profile,
     load_profiles,
     make_entry,
@@ -88,6 +89,11 @@ class NPMCatalogProfileVisibilityTest(unittest.TestCase):
     def test_mikrotik_profile_names_preserve_product_capitalization(self):
         self.assertEqual(profile_display_name("mikrotik-router.yaml", "MikroTik", "Router"), "MikroTik Router")
         self.assertEqual(profile_display_name("mikrotik-swos.yaml", "MikroTik", "Switch"), "MikroTik Switch")
+
+    def test_trap_vendor_names_preserve_brand_capitalization(self):
+        for slug, name in {"4rf": "4RF", "nvent-electric-plc": "nVent Electric PLC"}.items():
+            with self.subTest(slug=slug):
+                self.assertEqual(humanize_vendor(slug), name)
 
     def test_snmp_support_collection_is_not_attached_to_unrelated_catalog_entries(self):
         common = {

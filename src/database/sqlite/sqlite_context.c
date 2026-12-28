@@ -4,6 +4,7 @@
 #include "sqlite_context.h"
 #include "sqlite_db_migration.h"
 #include "database/contexts/rrdcontext-internal.h"
+#include "web/api/formatters/jsonwrap-internal.h"
 
 #define DB_CONTEXT_METADATA_VERSION 1
 
@@ -743,6 +744,9 @@ static struct {
     RRDCONTEXT *swap_rc;        // action: re-insert swap_id with swap_uuid (the conflict callback changes its uuid)
     const char *swap_id;
     nd_uuid_t swap_uuid;
+    void (*callback)(void *);   // action: call this with callback_data
+    void *callback_data;
+    int actions;                // how many times the action ran
 } ctx_labels_hook;
 
 static void ctx_test_label_hook(sqlite3_context *context, int argc __maybe_unused, sqlite3_value **argv) {
@@ -767,6 +771,9 @@ static void ctx_test_label_hook(sqlite3_context *context, int argc __maybe_unuse
                 if(ria)
                     rrdinstance_release(ria);
             }
+            if(ctx_labels_hook.callback)
+                ctx_labels_hook.callback(ctx_labels_hook.callback_data);
+            ctx_labels_hook.actions++;
             ctx_labels_hook.in_action = false;
         }
     }
@@ -819,6 +826,23 @@ static RRDINSTANCE_ACQUIRED *ctx_labels_test_instance(RRDCONTEXT *rc, const char
     return (RRDINSTANCE_ACQUIRED *)dictionary_set_and_acquire_item(rc->rrdinstances, id, &tri, sizeof(tri));
 }
 
+// give a test host its contexts and add an archived context to them, the way loading from SQL does
+static RRDCONTEXT_ACQUIRED *ctx_test_context(RRDHOST *host, const char *id) {
+    rrdhost_create_rrdcontexts(host);
+
+    RRDCONTEXT tc = {
+        .id = string_strdupz(id),
+        .title = string_strdupz("title"),
+        .units = string_strdupz("units"),
+        .family = string_strdupz("family"),
+        .priority = 1000,
+        .chart_type = RRDSET_TYPE_LINE,
+        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
+        .rrdhost = host,
+    };
+    return (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(host->rrdctx.contexts, id, &tc, sizeof(tc));
+}
+
 static int ctx_labels_test_entries(RRDINSTANCE_ACQUIRED *ria) {
     RRDINSTANCE_LABELS_REF ref = rrdinstance_acquired_labels_acquire(ria);
     int entries = ref.labels ? (int)rrdlabels_entries(ref.labels) : -1;
@@ -831,6 +855,12 @@ static bool ctx_labels_test_has(RRDINSTANCE_ACQUIRED *ria, const char *key) {
     bool exists = ref.labels && rrdlabels_exist(ref.labels, key);
     rrdinstance_labels_release(&ref);
     return exists;
+}
+
+// a new value for the only label of an instance's own set: the old pair, used by no other set, is freed
+static void ctx_labels_test_change_value(void *ptr) {
+    RRDINSTANCE *ri = ptr;
+    rrdlabels_add(ri->rrdlabels, "sx_key_0", "sx_changed", RRDLABEL_SRC_AUTO);
 }
 
 #define CTX_LABELS_TEST_THREADS 8
@@ -878,20 +908,7 @@ static int ctx_labels_on_demand_unittest(void) {
     }
 
     static RRDHOST host = { 0 };
-    rrdhost_create_rrdcontexts(&host);
-
-    RRDCONTEXT tc = {
-        .id = string_strdupz("test.labels"),
-        .title = string_strdupz("title"),
-        .units = string_strdupz("units"),
-        .family = string_strdupz("family"),
-        .priority = 1000,
-        .chart_type = RRDSET_TYPE_LINE,
-        .flags = RRD_FLAG_ARCHIVED | RRD_FLAG_UPDATE_REASON_LOAD_SQL,
-        .rrdhost = &host,
-    };
-    RRDCONTEXT_ACQUIRED *rca = (RRDCONTEXT_ACQUIRED *)dictionary_set_and_acquire_item(
-        host.rrdctx.contexts, string2str(tc.id), &tc, sizeof(tc));
+    RRDCONTEXT_ACQUIRED *rca = ctx_test_context(&host, "test.labels");
     RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
 
     // 1. a query that acquires the labels while another one is loading them gets the complete set
@@ -1025,6 +1042,55 @@ static int ctx_labels_on_demand_unittest(void) {
                          bad, CTX_LABELS_TEST_ROUNDS * CTX_LABELS_TEST_THREADS);
     }
 
+    // 6. the label summary of a query prints the values it walked, though a walked set changes before the print:
+    //    reading the labels of the second instance changes the value of the first, already walked. Without a
+    //    reference the old value is freed before the print: ASAN reports it; other builds may print reused memory.
+    {
+        nd_uuid_t uuid_x, uuid_y;
+        uuid_generate(uuid_x);
+        uuid_generate(uuid_y);
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid_x, "sx", 1), "summary: rows of X not stored");
+        CTX_LABELS_CHECK(ctx_labels_test_add_rows(&uuid_y, "sy", 1), "summary: rows of Y not stored");
+
+        RRDINSTANCE_ACQUIRED *ria_x = ctx_labels_test_instance(rc, "summary_x", &uuid_x);
+        RRDINSTANCE_ACQUIRED *ria_y = ctx_labels_test_instance(rc, "summary_y", &uuid_y);
+        int loaded = ctx_labels_test_entries(ria_x);
+        CTX_LABELS_CHECK(loaded == 1, "summary: X has %d labels, expected 1", loaded);
+
+        QUERY_TARGET *qt = callocz(1, sizeof(*qt));
+        QUERY_INSTANCE qi[2] = { { .ria = ria_x }, { .ria = ria_y } };
+        qt->instances.array = qi;
+        qt->instances.used = qt->instances.size = 2;
+
+        ctx_labels_hook_reset();
+        ctx_labels_hook.armed = true;
+        ctx_labels_hook.action_on_row = 1;
+        ctx_labels_hook.callback = ctx_labels_test_change_value;
+        ctx_labels_hook.callback_data = rrdinstance_acquired_value(ria_x);
+
+        BUFFER *wb = buffer_create(0, NULL);
+        buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+        query_target_summary_labels_v12(wb, qt, "full_chart_labels", false, NULL, NULL);
+        buffer_json_finalize(wb);
+        int actions = ctx_labels_hook.actions;
+        ctx_labels_hook_reset();
+
+        CTX_LABELS_CHECK(actions == 1, "summary: the value of X was changed %d times during the walk, expected 1", actions);
+        CTX_LABELS_CHECK(strstr(buffer_tostring(wb), "\"sx_value_0\""),
+                         "summary: the walked value of X is not in the output: %s", buffer_tostring(wb));
+        CTX_LABELS_CHECK(strstr(buffer_tostring(wb), "\"sy_value_0\""),
+                         "summary: the value of Y is not in the output: %s", buffer_tostring(wb));
+
+        buffer_free(wb);
+        for(size_t i = 0; i < 2; i++) {
+            if(qi[i].labels_acquired)
+                rrdinstance_labels_release(&qi[i].labels);
+        }
+        freez(qt);
+        rrdinstance_release(ria_y);
+        rrdinstance_release(ria_x);
+    }
+
     rrdcontext_release(rca);
     rrdhost_destroy_rrdcontexts(&host);
 
@@ -1041,6 +1107,156 @@ static int ctx_labels_on_demand_unittest(void) {
         netdata_log_error("CONTEXT LABELS TEST: %d check(s) failed", errors);
     else
         netdata_log_info("CONTEXT LABELS TEST: passed");
+
+    return errors ? 1 : 0;
+}
+
+// Readers of an instance's uuid while its uuid keeps changing: the v1 contexts JSON with uuids and
+// rrdcontext_find_chart_uuid(). Each change frees the previous uuid (the incoming object held its only other
+// reference), so a reader must copy the uuid the instance holds, never one it read before the change.
+
+#define CTX_UUID_TEST_READERS 4
+#define CTX_UUID_TEST_SWAPS 100000
+#define CTX_UUID_TEST_MAX_UT (5 * USEC_PER_SEC)
+#define CTX_UUID_TEST_START_UT (10 * USEC_PER_SEC)
+
+struct ctx_uuid_test_reader {
+    RRDHOST *host;
+    RRDSET *st;
+    bool json;          // true: v1 contexts JSON, false: rrdcontext_find_chart_uuid()
+    int *ready;
+    int *go;            // 1: read, 2: stop
+    size_t reads;
+    size_t bad;
+};
+
+static void ctx_uuid_test_reader(void *ptr) {
+    struct ctx_uuid_test_reader *r = ptr;
+    __atomic_add_fetch(r->ready, 1, __ATOMIC_ACQ_REL);
+    while(!__atomic_load_n(r->go, __ATOMIC_ACQUIRE))
+        tinysleep();
+
+    BUFFER *wb = buffer_create(0, NULL);
+    while(__atomic_load_n(r->go, __ATOMIC_ACQUIRE) == 1) {
+        if(r->json) {
+            buffer_flush(wb);
+            int code = rrdcontext_to_json(r->host, wb, 0, 0,
+                                          RRDCONTEXT_OPTION_SHOW_INSTANCES | RRDCONTEXT_OPTION_SHOW_UUIDS,
+                                          "test.uuids", NULL, NULL, NULL);
+            if(code != HTTP_RESP_OK || !strstr(buffer_tostring(wb), "\"uuid\""))
+                r->bad++;
+        }
+        else {
+            // the instance always exists: every lookup must find a uuid
+            nd_uuid_t uuid;
+            if(rrdcontext_find_chart_uuid(r->st, &uuid) != 0 || uuid_is_null(uuid))
+                r->bad++;
+        }
+        r->reads++;
+    }
+    buffer_free(wb);
+}
+
+static int ctx_instance_uuid_unittest(void) {
+    int errors = 0;
+
+    static RRDHOST host = { 0 };
+    RRDCONTEXT_ACQUIRED *rca = ctx_test_context(&host, "test.uuids");
+    RRDCONTEXT *rc = rrdcontext_acquired_value(rca);
+
+    nd_uuid_t uuid;
+    uuid_generate(uuid);
+    RRDINSTANCE_ACQUIRED *ria = ctx_labels_test_instance(rc, "swapper", &uuid);
+
+    static RRDSET st = { 0 };
+    st.rrdhost = &host;
+    st.context = string_strdupz("test.uuids");
+    st.id = string_strdupz("swapper");
+
+    // static: a reader that cannot be joined may still use them after this returns
+    static int ready, go, started;
+    static struct ctx_uuid_test_reader readers[CTX_UUID_TEST_READERS];
+    static ND_THREAD *threads[CTX_UUID_TEST_READERS];
+    ready = go = started = 0;
+    for(int t = 0; t < CTX_UUID_TEST_READERS; t++) {
+        readers[t] = (struct ctx_uuid_test_reader){
+            .host = &host, .st = &st, .json = (t % 2 == 0), .ready = &ready, .go = &go };
+        threads[t] = nd_thread_create("CTXUUIDTEST", NETDATA_THREAD_OPTION_DONT_LOG | NETDATA_THREAD_OPTION_MANUAL_JOIN,
+                                      ctx_uuid_test_reader, &readers[t]);
+        if(threads[t])
+            started++;
+    }
+    if(started < CTX_UUID_TEST_READERS) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: only %d of %d threads started", started, CTX_UUID_TEST_READERS);
+    }
+    usec_t wait_ut = now_monotonic_usec();
+    while(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started && now_monotonic_usec() - wait_ut < CTX_UUID_TEST_START_UT)
+        tinysleep();
+    if(__atomic_load_n(&ready, __ATOMIC_ACQUIRE) < started) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: only %d of %d readers started in time",
+                          __atomic_load_n(&ready, __ATOMIC_ACQUIRE), started);
+    }
+    __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
+
+    size_t swaps = 0;
+    usec_t started_ut = now_monotonic_usec();
+    while(swaps < CTX_UUID_TEST_SWAPS && now_monotonic_usec() - started_ut < CTX_UUID_TEST_MAX_UT) {
+        uuid_generate(uuid);
+        RRDINSTANCE_ACQUIRED *swapped = ctx_labels_test_instance(rc, "swapper", &uuid);
+        if(swapped)
+            rrdinstance_release(swapped);
+        swaps++;
+    }
+    __atomic_store_n(&go, 2, __ATOMIC_RELEASE);
+
+    size_t json_reads = 0, json_bad = 0, find_reads = 0, find_bad = 0;
+    for(int t = 0; t < CTX_UUID_TEST_READERS; t++) {
+        if(!threads[t])
+            continue;
+        if(nd_thread_join(threads[t]) != 0) {
+            // the reader may still use the fixture: leave it allocated
+            netdata_log_error("CONTEXT UUID TEST: FAILED: a reader thread could not be joined");
+            return 1;
+        }
+        if(readers[t].json) {
+            json_reads += readers[t].reads;
+            json_bad += readers[t].bad;
+        }
+        else {
+            find_reads += readers[t].reads;
+            find_bad += readers[t].bad;
+        }
+    }
+
+    if(!swaps || !json_reads || !find_reads) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: nothing ran concurrently: %zu uuid changes, %zu v1 responses, "
+                          "%zu lookups", swaps, json_reads, find_reads);
+    }
+    if(json_bad) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: %zu of %zu v1 contexts responses had no instance uuid",
+                          json_bad, json_reads);
+    }
+    if(find_bad) {
+        errors++;
+        netdata_log_error("CONTEXT UUID TEST: FAILED: %zu of %zu chart uuid lookups found no uuid or a nil one",
+                          find_bad, find_reads);
+    }
+
+    rrdinstance_release(ria);
+    string_freez(st.context);
+    string_freez(st.id);
+    rrdcontext_release(rca);
+    rrdhost_destroy_rrdcontexts(&host);
+
+    if(errors)
+        netdata_log_error("CONTEXT UUID TEST: %d check(s) failed", errors);
+    else
+        netdata_log_info("CONTEXT UUID TEST: passed (%zu uuid changes, %zu v1 responses, %zu lookups)",
+                         swaps, json_reads, find_reads);
 
     return errors ? 1 : 0;
 }
@@ -1137,13 +1353,14 @@ int ctx_unittest(void)
 
     int queue_errors = ctx_sql_queue_unittest(&host_uuid);
     int label_errors = ctx_labels_on_demand_unittest();
+    int uuid_errors = ctx_instance_uuid_unittest();
 
     sql_close_database(db_context_meta, "CONTEXT");
     db_context_meta = saved_db_context_meta;
     if (owns_sqlite_lifecycle)
         sqlite_library_shutdown();
 
-    return queue_errors + label_errors;
+    return queue_errors + label_errors + uuid_errors;
 }
 
 // The dimension list query must prepare on an SQLite built with SQLITE_DQS=0, which rejects "x" as a string

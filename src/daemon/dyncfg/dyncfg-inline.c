@@ -17,10 +17,10 @@ static int dyncfg_inline_callback(struct nrpc_request *req, void *data __maybe_u
         code = dyncfg_node_find_and_call(dyncfg_nodes, tr, req->function, req->stop_monotonic_ut, &cancelled,
                                          req->payload, req->user_access, req->source, req->result.wb);
 
-    if(code == HTTP_RESP_CLIENT_CLOSED_REQUEST || (req->is_cancelled.cb && req->is_cancelled.cb(req->is_cancelled.data))) {
+    // A cancellation during the handler does not undo what it applied. Keep
+    // its answer, so that the change is also saved.
+    if(code == HTTP_RESP_CLIENT_CLOSED_REQUEST)
         buffer_flush(req->result.wb);
-        code = HTTP_RESP_CLIENT_CLOSED_REQUEST;
-    }
 
     if(req->result.cb)
         req->result.cb(req->result.wb, code, req->result.data);

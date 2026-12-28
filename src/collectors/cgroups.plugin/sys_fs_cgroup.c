@@ -736,41 +736,54 @@ static inline void cgroup_read_blkio(struct blkio *io) {
     }
 }
 
-static inline void cgroup2_read_blkio(struct blkio *io, unsigned int word_offset) {
-    if (likely(io->filename)) {
+static inline void cgroup2_sum_io_stat(procfile *ff, struct blkio *io, unsigned int word_offset) {
+    if (unlikely(!io->filename))
+        return;
+
+    unsigned long i, lines = procfile_lines(ff);
+
+    io->Read = 0;
+    io->Write = 0;
+
+    for (i = 0; i < lines; i++) {
+        io->Read += str2ull(procfile_lineword(ff, i, 2 + word_offset), NULL);
+        io->Write += str2ull(procfile_lineword(ff, i, 4 + word_offset), NULL);
+    }
+
+    io->updated = 1;
+}
+
+// io.stat has both bytes (rbytes/wbytes) and operations (rios/wios): read it once for both
+static inline void cgroup2_read_io_stat(struct blkio *bytes, struct blkio *ops) {
+    const char *filename = bytes->filename ? bytes->filename : ops->filename;
+    if (likely(filename)) {
         static procfile *ff = NULL;
 
-        ff = procfile_reopen(ff, io->filename, NULL, CGROUP_PROCFILE_FLAG);
+        ff = procfile_reopen(ff, filename, NULL, CGROUP_PROCFILE_FLAG);
         if (unlikely(!ff)) {
-            io->updated = 0;
+            bytes->updated = 0;
+            ops->updated = 0;
             cgroups_check = 1;
             return;
         }
 
         ff = procfile_readall(ff);
         if (unlikely(!ff)) {
-            io->updated = 0;
+            bytes->updated = 0;
+            ops->updated = 0;
             cgroups_check = 1;
             return;
         }
 
-        unsigned long i, lines = procfile_lines(ff);
-
-        if (unlikely(lines < 1)) {
-            collector_error("CGROUP: file '%s' should have 1+ lines.", io->filename);
-            io->updated = 0;
+        if (unlikely(procfile_lines(ff) < 1)) {
+            collector_error("CGROUP: file '%s' should have 1+ lines.", filename);
+            bytes->updated = 0;
+            ops->updated = 0;
             return;
         }
 
-        io->Read = 0;
-        io->Write = 0;
-
-        for (i = 0; i < lines; i++) {
-            io->Read += str2ull(procfile_lineword(ff, i, 2 + word_offset), NULL);
-            io->Write += str2ull(procfile_lineword(ff, i, 4 + word_offset), NULL);
-        }
-
-        io->updated = 1;
+        cgroup2_sum_io_stat(ff, bytes, 0);
+        cgroup2_sum_io_stat(ff, ops, 4);
     }
 }
 
@@ -973,8 +986,7 @@ static inline void read_cgroup(struct cgroup *cg) {
         cgroup_read_blkio(&cg->io_queued);
         cgroup_read_pids_current(&cg->pids_current);
     } else {
-        cgroup2_read_blkio(&cg->io_service_bytes, 0);
-        cgroup2_read_blkio(&cg->io_serviced, 4);
+        cgroup2_read_io_stat(&cg->io_service_bytes, &cg->io_serviced);
         cgroup2_read_cpuacct_cpu_stat(&cg->cpuacct_stat, &cg->cpuacct_cpu_throttling);
         cgroup_read_cpuacct_cpu_shares(&cg->cpuacct_cpu_shares);
         cgroup2_read_pressure(&cg->cpu_pressure, NULL);

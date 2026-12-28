@@ -209,10 +209,6 @@ case "${PKG_TYPE}" in
             fi
         done
 
-        if [ "${is_suse}" = 1 ]; then
-            add_cmake_option USE_LTO Off
-        fi
-
         # Modern libbpf does not compile against the legacy tier's
         # toolchain and kernel headers.
         if [ "${is_legacy_rpm}" = 1 ]; then

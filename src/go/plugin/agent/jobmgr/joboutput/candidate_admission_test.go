@@ -37,8 +37,12 @@ func TestCandidateFailedTrialsPreserveLogicalBinding(t *testing.T) {
 			}
 			byOption := map[string]confgroup.Config{"first": configs[0], "second": configs[1]}
 			inventory := DiscoveredJobInventory{
-				FullName: configs[0].FullName(), Version: 1, AutoEnable: true,
-				Sources: map[string]uint64{"source": 1},
+				FullName:   configs[0].FullName(),
+				Module:     configs[0].Module(),
+				Name:       configs[0].Name(),
+				Version:    1,
+				AutoEnable: true,
+				Sources:    map[string]uint64{"source": 1},
 				Candidates: []DiscoveredJobCandidate{
 					{Config: configs[0], Source: "source", Incarnation: 1},
 					{Config: configs[1], Source: "source", Incarnation: 1},

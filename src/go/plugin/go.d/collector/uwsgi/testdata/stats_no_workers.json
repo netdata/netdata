@@ -5,9 +5,9 @@
   "signal_queue": 0,
   "load": 0,
   "pid": 1267323,
-  "uid": 1001,
-  "gid": 1001,
-  "cwd": "/home/ilyam",
+  "uid": 33,
+  "gid": 33,
+  "cwd": "/srv/app",
   "locks": [
     {
       "user 0": 0

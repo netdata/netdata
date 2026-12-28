@@ -57,6 +57,8 @@ int function_bearer_get_token(BUFFER *wb, const char *function __maybe_unused, B
 }
 
 int call_function_bearer_get_token(RRDHOST *host, struct web_client *w, const char *claim_id, const char *machine_guid, const char *node_id) {
+    web_client_add_data_response_headers(w);
+
     CLEAN_BUFFER *payload = buffer_create(0, NULL);
     buffer_json_initialize(payload, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
     buffer_json_member_add_string(payload, "claim_id", claim_id);

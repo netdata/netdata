@@ -1,0 +1,121 @@
+version: v1
+context_namespace: phpfpm
+
+# Keep the existing chart IDs and default order.
+groups:
+  - family: active connections
+    metrics:
+      - active_processes
+      - max_active_processes
+      - idle_processes
+    charts:
+      - id: connections
+        context: connections
+        title: Active Connections
+        units: connections
+        dimensions:
+          - selector: active_processes
+            name: active
+          - selector: max_active_processes
+            name: max active
+          - selector: idle_processes
+            name: idle
+
+  - family: requests
+    chart_defaults:
+      priority: 70001
+    metrics:
+      - requests_total
+    charts:
+      - id: requests
+        context: requests
+        title: Requests
+        units: requests/s
+        dimensions:
+          - selector: requests_total
+            name: requests
+
+  - family: performance
+    chart_defaults:
+      priority: 70002
+    metrics:
+      - max_children_reached_total
+      - slow_requests_total
+    charts:
+      - id: performance
+        context: performance
+        title: Performance
+        units: status
+        # This chart displays the cumulative totals themselves.
+        algorithm: absolute
+        dimensions:
+          - selector: max_children_reached_total
+            name: max children reached
+          - selector: slow_requests_total
+            name: slow requests
+
+  - family: request duration
+    chart_defaults:
+      priority: 70003
+    metrics:
+      - request_duration_microseconds_min
+      - request_duration_microseconds_max
+      - request_duration_microseconds_avg
+    charts:
+      - id: request_duration
+        context: request_duration
+        title: Requests Duration Among All Idle Processes
+        units: milliseconds
+        dimensions:
+          - selector: request_duration_microseconds_min
+            name: min
+            options: {divisor: 1000}
+          - selector: request_duration_microseconds_max
+            name: max
+            options: {divisor: 1000}
+          - selector: request_duration_microseconds_avg
+            name: avg
+            options: {divisor: 1000}
+
+  - family: request CPU
+    chart_defaults:
+      priority: 70004
+    metrics:
+      - request_cpu_percent_min
+      - request_cpu_percent_max
+      - request_cpu_percent_avg
+    charts:
+      - id: request_cpu
+        context: request_cpu
+        title: Last Request CPU Usage Among All Idle Processes
+        units: percentage
+        dimensions:
+          - selector: request_cpu_percent_min
+            name: min
+          - selector: request_cpu_percent_max
+            name: max
+          - selector: request_cpu_percent_avg
+            name: avg
+
+  - family: request memory
+    chart_defaults:
+      priority: 70005
+    metrics:
+      - request_memory_bytes_min
+      - request_memory_bytes_max
+      - request_memory_bytes_avg
+    charts:
+      - id: request_mem
+        context: request_mem
+        title: Last Request Memory Usage Among All Idle Processes
+        units: KB
+        dimensions:
+          - selector: request_memory_bytes_min
+            name: min
+            options: {divisor: 1024}
+          - selector: request_memory_bytes_max
+            name: max
+            options: {divisor: 1024}
+          - selector: request_memory_bytes_avg
+            name: avg
+            options: {divisor: 1024}

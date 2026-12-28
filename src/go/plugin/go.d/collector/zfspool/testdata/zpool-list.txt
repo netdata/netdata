@@ -1,3 +1,4 @@
-NAME          SIZE       ALLOC         FREE  EXPANDSZ   FRAG    CAP  DEDUP  HEALTH  ALTROOT
-rpool  21367462298  9051643576  12240656794         -     33     42   1.00  ONLINE  -
-zion             -           -            -         -      -      -      -  FAULTED -
+NAME           SIZE   ALLOC       FREE  CKPOINT  EXPANDSZ   FRAG    CAP  DEDUP    HEALTH  ALTROOT
+my pool   117440512  152064  117288448        -         -      4      0   1.00    ONLINE  -
+tank      352321536  202752  352118784        -         -      0      0   1.00  DEGRADED  -
+zion              -       -          -        -         -      -      -      -   FAULTED  -

@@ -12,29 +12,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlpool"
 )
 
-// ensureConnection connects the metrics pool and reads the server properties once.
+// applicationName is what SQL Server shows for the connections of Netdata when the DSN has no name.
+const applicationName = "Netdata"
+
+// ensureConnection connects the metrics pool on the first check or poll.
 func (c *Collector) ensureConnection(ctx context.Context) error {
-	if c.db == nil {
-		db, err := c.openConnection(ctx)
-		if err != nil {
-			return err
-		}
-		c.db = db
+	if c.db != nil {
+		return nil
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	defer cancel()
-
-	if err := c.ensureServerInfo(ctx, c.db); err != nil {
-		return fmt.Errorf("failed to query version: %w", err)
-	}
-	return nil
-}
-
-func (c *Collector) openConnection(ctx context.Context) (*sql.DB, error) {
 	db, err := c.newConnectionPool()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
@@ -42,15 +30,17 @@ func (c *Collector) openConnection(ctx context.Context) (*sql.DB, error) {
 
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("error pinging database: %w", err)
+		return fmt.Errorf("error pinging database: %w", err)
 	}
-	return db, nil
+	c.db = db
+	return nil
 }
 
 // newConnectionPool configures a single-connection pool without dialing. Metrics ping it
 // under the metrics timeout; Functions connect lazily under their own request contexts.
 func (c *Collector) newConnectionPool() (*sql.DB, error) {
-	connector, err := mssqldsn.OpenConnector(sqladapter.MSSQLDriverName, c.DSN, c.CloudAuth)
+	dsn := mssqldsn.WithAppName(c.DSN, applicationName)
+	connector, err := mssqldsn.OpenConnector(sqladapter.MSSQLDriverName, dsn, c.CloudAuth)
 	if err != nil {
 		return nil, fmt.Errorf("error opening connection: %w", err)
 	}

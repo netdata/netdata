@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package vcsa
+
+import (
+	"errors"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/web"
+)
+
+const defaultUpdateEvery = 5
+
+type Config struct {
+	Vnode              string `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int    `yaml:"update_every,omitempty"        json:"update_every"`
+	AutoDetectionRetry int    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
+	web.HTTPConfig     `       yaml:",inline"                       json:""`
+}
+
+func defaultConfig() Config {
+	return Config{
+		HTTPConfig: web.HTTPConfig{
+			ClientConfig: web.ClientConfig{
+				Timeout: confopt.Duration(5 * time.Second),
+			},
+		},
+	}
+}
+
+func (c *Collector) validateConfig() error {
+	if c.URL == "" {
+		return errors.New("'url' not set")
+	}
+	if _, err := web.ParseURL(c.URL); err != nil {
+		return err
+	}
+	if c.Username == "" || c.Password == "" {
+		return errors.New("'username' and 'password' are required")
+	}
+	return nil
+}

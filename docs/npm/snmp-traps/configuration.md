@@ -96,6 +96,7 @@ Job names must be 64 characters or shorter, start with a letter or digit, and ma
 | Area | Option | Default | What it controls |
 |---|---|---|---|
 | Base | `update_every` | `1` | Framework collection interval for self-metrics. Trap packet reception is event-driven and does not depend on this interval. |
+| Base | `autodetection_retry` | `60` | How often to retry the start of a listener that failed for a reason that can pass, such as a full disk or a UDP port in use, in seconds. An invalid configuration is not retried. `0` uses the default. It is an option of the configuration file, not of the configuration form. |
 | Base | `vnode` | unset | Associates the listener job with a Virtual Node. |
 | Listener | `listen.receive_buffer` | `4194304` | UDP socket receive buffer requested per bound endpoint, in bytes. Set `0` to keep the operating system default. |
 | Listener | `listen.endpoints` | UDP `0.0.0.0:162` | Local UDP endpoints to bind. At least one endpoint is required. |

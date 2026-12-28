@@ -6,13 +6,19 @@ modules:
       module_name: squidlog
       monitored_instance:
         name: Squid log files
-        link: http://www.squid-cache.org/
+        link: https://www.squid-cache.org/
         icon_filename: squid.png
         categories:
           - data-collection.web-servers-and-proxies
       keywords:
         - squid
-        - logs
+        - squid log files
+        - access log
+        - proxy server
+        - caching proxy
+        - forward proxy
+        - reverse proxy
+        - cache result codes
       related_resources:
         integrations:
           list: []
@@ -21,9 +27,19 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          his collector monitors Squid servers by parsing their access log files.
+          Monitor the requests, cache results, response times and bandwidth of a Squid proxy from its access log.
+
+          Use the charts to see:
+
+          - how many requests succeed or fail, and the status codes behind them
+          - how many requests Squid answers from its cache (`HIT`), gets from a server (`MISS`) or denies (`DENIED`)
+          - how long the requests take, and how much data Squid sends to its clients
+          - how many different clients use the proxy
+          - which servers and other proxies the requests go to
         method_description: |
-          It automatically detects log files of Squid severs running on localhost.
+          Netdata reads the new lines of the access log on every collection. It only reads the file: it does not change the log or connect to Squid. Lines from before the start of the job are not counted.
+
+          For the traffic between Squid and the servers behind it, use the [Squid collector](/src/go/plugin/go.d/collector/squid/integrations/squid.md) as well.
       supported_platforms:
         include: []
         exclude: []
@@ -32,9 +48,20 @@ modules:
         description: ""
       default_behavior:
         auto_detection:
-          description: ""
+          description: |
+            The stock configuration, `go.d/squidlog.conf`, has jobs for `/var/log/squid/access.log` and `/var/log/squid3/access.log`. A job starts if its log exists when Netdata starts and has a line in the native format of Squid, which is the default (`squid`).
+
+            Add a job for a log in another place or in another format.
         limits:
-          description: ""
+          description: |
+            - Each server address in the log becomes a dimension of the Forwarded Requests By Server Address chart, and stays there until the job restarts. If your clients use Squid to reach the internet, these are the addresses of all the sites that they visit. To turn off this chart, use the example [Proxy for many web sites](#proxy-for-many-web-sites).
+            - Squid logs a request when it finishes. HTTPS traffic that passes through Squid in a tunnel (`CONNECT`) is one request, and its response time is the time that the tunnel was open.
+            - After a log rotation, it can take up to 60 collections, one minute by default, until Netdata opens the new file. It does not count the requests that were logged there in the meantime.
+            - Lines that do not fit the format count in Total Requests and as `unmatched` in Excluded Requests, and in no other chart.
+            - A user name with a space does not fit the native format, so the requests of this user count as `unmatched`. See the example [User names with spaces](#user-names-with-spaces).
+            - In an LTSV or regexp log, Netdata reads up to 4 KB of a line. The rest counts as another line, which does not fit the format. In a JSON log, a longer line stops the collection, see [Known Errors](#known-errors).
+            - The number of unique clients is for one collection. You cannot add it up to get the clients of an hour or a day.
+            - The Squid collector of Netdata sends a request to Squid every second, and Squid logs it. To leave these requests out of the log, see [Performance Impact](/src/go/plugin/go.d/collector/squid/integrations/squid.md#performance-impact) of the Squid collector.
         performance_impact:
           description: ""
     setup:
@@ -45,130 +72,315 @@ modules:
           name: go.d/squidlog.conf
         options:
           description: |
-            Squid [log format codes](https://www.squid-cache.org/Doc/config/logformat/).
-
-            Squidlog is aware how to parse and interpret the following codes:
-
-            | field          | squid format code | description                                                   |
-            |----------------|-------------------|---------------------------------------------------------------|
-            | resp_time      | %tr               | Response time (milliseconds).                                 |
-            | client_address | %>a               | Client source IP address.                                     |
-            | client_address | %>A               | Client FQDN.                                                  |
-            | cache_code     | %Ss               | Squid request status (TCP_MISS etc).                          |
-            | http_code      | %>Hs              | The HTTP response status code from Content Gateway to client. |
-            | resp_size      | %<st              | Total size of reply sent to client (after adaptation).        |
-            | req_method     | %rm               | Request method (GET/POST etc).                                |
-            | hier_code      | %Sh               | Squid hierarchy status (DEFAULT_PARENT etc).                  |
-            | server_address | %<a               | Server IP address of the last server or peer connection.      |
-            | server_address | %<A               | Server FQDN or peer name.                                     |
-            | mime_type      | %mt               | MIME content type.                                            |
-
-            In addition, to make `Squid` [native log format](https://wiki.squid-cache.org/Features/LogFormat#squid-native-accesslog-format-in-detail) csv parsable, squidlog understands these groups of codes:
-
-            | field       | squid format code | description                        |
-            |-------------|-------------------|------------------------------------|
-            | result_code | %Ss/%>Hs          | Cache code and http code.          |
-            | hierarchy   | %Sh/%<a           | Hierarchy code and server address. |
+            The following options can be defined globally: update_every, autodetection_retry.
           folding:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection frequency (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: path
-              description: Path to the Squid access log file.
+              description: "Path of the access log. If it is a glob pattern, Netdata reads the last matching file in alphabetical order."
               default_value: /var/log/squid/access.log
               required: true
-              group: Target
+              group: Base
+              detailed_description: |
+                It is the file of the `access_log` line in `squid.conf`. Add a job for each log if Squid writes several.
             - name: exclude_path
-              description: File path patterns to exclude.
+              description: "Glob pattern of files to skip when `path` is a pattern too. It must match the whole path of a file."
               default_value: "*.gz"
               required: false
-              group: Target
-
-            - name: parser
-              description: Log parser configuration block.
+              group: Base
+              detailed_description: |
+                Include the directory in the pattern, because `*` does not match `/`. For example, `/var/log/squid/*.gz` skips the compressed logs in `/var/log/squid`, while `*.gz` alone skips nothing there.
+            - name: update_every
+              description: "Data collection interval, in seconds."
+              default_value: 1
+              required: false
+              group: Base
+            - name: autodetection_retry
+              description: "How often to retry the initial log check when the job fails to start, in seconds. Zero disables retries."
+              default_value: 0
+              required: false
+              group: Base
+              detailed_description: |
+                Set it if the log can be missing or empty when Netdata starts. Without retries, such a job stays off until you restart Netdata.
+            - name: log_type
+              description: "Format of the log lines. The native format of Squid is `csv`."
+              default_value: csv
+              required: false
+              group: Parser
+              detailed_description: |
+                | Format   | Use it for                                                                                                                |
+                |----------|---------------------------------------------------------------------------------------------------------------------------|
+                | `csv`    | The native format, and a [`logformat`](https://www.squid-cache.org/Doc/config/logformat/) of your own with fields separated by spaces or another character |
+                | `json`   | A `logformat` that writes [JSON](https://www.json.org/json-en.html) objects                                               |
+                | `ltsv`   | A `logformat` that writes labeled values, [LTSV](http://ltsv.org/)                                                        |
+                | `regexp` | Everything else, such as the `common` and `combined` formats of Squid                                                     |
+            - name: csv_config
+              description: "Lines with fields separated by one character. The defaults are for the native format of Squid."
               default_value: ""
               required: false
               group: Parser
-            - name: parser.log_type
-              description: Log parser type (`csv`, `ltsv`, `regexp`, or `auto`).
-              default_value: auto
-              required: false
-              group: Parser
-            - name: parser.csv_config
-              description: CSV log parser configuration block.
-              default_value: ""
-              required: false
-              group: Parser
-            - name: parser.csv_config.delimiter
-              description: CSV field delimiter.
-              default_value: space
-              required: false
-              group: Parser
-            - name: parser.csv_config.format
-              description: CSV log format string.
+            - name: csv_config.format
+              description: "Known fields of a line in their order, with `-` for each field to skip."
               default_value: "- $resp_time $client_address $result_code $resp_size $req_method - - $hierarchy $mime_type"
               required: true
               group: Parser
+              detailed_description: |
+                Write the names of the known fields instead of the codes of Squid, each with a `$` in front. You can leave out fields at the end.
 
-            - name: parser.ltsv_config
-              description: LTSV log parser configuration block.
+                | Field            | Squid code     | Value                                                                                              |
+                |------------------|----------------|----------------------------------------------------------------------------------------------------|
+                | `resp_time`      | `%tr`          | Response time, in milliseconds                                                                     |
+                | `client_address` | `%>a`, `%>A`   | IP address or host name of the client                                                              |
+                | `cache_code`     | `%Ss`          | [Result code](https://wiki.squid-cache.org/SquidFaq/SquidLogs#squid-result-codes), such as `TCP_MEM_HIT` |
+                | `http_code`      | `%>Hs`         | HTTP status code that Squid sends to the client                                                    |
+                | `resp_size`      | `%<st`         | Bytes that Squid sends to the client, with the headers                                             |
+                | `req_method`     | `%rm`          | HTTP method. Requests from other caches have `ICP_QUERY` or `HTCP_TST`                             |
+                | `hier_code`      | `%Sh`          | [Hierarchy code](https://wiki.squid-cache.org/SquidFaq/SquidLogs#hierarchy-codes): how Squid chose the server, such as `HIER_DIRECT` or `FIRSTUP_PARENT` |
+                | `server_address` | `%<a`, `%<A`   | IP address or name of the server or the other proxy that Squid sent the request to                 |
+                | `mime_type`      | `%mt`          | MIME type of the response                                                                          |
+                | `result_code`    | `%Ss/%>Hs`     | `cache_code` and `http_code` as one field, as in the native format                                 |
+                | `hierarchy`      | `%Sh/%<a`      | `hier_code` and `server_address` as one field, as in the native format                             |
+
+                - A field must have no other text around it. For a log such as `time=5 status=200`, use `log_type: regexp`.
+                - Log either a pair or its two parts.
+            - name: csv_config.delimiter
+              description: "Character between the fields, a space by default. Write a tab as its character code, `9`."
+              default_value: " "
+              required: false
+              group: Parser
+            - name: csv_config.trim_leading_space
+              description: "Ignore spaces before a field, so that several spaces in a row separate two fields."
+              default_value: yes
+              required: false
+              group: Parser
+              detailed_description: |
+                The native format needs it, because Squid writes the response time with leading spaces.
+            - name: csv_config.fields_per_record
+              description: "Number of fields that each line must have. Zero takes it from the first line, a negative number allows any."
+              default_value: -1
+              required: false
+              group: Parser
+            - name: json_config
+              description: "Lines that are JSON objects."
               default_value: ""
               required: false
               group: Parser
-            - name: parser.ltsv_config.field_delimiter
-              description: LTSV field delimiter.
-              default_value: "\\t"
+            - name: json_config.mapping
+              description: "Known field for each key that has a different name in the log."
+              default_value: ""
               required: false
               group: Parser
-            - name: parser.ltsv_config.value_delimiter
-              description: LTSV value delimiter.
+              detailed_description: |
+                On the left is the key in the log, on the right one of the [known fields](#option-parser-csv-config-format) without `$`. Write a nested key with dots:
+
+                ```yaml
+                log_type: json
+                json_config:
+                  mapping:
+                    client: client_address
+                    http.status: http_code
+                ```
+            - name: ltsv_config
+              description: "Lines with labeled values, `label:value`, separated by tabs."
+              default_value: ""
+              required: false
+              group: Parser
+            - name: ltsv_config.field_delimiter
+              description: "Character between the fields, a tab by default. You can also write its character code."
+              default_value: "\t"
+              required: false
+              group: Parser
+            - name: ltsv_config.value_delimiter
+              description: "Character between a label and its value."
               default_value: ":"
               required: false
               group: Parser
-            - name: parser.ltsv_config.mapping
-              description: LTSV fields mapping to known fields.
-              default_value: ""
-              required: true
-              group: Parser
-
-            - name: parser.regexp_config
-              description: RegExp log parser configuration block.
+            - name: ltsv_config.mapping
+              description: "Known field for each label that has a different name in the log."
               default_value: ""
               required: false
               group: Parser
-            - name: parser.regexp_config.pattern
-              description: RegExp pattern with named groups mapped to known fields.
+              detailed_description: |
+                On the left is the label in the log, on the right one of the [known fields](#option-parser-csv-config-format) without `$`.
+            - name: regexp_config
+              description: "Lines that no other format fits."
+              default_value: ""
+              required: false
+              group: Parser
+            - name: regexp_config.pattern
+              description: "Regular expression with a named group for each field to read."
               default_value: ""
               required: true
               group: Parser
+              detailed_description: |
+                Use the [syntax of Go](https://golang.org/s/re2syntax) and name the groups after the [known fields](#option-parser-csv-config-format) without `$`. Lines that do not match count as `unmatched`.
         examples:
           folding:
             title: Config
             enabled: true
-          list: []
+          list:
+            - name: Basic
+              description: A log in the native format, in another place than the default.
+              config: |
+                jobs:
+                  - name: squid
+                    path: /srv/squid/logs/access.log
+            - name: Proxy for many web sites
+              description: The native format without the hierarchy field, so that the sites that your clients visit do not become dimensions. The chart for hierarchy codes is missing too.
+              config: |
+                jobs:
+                  - name: squid
+                    path: /var/log/squid/access.log
+                    csv_config:
+                      format: '- $resp_time $client_address $result_code $resp_size $req_method - - - $mime_type'
+            - name: User names with spaces
+              description: 'The native format, but with encoded user names. In `squid.conf`, add `logformat netdata %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %#un %Sh/%<a %mt` and use this name in the `access_log` line: `access_log daemon:/var/log/squid/access.log netdata`. The job needs no format of its own.'
+              config: |
+                jobs:
+                  - name: squid
+                    path: /var/log/squid/access.log
+            - name: Common or combined format
+              description: The formats that Squid calls `common` and `combined`. They have no response time, server address and MIME type.
+              config: |
+                jobs:
+                  - name: squid
+                    path: /var/log/squid/access.log
+                    log_type: regexp
+                    regexp_config:
+                      pattern: '^(?P<client_address>\S+) .*?"(?P<req_method>\S+) [^"]*" (?P<http_code>\d+) (?P<resp_size>\d+) (.* )?(?P<cache_code>[A-Z_]+):(?P<hier_code>[A-Z_]+)$'
+            - name: JSON log
+              description: 'For example, a log with `logformat netdata {"client":"%>a","method":"%rm","status":%>Hs,"cache":"%Ss","route":"%Sh","server":"%<a","bytes":%<st,"time_ms":%tr,"type":"%mt"}` in `squid.conf`. Keys that have the names of the known fields need no mapping.'
+              config: |
+                jobs:
+                  - name: squid
+                    path: /var/log/squid/access.json
+                    log_type: json
+                    json_config:
+                      mapping:
+                        client: client_address
+                        method: req_method
+                        status: http_code
+                        cache: cache_code
+                        route: hier_code
+                        server: server_address
+                        bytes: resp_size
+                        time_ms: resp_time
+                        type: mime_type
+            - name: Multi-instance
+              description: One job for each log. Job names must be unique.
+              config: |
+                jobs:
+                  - name: office
+                    path: /var/log/squid/office.log
+
+                  - name: guests
+                    path: /var/log/squid/guests.log
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "open log: no matched files (path '`path`', exclude_path '`exclude_path`')"
+            cause: |
+              There is no file at `path`, `exclude_path` skips it, or `go.d.plugin` may not list its directory. In a container, `path` must be the path inside the container.
+            fix: |
+              Find the file that Squid writes, and check that it exists:
+
+              ```bash
+              sudo grep '^access_log' /etc/squid/squid.conf
+              sudo ls -l /var/log/squid/access.log
+              ```
+
+              If `squid.conf` has no such line, Squid writes to its default place, usually `/var/log/squid/access.log`. If Squid creates the log after Netdata starts, also set `autodetection_retry`.
+          - error: "open log: open `file`: permission denied"
+            cause: |
+              `go.d.plugin` may not read the log. The Linux packages give it the right to read all files, but other installations and containers may not.
+            fix: |
+              Give the `netdata` user read access to the log, for example with the group that owns it. This is `proxy` on Debian and Ubuntu, and `squid` on Red Hat and Fedora:
+
+              ```bash
+              sudo usermod -aG proxy netdata
+              sudo systemctl restart netdata
+              ```
+          - error: "cannot check the format of '`file`': the log is empty"
+            cause: |
+              The log has no lines yet, for example because it was just rotated.
+            fix: |
+              Send a request through Squid and restart the job. Set `autodetection_retry` so that Netdata tries again on its own.
+          - error: "create parser (log_type 'csv'): bad csv format '`format`': zero fields"
+            cause: |
+              `csv_config.format` has none of the known fields. It can have the codes of Squid, such as `%tr`, or the fields of a web server, such as `$remote_addr`, which older versions of the form suggested. Netdata also finds no fields if the format does not use `csv_config.delimiter` between them.
+            fix: |
+              For the native format of Squid, remove `csv_config` from the job, or set `format` to the [default value](#options). For another format, use the names of the [known fields](#option-parser-csv-config-format) with the delimiter between them.
+          - error: "cannot parse the last lines of '`file`' (log_type '`log_type`'): failed to parse line: `log_type` parse: bad `field`"
+            cause: |
+              Netdata found a value that the field cannot have, such as a word for the response time. The fields of the log are not in the order of `csv_config.format`, or a mapping names the wrong field. The `combined` format of Squid also gives this message if the job is for the native format.
+            fix: |
+              Look at the `access_log` line in `squid.conf`. If it names `common` or `combined`, use the example [Common or combined format](#common-or-combined-format). If it names a `logformat` of your own, compare the last line of the log with the format or the mapping of the job.
+          - error: "cannot parse the last lines of '`file`' (log_type 'csv'): failed to parse line: csv parse: unmatched line"
+            cause: |
+              The lines have fewer fields than `csv_config.format`, or they have another delimiter. The `common` format of Squid and JSON objects also give this message if the job is for the native format.
+            fix: |
+              Look at the `access_log` line in `squid.conf`. If it names `common` or `combined`, use the example [Common or combined format](#common-or-combined-format). If it names a `logformat` that writes JSON objects, use the example [JSON log](#json-log). For another `logformat`, compare the last line of the log with the format, and check `csv_config.delimiter`.
+          - error: "cannot parse the last lines of '`file`' (log_type 'json'): failed to parse line: json parse: invalid JSON"
+            cause: |
+              The lines are not JSON objects, or a value in the `logformat` line has no quotation marks around it.
+            fix: |
+              If the `access_log` line in `squid.conf` names no `logformat`, the log has the native format: use `log_type: csv`. Otherwise, write quotation marks around each value that is not a number, as in the example [JSON log](#json-log).
+          - error: "cannot parse the last lines of '`file`' (log_type 'regexp'): failed to parse line: regexp parse: unmatched line"
+            cause: |
+              `regexp_config.pattern` matches none of the last 100 lines of the log.
+            fix: |
+              Compare the pattern with the last line of the log.
+          - error: "cannot parse the last lines of '`file`' (log_type '`log_type`'): failed to verify line: no known fields"
+            cause: |
+              No key, label or group has the name of a known field, or all known fields have no value. With `log_type: ltsv`, it can also be a log in another format.
+            fix: |
+              Use the names of the [known fields](#option-parser-csv-config-format) in the mapping or in the groups of the regular expression.
+          - error: "cannot parse the last lines of '`file`' (log_type '`log_type`'): failed to verify line: bad client_address"
+            cause: |
+              The value is not an IP address or a host name, so another field of the log is in the place of the client address. The same message with `server_address` is about the server.
+            fix: |
+              Correct the order of the fields in `csv_config.format`, or the mapping of `client_address`.
+          - error: "unmatched line: `reason` (parser: `format`)"
+            when: The Excluded Requests chart shows `unmatched` requests.
+            cause: |
+              Netdata cannot read some lines of the log. Common reasons are:
+
+              - The log format has changed since the job started.
+              - A user name has a space. In the native format, the reason is then `csv parse: bad hierarchy` or `csv parse: bad hier_code`.
+              - Several `access_log` lines in `squid.conf` write different formats to the same file.
+              - A line of an LTSV or regexp log is longer than 4 KB.
+            fix: |
+              The message appears at most once an hour and does not show the line. Compare the format in the message with the latest lines of the log.
+
+              - If user names have spaces, use the example [User names with spaces](#user-names-with-spaces).
+              - If the log format has changed, change the job too, and restart it.
+              - If the log has several formats, write each format to its own log.
+          - error: "read log: json parse: invalid JSON"
+            cause: |
+              A line of the log is not a complete JSON object, for example because it is longer than 4 KB. Netdata stops at the line until the next collection, which leaves gaps in the charts.
+            fix: |
+              Check the `logformat` line in `squid.conf` for missing quotation marks and braces. If the lines are too long, leave out the URL and the headers of the requests.
+          - error: "Charts for response time, bandwidth or other values are missing"
+            cause: |
+              The log does not have the field, or no line has had a value for it since the job started.
+            fix: |
+              Add the field to the `logformat` of Squid and to the job. The native format has all fields.
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        A log has only the charts that its fields allow.
+
+        - **Requests By Type**: `success` has the status codes 1xx, 2xx, 304, 401 and 429, and requests without a status code, which Squid logs as `000`. For example, the client closed the connection before Squid could answer. `redirect` has the other 3xx codes, `bad` the other 4xx codes, and `error` the codes 500 to 603. Squid logs 600 and 601 for headers that it could not read.
+        - **Cache result tags**: Squid builds a result code such as `TCP_REFRESH_UNMODIFIED` from several tags. Each tag counts in the chart of its kind. The [Squid documentation](https://wiki.squid-cache.org/SquidFaq/SquidLogs#squid-result-codes) explains them.
+        - **HTTP methods, MIME types and status codes**: Only known ones have a dimension, because clients and servers can send any value. Requests with unknown ones count in the other charts.
+        - **Unique clients and response time**: They are for one collection, and 0 in a collection without requests.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The access log that a job reads.
           labels: []
           metrics:
             - name: squidlog.requests
@@ -197,11 +409,13 @@ modules:
               unit: responses/s
               chart_type: stacked
               dimensions:
-                - name: 1xx
                 - name: 2xx
+                - name: 5xx
                 - name: 3xx
                 - name: 4xx
-                - name: 5xx
+                - name: 1xx
+                - name: 0xx
+                - name: 6xx
             - name: squidlog.http_status_code_responses
               description: Responses By HTTP Status Code
               unit: responses/s
@@ -224,7 +438,7 @@ modules:
                 - name: avg
             - name: squidlog.uniq_clients
               description: Unique Clients
-              unit: clients
+              unit: clients/s
               chart_type: line
               dimensions:
                 - name: clients

@@ -8,7 +8,7 @@ Database query functions provide deep visibility into SQL and NoSQL database per
 |------------------------|----------------------------------------------------------------------------------------------|
 | **Top Queries**        | Identify the most expensive queries by execution time, I/O, rows processed, or other metrics |
 | **Running Queries**    | See currently executing queries in real-time                                                 |
-| **Deadlock Detection** | View the latest detected deadlock with full transaction details                              |
+| **Deadlock Detection** | View detected deadlocks with full transaction details                                        |
 | **Error Attribution**  | Correlate SQL errors with the queries that caused them                                       |
 
 ## Supported Databases
@@ -67,17 +67,23 @@ Shows **currently executing queries** at the moment of request. Essential for di
 
 ### Deadlock Info
 
-Displays the **most recently detected deadlock**—not a historical list. When a new deadlock occurs, it replaces the previous one.
+Shows deadlocks that the database detected. How far back it goes depends on the database:
+
+- **MySQL/MariaDB/Percona**: only the most recent deadlock. A new one replaces it.
+- **Microsoft SQL Server** lists the newest retained deadlocks in the selected timeframe. The list has room for
+  1,000 deadlock and session rows and always keeps the newest deadlock together. **Repeated deadlocks** ranks up to
+  500 patterns using counts for the full timeframe. **Unidentified statements** counts deadlocks excluded from
+  the ranking because a waiting statement was unknown. See **Each deadlock** for their details. If **More deadlocks**
+  appears, narrow the timeframe to see omitted rows. Check other warnings for read failures and gaps in SQL Server history.
 
 **Supported**: MySQL/MariaDB/Percona, Microsoft SQL Server
 
 Information provided:
 
-- Deadlock timestamp and ID
+- Deadlock timestamp
 - Participating transactions
 - Victim transaction (rolled back)
 - Query text and lock details
-- Wait resource
 
 ### Error Info
 

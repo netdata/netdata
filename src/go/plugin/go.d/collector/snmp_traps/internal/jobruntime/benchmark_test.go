@@ -439,19 +439,14 @@ func BenchmarkFullPacketToJournalProductionQueue(b *testing.B) {
 
 func newBenchmarkJournalWriter(b *testing.B, dir string) *journal.Writer {
 	b.Helper()
-	writer, err := journal.Prepare(
-		b.Context(),
+	writer := journal.New(
 		dir,
 		eventjournal.Policy{RotationSize: 200 * 1024 * 1024},
 		newTestJournalHostProvider(),
 		journal.Options{},
 	)
-	if err != nil {
-		b.Fatalf("prepare journal writer: %v", err)
-	}
-	if err := writer.Start(); err != nil {
-		_ = writer.Close()
-		b.Fatalf("start journal writer: %v", err)
+	if err := writer.Open(b.Context()); err != nil {
+		b.Fatalf("open journal writer: %v", err)
 	}
 	return writer
 }

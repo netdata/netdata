@@ -44,7 +44,7 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/update-otelcol.py" "$TAG" "$RUNNER_TEMP/otelcol.spdx.json"
 
       - name: Open or refresh update PR
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.NETDATABOT_GITHUB_TOKEN }}
           branch: ci/bump-bundled-otelcol

@@ -1,0 +1,13 @@
+TITLE	OpenVPN 2.7.10 x86_64-pc-linux-gnu [SSL (OpenSSL)] [LZO] [LZ4] [EPOLL] [PKCS11] [MH/PKTINFO] [AEAD] [DCO]
+TIME	2026-12-24 19:16:57	1798139817
+HEADER	CLIENT_LIST	Common Name	Real Address	Virtual Address	Virtual IPv6 Address	Bytes Received	Bytes Sent	Connected Since	Connected Since (time_t)	Username	Client ID	Peer ID	Data Channel Cipher
+CLIENT_LIST	john.doe	udp4:127.0.0.1:42640	10.99.0.3		4102	4217	2026-12-24 19:16:42	1798139802	john.doe@example.com	3	3	AES-256-GCM
+CLIENT_LIST	cert-only	udp4:127.0.0.1:47499	10.99.0.2		4084	4217	2026-12-24 19:16:42	1798139802	UNDEF	4	1	AES-256-GCM
+CLIENT_LIST	Jane Q Public	udp4:127.0.0.1:59144	10.99.0.4		4107	4217	2026-12-24 19:16:43	1798139803	Jane Q Public	5	0	AES-256-GCM
+HEADER	ROUTING_TABLE	Virtual Address	Common Name	Real Address	Last Ref	Last Ref (time_t)
+ROUTING_TABLE	10.99.0.4	Jane Q Public	udp4:127.0.0.1:59144	2026-12-24 19:16:43	1798139803
+ROUTING_TABLE	10.99.0.3	john.doe	udp4:127.0.0.1:42640	2026-12-24 19:16:42	1798139802
+ROUTING_TABLE	10.99.0.2	cert-only	udp4:127.0.0.1:47499	2026-12-24 19:16:42	1798139802
+GLOBAL_STATS	Max bcast/mcast queue length	3
+GLOBAL_STATS	dco_enabled	0
+END

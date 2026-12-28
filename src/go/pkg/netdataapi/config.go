@@ -63,5 +63,45 @@ func (opts ConfigOpts) Validate() error {
 	if !ValidSingleQuotedProtocolField(opts.SupportedCommands) {
 		return fmt.Errorf("netdataapi: invalid CONFIG supported commands")
 	}
+	return opts.Restore.validate(true)
+}
+
+// ConfigRestore is the optional local Agent/collector startup extension.
+// The zero value leaves the CONFIG wire format unchanged.
+type ConfigRestore struct {
+	Generation string
+	Role       string
+}
+
+// ValidRestoreGeneration matches the daemon's 64-byte generation field, including the terminating NUL.
+func ValidRestoreGeneration(generation string) bool {
+	return len(generation) < 64 && ValidBareProtocolField(generation)
+}
+
+func (r ConfigRestore) validate(create bool) error {
+	if r == (ConfigRestore{}) {
+		return nil
+	}
+	if !ValidRestoreGeneration(r.Generation) {
+		return fmt.Errorf("netdataapi: invalid CONFIG restore generation")
+	}
+	if create {
+		switch r.Role {
+		case "template", "request", "publish", "added":
+		default:
+			return fmt.Errorf("netdataapi: invalid CONFIG restore role")
+		}
+	}
 	return nil
+}
+
+func (r ConfigRestore) suffix() string {
+	if r.Generation == "" {
+		return ""
+	}
+	s := " restore-v1 " + r.Generation
+	if r.Role != "" {
+		s += " " + r.Role
+	}
+	return s
 }

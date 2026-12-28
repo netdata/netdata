@@ -45,6 +45,8 @@ func sourceTestInventory(
 			inventory.Candidates = append(inventory.Candidates, candidate)
 		}
 	}
+	inventory.Module = config.Module()
+	inventory.Name = config.Name()
 	source := config.Source()
 	if len(slot) > 0 && slot[0] != "" {
 		source = slot[0]

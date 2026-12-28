@@ -9,23 +9,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) writeMetrics(s snapshot) {
-	m := &c.metrics
-
-	m.writeServerStatus(s.status)
-	m.writeDatabases(c.inventory.databases, s.databases)
-	m.writeReplicaSet(c.inventory.members, s.replicaSet)
-	if c.inventory.sharded {
-		m.writeSharding(c.inventory.shards, s.sharding)
-	}
-}
-
-func (m *collectorMetrics) writeDatabases(names []string, stats map[string]*documentDBStats) {
-	for _, name := range names {
-		m.database.observe(databaseValues(stats[name]), m.label("database", name))
-	}
-}
-
 func databaseValues(stats *documentDBStats) map[string]float64 {
 	if stats == nil {
 		return nil
@@ -38,28 +21,6 @@ func databaseValues(stats *documentDBStats) map[string]float64 {
 		"data_size":    float64(stats.DataSize),
 		"index_size":   float64(stats.IndexSize),
 		"storage_size": float64(stats.StorageSize),
-	}
-}
-
-// writeReplicaSet leaves gaps for every known member without a status, because even its state is unknown then.
-func (m *collectorMetrics) writeReplicaSet(members map[string]bool, status *documentReplSetStatus) {
-	if status == nil {
-		for name, hasPeerCharts := range members {
-			labels := m.label("repl_set_member", name)
-			m.member.observe(nil, labels)
-			if hasPeerCharts {
-				m.peer.observe(nil, labels)
-			}
-		}
-		return
-	}
-
-	for _, member := range status.Members {
-		labels := m.label("repl_set_member", member.Name)
-		m.member.observe(memberValues(member, status.Date), labels)
-		if members[member.Name] {
-			m.peer.observe(peerValues(member, status.Date), labels)
-		}
 	}
 }
 
@@ -91,18 +52,14 @@ func peerValues(member documentReplSetMember, now time.Time) map[string]float64 
 	}
 }
 
-func (m *collectorMetrics) writeSharding(shards []string, s shardingSnapshot) {
-	m.shardNodes.observe(shardNodeValues(s.nodes))
-	m.shardDatabases.observe(shardedDatabaseValues(s.databases))
-	m.shardCollections.observe(map[string]float64{"partitioned": valueOrGap(s.shardedCollections)})
-
-	for _, shard := range shards {
-		var values map[string]float64
-		if chunks, ok := s.chunks[shard]; ok {
-			values = map[string]float64{"chunks": float64(chunks)}
-		}
-		m.shard.observe(values, m.label("shard_id", shard))
+func (m *collectorMetrics) writeSharding(s snapshot) {
+	observe := metrix.SnapshotMeasureSetGauge.ObserveOptional
+	if s.status.isMongos() {
+		observe = metrix.SnapshotMeasureSetGauge.ObserveExpected
 	}
+	observe(m.shardNodes, shardNodeValues(s.sharding.nodes))
+	observe(m.shardDatabases, shardedDatabaseValues(s.sharding.databases))
+	observe(m.shardCollections, map[string]float64{"partitioned": valueOrGap(s.sharding.shardedCollections)})
 }
 
 func shardNodeValues(nodes *shardNodes) map[string]float64 {
@@ -123,13 +80,6 @@ func shardedDatabaseValues(databases *shardedDatabases) map[string]float64 {
 		"partitioned":   float64(databases.partitioned),
 		"unpartitioned": float64(databases.unpartitioned),
 	}
-}
-
-func (m *collectorMetrics) label(key, value string) metrix.LabelSet {
-	return m.meter.LabelSet(metrix.Label{
-		Key:   key,
-		Value: value,
-	})
 }
 
 func valueOrGap(v *int64) float64 {

@@ -6,30 +6,47 @@ modules:
       module_name: phpdaemon
       monitored_instance:
         name: phpDaemon
-        description: "Monitor phpDaemon worker states, active and idle worker counts, and uptime."
         link: https://github.com/kakserpom/phpdaemon
         icon_filename: php.svg
         categories:
           - data-collection.applications
       keywords:
         - phpdaemon
+        - phpd
         - php
+        - php daemon
+        - php workers
+        - worker processes
+        - application server
+        - asynchronous
+        - FullStatus
       related_resources:
         integrations:
-          list: []
+          list:
+            - plugin_name: go.d.plugin
+              module_name: phpfpm
+            - plugin_name: go.d.plugin
+              module_name: httpcheck
+      alternative_monitored_instances: []
       info_provided_to_referring_integrations:
         description: ""
     overview:
       data_collection:
         metrics_description: |
-          This collector monitors phpDaemon instances.
-        method_description: ""
+          Monitor the worker processes and the uptime of phpDaemon, an asynchronous server framework for PHP.
+
+          You see how many workers run, how many of them are busy or idle, and when phpDaemon restarted. If almost all workers stay busy, phpDaemon may need more of them.
+        method_description: |
+          Every time Netdata collects data, it requests one page from the HTTP server of phpDaemon. phpDaemon does not have this page by default: you add it once, as a small PHP application. Netdata only reads the page and changes nothing in phpDaemon.
       supported_platforms:
         include: []
         exclude: []
       multi_instance: true
       additional_permissions:
-        description: ""
+        description: |
+          | Permission | Needed when |
+          |---|---|
+          | Read access of the `netdata` user to the files in `tls_ca`, `tls_cert`, and `tls_key` | When you set these options. |
       default_behavior:
         auto_detection:
           description: ""
@@ -40,80 +57,96 @@ modules:
     setup:
       prerequisites:
         list:
-          - title: Enable phpDaemon's HTTP server
+          - title: Add the status page to phpDaemon
             description: |
-              Statistics expected to be in JSON format.
+              Netdata reads its data from a page in JSON format, which you add to phpDaemon as a small PHP application. The built-in application `ServerStatus` does not work, because its page is HTML.
 
-              <details>
-              <summary>phpDaemon configuration</summary>
+              The steps use `/opt/phpdaemon` as the directory of phpDaemon. Replace it with your own.
 
-              Instruction from [@METAJIJI](https://github.com/METAJIJI).
+              1. Create the file `/opt/phpdaemon/conf/PHPDaemon/Applications/FullStatus.php`, and the directories in this path that do not exist yet:
 
-              To enable `phpd` statistics on http, you must enable the http server and write an application.
-              Application is important, because standalone application [ServerStatus.php](https://github.com/kakserpom/phpdaemon/blob/master/PHPDaemon/Applications/ServerStatus.php) provides statistics in html format and unusable for `netdata`.
+                 ```php
+                 <?php
+                 namespace PHPDaemon\Applications;
 
-              ```php
-              // /opt/phpdaemon/conf/phpd.conf
+                 use PHPDaemon\Core\AppInstance;
+                 use PHPDaemon\Core\Daemon;
+                 use PHPDaemon\HTTPRequest\Generic;
 
-              path /opt/phpdaemon/conf/AppResolver.php;
-              Pool:HTTPServer {
-                  privileged;
-                  listen '127.0.0.1';
-                  port 8509;
-              }
-              ```
+                 class FullStatus extends AppInstance
+                 {
+                     public function beginRequest($req, $upstream)
+                     {
+                         return new FullStatusRequest($this, $upstream, $req);
+                     }
+                 }
 
-              ```php
-              // /opt/phpdaemon/conf/AppResolver.php
+                 class FullStatusRequest extends Generic
+                 {
+                     public function run()
+                     {
+                         $this->header('Content-Type: application/json');
 
-              <?php
+                         $status = Daemon::getStateOfWorkers();
+                         $status['uptime'] = time() - Daemon::$startTime;
 
-              class MyAppResolver extends \PHPDaemon\Core\AppResolver {
-                  public function getRequestRoute($req, $upstream) {
-                      if (preg_match('~^/(ServerStatus|FullStatus)/~', $req->attrs->server['DOCUMENT_URI'], $m)) {
-                          return $m[1];
-                      }
-                  }
-              }
+                         echo json_encode($status);
+                     }
+                 }
+                 ```
 
-              return new MyAppResolver;
-              ```
+              2. In `/opt/phpdaemon/conf/AppResolver.php`, add these lines at the start of the method `getRequestRoute`. They give the page the path `/FullStatus`:
 
-              ```php
-              /opt/phpdaemon/conf/PHPDaemon/Applications/FullStatus.php
+                 ```php
+                 if (rtrim($req->attrs->server['DOCUMENT_URI'], '/') === '/FullStatus') {
+                     return 'FullStatus';
+                 }
+                 ```
 
-              <?php
-              namespace PHPDaemon\Applications;
+                 If the option `path` in `phpd.conf` names another file, change that file instead.
 
-              class FullStatus extends \PHPDaemon\Core\AppInstance {
-                  public function beginRequest($req, $upstream) {
-                      return new FullStatusRequest($this, $upstream, $req);
-                  }
-              }
-              ```
+              3. Skip this step if the configuration file of phpDaemon already has a `Pool:HTTPServer` block. The page then uses the address and port of this block, and every client that can reach them can read it.
 
-              ```php
-              // /opt/phpdaemon/conf/PHPDaemon/Applications/FullStatusRequest.php
+                 Otherwise, add the block to the configuration file, `/etc/phpdaemon/phpd.conf` or `/opt/phpdaemon/conf/phpd.conf`:
 
-              <?php
-              namespace PHPDaemon\Applications;
+                 ```text
+                 Pool:HTTPServer {
+                     listen '127.0.0.1';
+                     port 8509;
+                 }
+                 ```
 
-              use PHPDaemon\Core\Daemon;
-              use PHPDaemon\HTTPRequest\Generic;
+                 This HTTP server accepts only requests from the same host. If Netdata runs on another host, or phpDaemon runs in a container, listen on all addresses, and allow only the addresses that the requests come from. In this example, `192.0.2.10` is the address of Netdata:
 
-              class FullStatusRequest extends Generic {
-                  public function run() {
-                      $stime = microtime(true);
-                      $this->header('Content-Type: application/javascript; charset=utf-8');
+                 ```text
+                 Pool:HTTPServer {
+                     listen '0.0.0.0';
+                     allowed-clients '127.0.0.1', '192.0.2.10';
+                     port 8509;
+                 }
+                 ```
 
-                      $stat = Daemon::getStateOfWorkers();
-                      $stat['uptime'] = time() - Daemon::$startTime;
-                      echo json_encode($stat);
-                  }
-              }
-              ```
+              4. Restart phpDaemon. This interrupts the applications that run in it:
 
-              </details>
+                 ```bash
+                 sudo /opt/phpdaemon/bin/phpd restart
+                 ```
+
+              5. Request the page from the Netdata host, with the address of phpDaemon if it runs elsewhere:
+
+                 ```bash
+                 curl http://127.0.0.1:8509/FullStatus
+                 ```
+
+                 The answer is one line of JSON:
+
+                 ```json
+                 {"idle":3,"busy":1,"alive":4,"shutdown":0,"preinit":0,"init":0,"reloading":0,"uptime":2}
+                 ```
+
+                 If there is no answer, see the phpDaemon log, `/var/log/phpdaemon.log` by default.
+
+              6. Add a job with the address of the page to `go.d/phpdaemon.conf`, as the examples show, and restart Netdata.
       configuration:
         file:
           name: go.d/phpdaemon.conf
@@ -124,109 +157,106 @@ modules:
             title: Config options
             enabled: true
           list:
-            - name: update_every
-              description: Data collection interval (seconds).
-              default_value: 1
-              required: false
-              group: Collection
-            - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
-              default_value: 0
-              required: false
-              group: Collection
-
             - name: url
-              description: Target endpoint URL.
+              description: URL of the phpDaemon status page, in JSON format.
               default_value: http://127.0.0.1:8509/FullStatus
               required: true
               group: Target
+              detailed_description: |
+                phpDaemon does not have this page by default. Prerequisites shows how to add it.
             - name: timeout
-              description: HTTP request timeout (seconds).
+              description: HTTP request timeout, in seconds.
               default_value: 1
               required: false
               group: Target
 
             - name: username
-              description: Username for Basic HTTP authentication.
+              description: Username for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
+              group: Auth
+              detailed_description: |
+                Only for a reverse proxy that requires a login. phpDaemon itself has none.
             - name: password
-              description: Password for Basic HTTP authentication.
+              description: Password for HTTP basic authentication.
               default_value: ""
               required: false
-              group: HTTP Auth
-            - name: bearer_token_file
-              description: "Path to a file containing a bearer token (used for `Authorization: Bearer`)."
-              default_value: ""
-              required: false
-              group: HTTP Auth
+              group: Auth
 
             - name: tls_skip_verify
-              description: Skip TLS certificate and hostname verification (insecure).
+              description: Skip verification of the server certificate chain and hostname.
               default_value: no
               required: false
               group: TLS
             - name: tls_ca
-              description: Path to CA bundle used to validate the server certificate.
+              description: Path to a CA bundle used to verify the server certificate. Leave empty to use the system trust store.
               default_value: ""
               required: false
               group: TLS
             - name: tls_cert
-              description: Path to client TLS certificate (for mTLS).
+              description: Path to a client certificate file for mutual TLS. Requires a client key.
               default_value: ""
               required: false
               group: TLS
             - name: tls_key
-              description: Path to client TLS private key (for mTLS).
+              description: Path to the client key file for mutual TLS. Requires a client certificate.
               default_value: ""
               required: false
               group: TLS
 
             - name: proxy_url
-              description: HTTP proxy URL.
+              description: HTTP proxy URL. Leave empty to use the proxy environment variables.
               default_value: ""
               required: false
               group: Proxy
+              detailed_description: |
+                If the proxy requires a login, set `proxy_username` and `proxy_password`. They replace any credentials in the proxy URL and in the proxy environment variables.
             - name: proxy_username
-              description: Username for proxy Basic HTTP authentication.
+              description: Username for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
             - name: proxy_password
-              description: Password for proxy Basic HTTP authentication.
+              description: Password for proxy authentication.
               default_value: ""
               required: false
               group: Proxy
 
-            - name: method
-              description: HTTP method to use.
-              default_value: "GET"
-              required: false
-              group: Request
-            - name: body
-              description: Request body (e.g., for POST/PUT).
-              default_value: ""
-              required: false
-              group: Request
             - name: headers
-              description: "Additional HTTP headers (one per line as key: value)."
+              description: HTTP headers to add to every request. Refer to a secret as `${env:VARIABLE}` instead of entering its value.
               default_value: ""
               required: false
               group: Request
+              detailed_description: |
+                A map of header names and values. `Host` replaces the host name that the request asks for:
+
+                ```yaml
+                headers:
+                  Host: php.example.com
+                ```
+
+                See [secrets](/src/collectors/SECRETS.md) for the other ways to refer to a secret.
             - name: not_follow_redirects
-              description: Do not follow HTTP redirects.
-              default_value: no
-              required: false
-              group: Request
-            - name: force_http2
-              description: Force HTTP/2 (including h2c over TCP).
+              description: Treat a redirect as an error instead of following it.
               default_value: no
               required: false
               group: Request
 
+            - name: update_every
+              description: Data collection interval, in seconds.
+              default_value: 1
+              required: false
+              group: Collection
+            - name: autodetection_retry
+              description: How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.
+              default_value: 0
+              required: false
+              group: Collection
+              detailed_description: |
+                Set a retry if phpDaemon can start later than Netdata, for example after a reboot. Without retries, a job that fails to start stays failed until you restart it.
+
             - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
               default_value: ""
               required: false
               group: Virtual Node
@@ -243,25 +273,34 @@ modules:
             enabled: true
           list:
             - name: Basic
-              description: A basic example configuration.
+              description: phpDaemon on the same host, with the status page from Prerequisites.
+              folding:
+                enabled: false
               config: |
                 jobs:
                   - name: local
                     url: http://127.0.0.1:8509/FullStatus
+            - name: phpDaemon that starts later
+              description: phpDaemon can start later than Netdata. If the job cannot start, Netdata tries again every minute.
+              config: |
+                jobs:
+                  - name: local
+                    url: http://127.0.0.1:8509/FullStatus
+                    autodetection_retry: 60
             - name: HTTP authentication
-              description: HTTP authentication.
+              description: A reverse proxy in front of phpDaemon requires a login. The password comes from the environment of the Netdata service.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8509/FullStatus
-                    username: username
-                    password: password
+                    url: https://php.example.com/FullStatus
+                    username: netdata
+                    password: ${env:PHPDAEMON_STATUS_PASSWORD}
             - name: HTTPS with self-signed certificate
-              description: HTTPS with self-signed certificate.
+              description: The status page is available over HTTPS, with a self-signed certificate.
               config: |
                 jobs:
                   - name: local
-                    url: http://127.0.0.1:8509/FullStatus
+                    url: https://127.0.0.1:8443/FullStatus
                     tls_skip_verify: yes
             - name: Multi-instance
               description: |
@@ -274,40 +313,157 @@ modules:
                     url: http://127.0.0.1:8509/FullStatus
 
                   - name: remote
-                    url: http://192.0.2.1:8509/FullStatus
+                    url: http://192.0.2.20:8509/FullStatus
     troubleshooting:
-      problems:
-        list: []
+      errors:
+        list:
+          - error: "error on HTTP request to '`url`': Get \"`url`\": EOF"
+            cause: |
+              phpDaemon closed the connection without an answer. It does this when it has no page for the path in `url`:
+
+              - `AppResolver.php` does not return an application for this path. If you followed an older version of this page, it does so only for `/FullStatus/`, with a slash at the end.
+              - The application does not exist. The phpDaemon log then has the message `unable to find application class`.
+            fix: |
+              Compare the files with the steps under Prerequisites, and restart phpDaemon. If only the slash is missing, you can add it to `url` instead. Then restart Netdata.
+          - error: "error on parsing response from '`url`': `invalid character '<' looking for beginning of value`"
+            cause: |
+              `url` points at an HTML page, for example `ServerStatus`, the status page that comes with phpDaemon.
+            fix: |
+              Add the application `FullStatus`, as Prerequisites shows, and set its address in `url`. Then restart Netdata.
+          - error: "the response has no 'idle' or 'busy' workers, so it is not a phpDaemon status"
+            cause: |
+              `url` points at another page in JSON format, for example one of your own applications.
+            fix: |
+              Request the page with `curl`, as Prerequisites shows, and correct `url`. If you wrote the status page yourself, add both numbers to it. Then restart Netdata.
+          - error: "error on parsing response from '`url`': EOF"
+            cause: |
+              The page is empty, because the PHP application failed.
+            fix: |
+              Find the PHP error in the phpDaemon log, `/var/log/phpdaemon.log` by default. Compare `FullStatus.php` with the file under Prerequisites, and restart phpDaemon. Then restart Netdata.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+            cause: |
+              phpDaemon did not answer within `timeout`. The message can also start with `net/http: request canceled`.
+
+              - The option `allowed-clients` of the HTTP server does not include the address of Netdata. The phpDaemon log then has the message `Connection is not allowed`, with the address.
+              - The address in `url` is wrong, or a firewall drops the requests of Netdata.
+              - phpDaemon is overloaded.
+            fix: |
+              Add the address from the log to `allowed-clients`, and restart phpDaemon.
+
+              If the log has no such message, run the `curl` command from Prerequisites with the address in `url`. If it does not finish, check the address, the port, and the firewall. If it succeeds slowly, raise `timeout`.
+
+              Then restart Netdata, unless the job collects data again by itself.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at the address and port in `url`: phpDaemon is down, its HTTP server is not enabled or uses another address or port, or Netdata runs in a container with its own network, where `127.0.0.1` is the container itself.
+            fix: |
+              Find the address that phpDaemon listens on, and set it in `url`:
+
+              ```bash
+              sudo ss -ltnp | grep php
+              ```
+
+              If nothing is found, start phpDaemon, or enable its HTTP server, as Prerequisites shows. Then restart Netdata, unless the job collects data again by itself. If phpDaemon starts later than Netdata, also set `autodetection_retry`.
+          - error: "GET '`url`' returned HTTP status code: `code`"
+            cause: |
+              The answer does not come from the status page. Usually, a reverse proxy or another web server at this address sends it:
+
+              - With 401, the proxy requires a login, and `username` and `password` are missing or wrong.
+              - With 403, the proxy does not allow requests from the address of Netdata.
+              - With 404, the proxy does not pass this path to phpDaemon.
+              - With 502, the proxy cannot reach phpDaemon.
+            fix: |
+              Correct the setting that the code points at. If Netdata can reach phpDaemon directly, you can also set the address of its own HTTP server in `url`. Then restart Netdata, unless the job collects data again by itself.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: first record does not look like a TLS handshake"
+            cause: |
+              `url` starts with `https://`, but phpDaemon uses plain HTTP on this port.
+            fix: |
+              Start `url` with `http://`.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": dial tcp: lookup `host` on `resolver`: no such host"
+            cause: |
+              The host name in `url` does not resolve on the Netdata host. If the host in the message is `http`, the scheme is written twice in `url`.
+            fix: |
+              Correct the host name, or use the IP address of phpDaemon.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: certificate signed by unknown authority"
+            cause: |
+              The status page uses a self-signed certificate, or one from a certificate authority that the Netdata host does not trust.
+            fix: |
+              Set `tls_ca` to the certificate of the authority that signed the certificate. For a self-signed certificate, set it to the certificate itself. To skip the verification instead, set `tls_skip_verify: yes`. Netdata then no longer detects that another server answers in place of phpDaemon.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": tls: failed to verify certificate: x509: cannot validate certificate for `address` because it doesn't contain any IP SANs"
+            cause: |
+              `url` contains an IP address, but the certificate is valid only for host names. With a host name that the certificate does not include, the message is ``certificate is valid for `name`, not `host` ``.
+            fix: |
+              Use a host name from the certificate in `url`, such as `https://php.example.com/FullStatus`. The Netdata host must be able to resolve it.
+          - error: "init HTTP client: error on creating TLS config: `reason`"
+            cause: |
+              A file in `tls_ca`, `tls_cert`, or `tls_key` does not exist or the `netdata` user cannot read it (`could not read`), or it is not a valid PEM file (`could not parse`). With `could not parse keypair`, the certificate and the key can also belong to different pairs.
+            fix: |
+              The message names the file. Correct the path, give the `netdata` user read access, or convert the file to PEM. Then restart Netdata.
+          - error: "config validation: the URL cannot be parsed; check that it starts with a scheme such as 'http://', that the host and port are valid, and that special characters in a user name or password are percent-encoded"
+            cause: |
+              The value of `url` has no scheme, for example `127.0.0.1:8509/FullStatus`, its port is not a number, or the user name or password in it contains a special character such as `#` or `%`. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`. If it contains a user name and password, remove them and set `username` and `password` instead.
+          - error: "config validation: the URL must start with 'http://' or 'https://', written once and followed by the host or 'user:password@host'"
+            cause: |
+              The value of `url` contains a user name and password but no scheme, for example `user:password@127.0.0.1:8509/FullStatus`, or the scheme is written twice. The message does not quote `url`, because it can contain a password.
+            fix: |
+              Start `url` with `http://`, once. Better, remove the user name and password from `url` and set `username` and `password` instead.
+          - error: "error on HTTP request to '`url`': Get \"`url`\": unsupported protocol scheme \"`scheme`\""
+            cause: |
+              The value of `url` does not start with `http://` or `https://`, for example `localhost:8509/FullStatus`.
+            fix: |
+              Start `url` with `http://`: `http://localhost:8509/FullStatus`.
+          - error: "job output: collector lifecycle failed; resolved configuration details redacted"
+            cause: |
+              The job failed or logged a problem, and it uses a secret reference such as `${env:PHPDAEMON_STATUS_PASSWORD}`. Netdata replaces the messages of such a job with this line when they can contain the secret.
+            fix: |
+              To see the full message, copy the job to `go.d/phpdaemon.conf` under another name, replace the secret reference with a made-up value, and run the collector in debug mode (see Diagnostics). Remove the copy when you have the reason.
+
+              If the copy fails only with HTTP status code 401, the address and the connection work. The server always rejects a made-up value, so this does not show why the original job fails. Request the page with the real login to see the answer that this job gets. `curl` asks for the password:
+
+              ```bash
+              curl -i -u netdata https://php.example.com/FullStatus
+              ```
     metrics:
       folding:
         title: Metrics
         enabled: false
-      description: ""
+      description: |
+        | Dimension | Workers that it counts |
+        |---|---|
+        | `alive` | All running workers, `idle` and `busy` together. It rises for a short time when phpDaemon restarts its workers gracefully, because the new workers start before the old ones end. |
+        | `shutdown` | Workers that ended since phpDaemon started. This number grows until phpDaemon restarts, because phpDaemon regularly replaces its workers. |
+        | `idle` | Workers that wait for work, and workers that are still starting. |
+        | `busy` | Workers that handle a request. One of them is the worker that answers Netdata. |
+        | `preinit`, `init` | Idle workers that are still starting. |
+        | `initialized` | Idle workers that are ready for work. |
+
+        If your status page has no `uptime`, for example because you wrote your own, there is no uptime chart. If you add it later, restart Netdata to get the chart.
       availability: []
       scopes:
         - name: global
-          description: These metrics refer to the entire monitored application.
+          description: The phpDaemon instance that a job monitors.
           labels: []
           metrics:
             - name: phpdaemon.workers
               description: Workers
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: alive
                 - name: shutdown
             - name: phpdaemon.alive_workers
               description: Alive Workers State
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: idle
                 - name: busy
-                - name: reloading
             - name: phpdaemon.idle_workers
               description: Idle Workers State
               unit: workers
-              chart_type: line
+              chart_type: stacked
               dimensions:
                 - name: preinit
                 - name: init

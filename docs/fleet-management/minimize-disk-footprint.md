@@ -248,7 +248,7 @@ Save the package manifest and checksum with the image release. Use the [image-co
 
 | `--keep` capability | What it provides | Keep it when |
 |:--|:--|:--|
-| `apps` | Per-process and process-group CPU, memory, disk I/O and other resource metrics, plus the live `processes` Function | You need to identify a busy, leaking or failing device application from the Parent |
+| `apps` | Per-process and process-group CPU, memory, disk I/O and other resource metrics, the live `processes` Function and the `apps-jvm-reader` helper in packages with JVM monitoring | You need to identify a busy, leaking or failing device application from the Parent |
 | `debugfs` | Linux hwmon sensors through bundled libsensors, the live `sensors` Function, powercap/RAPL energy metrics, memory fragmentation, zswap and Linux audit status | You need the sensors or kernel interfaces present on your hardware |
 | `network` | Live TCP/UDP connection inspection with `network-viewer.plugin`, plus connection topology and `apps` for process attribution | You need to investigate which device process is communicating with a service |
 | `containers` | Container-name resolution, Kubernetes labels and container-network helpers for the built-in cgroups collector | Devices run containers and you need their names and network attribution. The cgroups collector itself is in the Agent executable |

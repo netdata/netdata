@@ -5,25 +5,19 @@
 package zfspool
 
 import (
-	"errors"
 	"os"
 	"os/exec"
-	"strings"
+	"path/filepath"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pathvalidate"
 )
 
-func (c *Collector) validateConfig() error {
-	if c.BinaryPath == "" {
-		return errors.New("no zpool binary path specified")
-	}
-	return nil
-}
-
-func (c *Collector) initZPoolCLIExec() (zpoolCli, error) {
+// initZpool resolves binary_path: a command name is looked up in PATH, and the resolved binary must pass the
+// ownership and permission checks for binaries the Agent runs.
+func (c *Collector) initZpool() (zpoolCLI, error) {
 	binPath := c.BinaryPath
 
-	if !strings.HasPrefix(binPath, "/") {
+	if !filepath.IsAbs(binPath) {
 		path, err := exec.LookPath(binPath)
 		if err != nil {
 			return nil, err
@@ -40,8 +34,9 @@ func (c *Collector) initZPoolCLIExec() (zpoolCli, error) {
 		return nil, err
 	}
 
-	zpoolExec := newZpoolCLIExec(validatedPath, c.Timeout.Duration())
-	zpoolExec.Logger = c.Logger
-
-	return zpoolExec, nil
+	return &unprivilegedZpool{
+		Logger:  c.Logger,
+		binPath: validatedPath,
+		timeout: c.Timeout.Duration(),
+	}, nil
 }

@@ -504,7 +504,11 @@ jobs:
             echo "RELEASE_SOURCE=${NETDATA_RELEASE_SOURCE:-}"
             echo "BUILD_VERSION=${NETDATA_BUILD_VERSION:-test}"
             echo "BUILD_DATE=$BUILD_DATE"
-            echo "NETDATA_RUST_LTO=${NETDATA_RUST_LTO:-}"
+            # Only when set: the push jobs do not pass it, and an empty value is still a different build argument,
+            # so they would miss the layer cache exported here and compile the Agent again.
+            if [ -n "${NETDATA_RUST_LTO:-}" ]; then
+              echo "NETDATA_RUST_LTO=$NETDATA_RUST_LTO"
+            fi
             echo EOF
           } >> "$GITHUB_OUTPUT"
       - name: Setup QEMU

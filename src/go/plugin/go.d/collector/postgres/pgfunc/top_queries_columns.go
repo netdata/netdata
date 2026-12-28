@@ -94,6 +94,7 @@ var topQueriesColumns = []statementColumn{
 }
 
 // topQueriesChartGroups defines chart groupings for columns. decorateTopQueriesColumns applies them at runtime.
+// A chart stacks its columns in one bar, so it has only totals.
 var topQueriesChartGroups = []struct {
 	key          string
 	title        string
@@ -101,8 +102,8 @@ var topQueriesChartGroups = []struct {
 	defaultChart bool
 }{
 	{key: "Calls", title: "Number of Calls", columns: []string{"calls"}, defaultChart: true},
-	{key: "Time", title: "Execution Time", columns: []string{"totalTime", "meanTime", "minTime", "maxTime", "stddevTime"}, defaultChart: true},
-	{key: "PlanTime", title: "Planning Time", columns: []string{"totalPlanTime", "meanPlanTime", "minPlanTime", "maxPlanTime", "stddevPlanTime"}},
+	{key: "Time", title: "Execution Time", columns: []string{"totalTime"}, defaultChart: true},
+	{key: "PlanTime", title: "Planning Time", columns: []string{"totalPlanTime"}},
 	{key: "Plans", title: "Plans", columns: []string{"plans"}},
 	{key: "Rows", title: "Rows Returned", columns: []string{"rows"}},
 	{key: "SharedBlocks", title: "Shared Blocks", columns: []string{"sharedBlksHit", "sharedBlksRead", "sharedBlksDirtied", "sharedBlksWritten"}},
@@ -116,7 +117,6 @@ var topQueriesChartGroups = []struct {
 	{key: "TempIOTime", title: "Temp Block I/O Time", columns: []string{"tempBlkReadTime", "tempBlkWriteTime"}},
 	// pg_stat_monitor-specific chart groups
 	{key: "CPUTime", title: "CPU Time", columns: []string{"cpuUserTime", "cpuSysTime"}},
-	{key: "Errors", title: "Error Info", columns: []string{"elevel", "sqlcode", "message"}},
 }
 
 // topQueriesLabelColumns defines which columns are available for group-by.

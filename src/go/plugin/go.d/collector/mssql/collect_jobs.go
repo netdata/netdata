@@ -47,6 +47,12 @@ type jobExecutions struct {
 	current map[string]int64 // seconds
 }
 
+// jobAccess tells which optional job tables the login can read.
+type jobAccess struct {
+	history  bool
+	activity bool
+}
+
 type lastExecution struct {
 	status   string
 	duration int64         // seconds
@@ -59,7 +65,11 @@ type lastExecution struct {
 // inventory does not show is therefore written as a gap, until a complete one confirms that
 // it is gone. Disabling a job takes effect immediately.
 func (c *Collector) collectJobs(ctx context.Context) map[string]agentJob {
-	jobs, complete, err := c.queryJobInventory(ctx)
+	jobs, complete := make(map[string]agentJob), false
+	access, err := c.queryJobAccess(ctx)
+	if err == nil {
+		jobs, complete, err = c.queryJobInventory(ctx)
+	}
 	if err != nil {
 		c.Limit("mssql:sql-agent-jobs-query-failed", 1, 0).
 			Warningf("job metrics will be unavailable: %v", err)
@@ -68,7 +78,7 @@ func (c *Collector) collectJobs(ctx context.Context) map[string]agentJob {
 	var executions jobExecutions
 	for _, job := range jobs {
 		if c.chartsExecutions(job) {
-			executions = c.queryJobExecutions(ctx)
+			executions = c.queryJobExecutions(ctx, access)
 			break
 		}
 	}
@@ -137,6 +147,17 @@ func (e jobExecutions) fields(id string) map[string]float64 {
 	return fields
 }
 
+// queryJobAccess returns an error when the login cannot read the jobs.
+func (c *Collector) queryJobAccess(ctx context.Context) (jobAccess, error) {
+	var jobs bool
+	var access jobAccess
+	err := c.queryRow(ctx, queryJobAccess, "SQL Server Agent permissions", &jobs, &access.history, &access.activity)
+	if err == nil && !jobs {
+		err = errors.New("the login has no SELECT permission on msdb.dbo.sysjobs")
+	}
+	return access, err
+}
+
 // queryJobInventory returns the jobs by ID and whether the inventory is complete. The map is
 // never nil, and it is empty when the query fails.
 func (c *Collector) queryJobInventory(ctx context.Context) (map[string]agentJob, bool, error) {
@@ -166,24 +187,25 @@ func (c *Collector) queryJobInventory(ctx context.Context) (map[string]agentJob,
 	return jobs, complete, nil
 }
 
-func (c *Collector) queryJobExecutions(ctx context.Context) jobExecutions {
+func (c *Collector) queryJobExecutions(ctx context.Context, access jobAccess) jobExecutions {
 	lastQuery, currentQuery := queryJobLastExecutions, queryJobCurrentExecutions
 	if c.CollectDisabledJobs {
 		lastQuery, currentQuery = queryJobLastExecutionsAll, queryJobCurrentExecutionsAll
 	}
 
-	last, err := c.queryLastExecutions(ctx, lastQuery)
-	if err != nil {
-		c.Debugf("job execution history is unavailable: %v", err)
+	var executions jobExecutions
+	var err error
+	if access.history {
+		if executions.last, err = c.queryLastExecutions(ctx, lastQuery); err != nil {
+			c.Debugf("job execution history is unavailable: %v", err)
+		}
 	}
-	current, err := c.queryCurrentExecutions(ctx, currentQuery)
-	if err != nil {
-		c.Debugf("job activity is unavailable: %v", err)
+	if access.activity {
+		if executions.current, err = c.queryCurrentExecutions(ctx, currentQuery); err != nil {
+			c.Debugf("job activity is unavailable: %v", err)
+		}
 	}
-	return jobExecutions{
-		last:    last,
-		current: current,
-	}
+	return executions
 }
 
 func (c *Collector) queryLastExecutions(ctx context.Context, query string) (map[string]lastExecution, error) {

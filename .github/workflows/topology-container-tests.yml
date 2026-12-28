@@ -9,6 +9,7 @@ on:
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
       - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginApps.cmake'
       - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
@@ -22,6 +23,7 @@ on:
       - 'src/collectors/cgroups.plugin/**'
       - 'src/collectors/apps.plugin/**'
       - 'packaging/cmake/Modules/NetdataTests.cmake'
+      - 'packaging/cmake/Modules/NetdataPluginApps.cmake'
       - 'packaging/cmake/Modules/NetdataPluginNetworkViewer.cmake'
       - 'src/collectors/network-viewer.plugin/**'
       - 'src/collectors/common-cgroups/**'
@@ -42,6 +44,11 @@ env:
     apps-stat-test
     apps-cachestat-test
     apps-identity-test
+    apps-jvm-perfdata-test
+    apps-jvm-snapshot-test
+    apps-jvm-source-test
+    apps-jvm-discovery-test
+    apps-jvm-publication-test
     apps-cgroups-path-test
     apps-cgroups-enrichment-test
     apps-lookup-protocol-test
@@ -105,7 +112,7 @@ jobs:
 
       - name: Build test binaries
         run: |
-          (echo "${TEST_TARGETS}"; echo network-viewer.plugin) | xargs ninja -C build
+          (echo "${TEST_TARGETS}"; echo apps.plugin network-viewer.plugin) | xargs ninja -C build
 
       - name: Run test binaries
         run: |
@@ -120,6 +127,25 @@ jobs:
             timeout 120 "$bin"
             echo "--- $t OK"
           done
+
+      - name: Validate installed JVM collection
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          cmake --install build --component plugin-apps --prefix "$stage"
+          plugins="$stage/usr/libexec/netdata/plugins.d"
+          test "$(stat -c %a "$plugins/apps-jvm-reader")" = 750
+          # The installed reader requires a root-owned path. Run both binaries as
+          # the runner with no file capabilities or setuid bits, including on PRs.
+          trusted="$(sudo mktemp -d /usr/lib/netdata-jvm.XXXXXXXX)"
+          sudo install -o root -g "$(id -g)" -m 0750 "$plugins/apps.plugin" "$plugins/apps-jvm-reader" "$trusted/"
+          sudo chmod 0755 "$trusted"
+          NETDATA_STOCK_CONFIG_DIR="$stage/usr/lib/netdata/conf.d" \
+            timeout 45 python3 src/collectors/apps.plugin/tests/jvm/installed.py "$trusted/apps.plugin" 2>"$stage/jvm.log" || {
+              status=$?
+              tail -n 25 "$stage/jvm.log" >&2
+              exit "$status"
+            }
 
       - name: Validate live TCP queues
         run: python3 src/collectors/network-viewer.plugin/tests/validate_tcp_queues.py build/network-viewer.plugin

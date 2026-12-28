@@ -199,6 +199,14 @@ jobs:
         run: |
           CGO_ENABLED=0 go vet -tests=false ./...
         working-directory: ${{ matrix.module }}
+      # Integration tests need a server, so CI does not run them. Check that they still compile.
+      - name: Go vet (integration tests)
+        if: matrix.module == 'src/go'
+        run: |
+          mapfile -t packages < <(git grep -lwE '^//go:build .*integration' -- '*.go' | xargs -r -n 1 dirname | sort -u | sed 's|^|./|')
+          : "${packages[0]:?no Go file has the integration build tag}"
+          CGO_ENABLED=0 go vet -tags=integration "${packages[@]}"
+        working-directory: ${{ matrix.module }}
       - name: Set up gotestfmt
         uses: GoTestTools/gotestfmt-action@eba2ac97f623e866e7b1b117c99f18b43cd36d18 # v2.3.0
         with:

@@ -100,6 +100,11 @@ returned usable samples from other work. It is not an all-or-nothing poll result
 samples together. A `phase: check` attempt records initialization/check evidence but no sample map; absence of samples
 there is expected. These boundaries are implemented by `finishNormalAttempt` and `Check` in the SNMP collector.
 
+For a GET with `packet_status: 2` (`noSuchName`), check the one-based `error_index` against that request's OID list.
+If it identifies one OID unambiguously, profile and system identity GETs skip that OID on any SNMP version.
+The failed operation remains in the evidence even when recovery succeeds. Check the smaller request and the
+final profile outcome. If the skipped OID was the only one in the batch, there is nothing to retry.
+
 Acquisition `MetricValueReferences` describe values before normalization, duplicate selection, virtual-metric
 derivation, and hidden-metric filtering. Their ordinals are not indexes into the final `profiles[].metrics` slice.
 Profile metrics describe a later processing stage; `metric_decisions.sample_ids` links collector emission decisions to

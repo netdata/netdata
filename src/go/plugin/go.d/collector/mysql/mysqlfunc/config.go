@@ -71,10 +71,6 @@ func (c FunctionsConfig) errorInfoTimeout() time.Duration {
 	return c.ErrorInfo.Timeout.Duration()
 }
 
-func (c FunctionsConfig) collectorTimeout() time.Duration {
-	return c.Timeout.Duration()
-}
-
 func (c FunctionsConfig) topQueriesLimit() int {
 	if c.TopQueries.Limit <= 0 {
 		return defaultTopQueriesLimit

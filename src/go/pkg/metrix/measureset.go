@@ -18,6 +18,8 @@ type stagedMeasureSet struct {
 
 // snapshotMeasureSetGaugeInstrument writes sampled MeasureSet gauge points.
 type snapshotMeasureSetGaugeInstrument struct {
+	// gap is set once missing observations report gaps. It is protected by storeCore.mu.
+	gap     *MeasureSetPoint
 	backend meterBackend
 	desc    *instrumentDescriptor
 	scope   HostScope
