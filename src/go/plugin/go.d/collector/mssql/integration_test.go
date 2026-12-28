@@ -41,7 +41,8 @@ func TestIntegration_ReservedCounterInstances(t *testing.T) {
 	rows, err := openAdmin(t).QueryContext(t.Context(), queryPerformanceCounters)
 	require.NoError(t, err)
 	defer rows.Close()
-	var databases, errorsTotal bool
+	var databases bool
+	var errorKinds []string
 	for rows.Next() {
 		var object, counter, instance string
 		var value int64
@@ -50,13 +51,13 @@ func TestIntegration_ReservedCounterInstances(t *testing.T) {
 		case strings.HasSuffix(object, ":Databases"):
 			databases = true
 			assert.NotContains(t, []string{"_Total", "mssqlsystemresource"}, instance, counter)
-		case strings.HasSuffix(object, ":SQL Errors") && counter == "Errors/sec" && instance == "_Total":
-			errorsTotal = true
+		case strings.HasSuffix(object, ":SQL Errors"):
+			errorKinds = append(errorKinds, instance)
 		}
 	}
 	require.NoError(t, rows.Err())
 	assert.True(t, databases)
-	assert.True(t, errorsTotal)
+	assert.ElementsMatch(t, []string{"User Errors", "Info Errors", "DB Offline Errors", "Kill Connection Errors"}, errorKinds)
 }
 
 func TestIntegration_FullCollection(t *testing.T) {
