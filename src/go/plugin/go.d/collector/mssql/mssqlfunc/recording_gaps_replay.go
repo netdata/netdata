@@ -149,14 +149,14 @@ func IdentifyBlockers(fills []GapFill, tops iter.Seq2[sessionhistory.StoredSessi
 		session int
 		id      int64
 	}
-	type start struct{ login, transaction time.Time }
-	known := make(map[transaction]start)
+	logins := make(map[transaction]time.Time)
 	for top, err := range tops {
 		if err != nil {
 			return err
 		}
-		if top.Source == sessionhistory.SourceAgent && top.TransactionID != 0 {
-			known[transaction{top.Server, top.Session.ID, top.TransactionID}] = start{top.LoginTime, top.TransactionStart}
+		key := transaction{top.Server, top.Session.ID, top.TransactionID}
+		if logins[key].IsZero() {
+			logins[key] = top.LoginTime
 		}
 	}
 	for _, fill := range fills {
@@ -164,12 +164,12 @@ func IdentifyBlockers(fills []GapFill, tops iter.Seq2[sessionhistory.StoredSessi
 			identified := make(map[string]string) // by the ID without a login time
 			for i := range sample.Sessions {
 				top := &sample.Sessions[i]
-				found, ok := known[transaction{sample.Server, top.ID, top.TransactionID}]
-				if !ok || top.Head != sessionhistory.HeadSession {
+				login := logins[transaction{sample.Server, top.ID, top.TransactionID}]
+				if top.Head != sessionhistory.HeadSession || top.TransactionID == 0 || login.IsZero() {
 					continue
 				}
 				reported := top.BlockerID()
-				top.LoginTime, top.TransactionStart = found.login, found.transaction
+				top.LoginTime = login
 				identified[reported] = top.BlockerID()
 			}
 			for i := range sample.Sessions {

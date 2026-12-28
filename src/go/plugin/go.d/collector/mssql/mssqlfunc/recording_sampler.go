@@ -28,8 +28,42 @@ const (
 // SessionSampler reads samples for the session history: what runs, what is blocked, and by whom. It uses the reads and
 // rules of Running Queries, so both agree on who blocks whom.
 type SessionSampler struct {
-	db   *sql.DB
-	jobs agentJobNames
+	db       *sql.DB
+	jobs     agentJobNames
+	blockers knownBlockers
+}
+
+// knownBlockers has the transaction that each session last blocked with, and the login time that it had first. A
+// connection pool logs in again when it hands out a connection, and a .NET TransactionScope keeps its transaction then.
+// Before SQL Server 2022, login times also move when daylight saving time begins or ends.
+type knownBlockers struct {
+	server       sessionhistory.Server
+	transactions map[int]blockerTransaction // by session
+}
+
+type blockerTransaction struct {
+	id    int64
+	login time.Time
+}
+
+// keepLogins gives the sessions at the top of blocking trees the login time that identifies them.
+func (k *knownBlockers) keepLogins(server sessionhistory.Server, rows []*sessionRow, tree blockingTree) {
+	if k.transactions == nil || k.server != server {
+		k.server, k.transactions = server, make(map[int]blockerTransaction)
+	}
+	for _, row := range rows {
+		if row.transactionID == 0 || tree.head(row) != sessionhistory.HeadSession {
+			continue
+		}
+		if known := k.transactions[row.sessionID]; known.id == row.transactionID {
+			row.session.loginTime = known.login
+			continue
+		}
+		k.transactions[row.sessionID] = blockerTransaction{
+			id:    row.transactionID,
+			login: row.session.loginTime,
+		}
+	}
 }
 
 // NewSessionSampler returns a sampler. The server behind an address can change between two statements when db connects
@@ -148,6 +182,7 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 		return fail(err)
 	}
 
+	s.blockers.keepLogins(server.Server, rows, tree)
 	sampled, heads := newSampledSessions(rows, tree)
 	sample := sessionhistory.Sample{
 		Source:          sessionhistory.SourceAgent,
@@ -371,11 +406,10 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 // blockerID identifies a session at the top of a tree.
 func (r *sessionRow) blockerID() string {
 	top := sessionhistory.Session{
-		ID:               r.sessionID,
-		LoginTime:        r.session.loginTime,
-		Head:             sessionhistory.HeadSession,
-		TransactionID:    r.transactionID,
-		TransactionStart: r.transactionStart,
+		ID:            r.sessionID,
+		LoginTime:     r.session.loginTime,
+		Head:          sessionhistory.HeadSession,
+		TransactionID: r.transactionID,
 	}
 	return top.BlockerID()
 }

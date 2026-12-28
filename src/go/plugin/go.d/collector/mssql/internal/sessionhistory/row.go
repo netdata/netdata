@@ -213,23 +213,18 @@ type Session struct {
 	QueryHash        string
 }
 
-// BlockerID identifies the blocker of the tree that has the row at its top. All rows that wait for the blocker store it,
-// so Blocking History can link to them. Users see it in both Functions.
+// BlockerID identifies the blocker of the tree that has the row at its top. All rows that wait for the blocker store
+// it, so Blocking History can link to them. Users see it in both Functions.
 func (s *Session) BlockerID() string {
-	if s.Head != HeadSession {
-		return string(s.Head)
-	}
-	id := fmt.Sprintf("Session %d", s.ID)
-	// A connection pool logs in again whenever it hands out a connection. Inside a .NET TransactionScope the transaction
-	// stays open then. So a transaction older than the login identifies the blocker, and the login does not.
-	reset := !s.TransactionStart.IsZero() && s.TransactionStart.Before(s.LoginTime)
 	switch {
-	case !s.LoginTime.IsZero() && !reset:
-		return fmt.Sprintf("%s (login %s UTC)", id, s.LoginTime.UTC().Format(displayLayout+".000"))
+	case s.Head != HeadSession:
+		return string(s.Head)
+	case !s.LoginTime.IsZero():
+		return fmt.Sprintf("Session %d (login %s UTC)", s.ID, s.LoginTime.UTC().Format(displayLayout+".000"))
 	case s.TransactionID != 0:
-		return fmt.Sprintf("%s (transaction %d)", id, s.TransactionID)
+		return fmt.Sprintf("Session %d (transaction %d)", s.ID, s.TransactionID)
 	default:
-		return id
+		return fmt.Sprintf("Session %d", s.ID)
 	}
 }
 

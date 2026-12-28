@@ -167,7 +167,7 @@ type gapFillResult struct {
 	gaps  []mssqlfunc.ReportGap // of the attempt
 	fills []mssqlfunc.GapFill
 	err   error
-	// storageErr is a problem with the journal. SQL Server was not asked then.
+	// storageErr is a problem with the journal. The gaps stay open, also when SQL Server has answered.
 	storageErr error
 }
 

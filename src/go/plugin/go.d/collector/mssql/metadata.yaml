@@ -2448,8 +2448,9 @@ modules:
             more waiting sessions than the list. The list leaves out what versions of Netdata before this action recorded, and
             `Note` says so.
 
-            A row is one login of a session. An application with a connection pool logs in again each time it takes a connection
-            from the pool, so it can have many rows with the same session number.
+            For a session, a row is one login. An application with a connection pool logs in again each time it takes a connection
+            from the pool, so it can have many rows with the same session number. Reports of SQL Server have no login time. A blocker
+            that only they show has one row for each transaction.
           parameters:
             - id: server
               name: Server
@@ -2546,7 +2547,7 @@ modules:
                 type: timestamp
                 unit: ""
                 visibility: hidden
-                description: "When the blocker logged in."
+                description: "When the blocker logged in. A connection pool can log in again during a transaction. Then this is the first login that a sample found."
               - name: Client Address
                 type: string
                 unit: ""
@@ -2837,7 +2838,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_ROOT_BLOCKER`: for a blocked session, the blocker at the top of the chain, the same as `Row ID` in Blocking History. For example, `Session 63 (login 2026-12-01 08:55:28.863 UTC)`, `Session 63 (transaction 4711)` when the login time is not known or a connection pool changed it during the transaction, or `circle` for sessions that wait for each other. For the blocker itself, `this session`. Empty in rows stored by earlier versions."
+                description: "Field `MSSQL_ROOT_BLOCKER`: for a blocked session, the blocker at the top of the chain, the same as `Row ID` in Blocking History. For example, `Session 63 (login 2026-12-01 08:55:28.863 UTC)`, `Session 63 (transaction 4711)` when only reports of SQL Server show the blocker, or `circle` for sessions that wait for each other. For the blocker itself, `this session`. Empty in rows stored by earlier versions."
               - name: Root Blocker Host
                 type: string
                 unit: ""

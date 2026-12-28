@@ -163,27 +163,12 @@ func TestSession_BlockerID(t *testing.T) {
 	}{
 		"a session": {
 			top: Session{
-				ID:               51,
-				Head:             HeadSession,
-				LoginTime:        login.In(time.FixedZone("", 3600)),
-				TransactionID:    7,
-				TransactionStart: login,
+				ID:            51,
+				Head:          HeadSession,
+				LoginTime:     login.In(time.FixedZone("", 3600)),
+				TransactionID: 7,
 			},
 			want: "Session 51 (login 2026-12-01 11:00:00.456 UTC)",
-		},
-		"a session that holds a lock without a transaction": {
-			top:  Session{ID: 51, Head: HeadSession, LoginTime: login},
-			want: "Session 51 (login 2026-12-01 11:00:00.456 UTC)",
-		},
-		"a connection pool logged in again and kept the transaction": {
-			top: Session{
-				ID:               51,
-				Head:             HeadSession,
-				LoginTime:        login,
-				TransactionID:    7,
-				TransactionStart: login.Add(-time.Second),
-			},
-			want: "Session 51 (transaction 7)",
 		},
 		"a report has no login time": {
 			top:  Session{ID: 51, Head: HeadSession, TransactionID: 7},

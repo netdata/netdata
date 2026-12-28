@@ -490,8 +490,8 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 			host:        "web",
 			login:       "shop",
 		}
-		row.transactionID = int64(row.sessionID) * 100 // as in the reports of waits
-		row.transactionStart = firstLogin
+		row.transactionID = int64(row.sessionID) * 100               // as in the reports of waits
+		row.transactionStart = firstLogin.Add(-7 * time.Millisecond) // often before the login, on real servers
 		for _, f := range change {
 			f(row)
 		}
@@ -540,13 +540,12 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 		// A .NET TransactionScope takes the connection from the pool for each command, and the transaction stays open.
 		"a connection pool uses the connection again in the same transaction": {
 			samples: []sample{
-				{at: -950, rows: []*sessionRow{blocking(nextLogin), waiting(61, 51)}},
-				{at: -940, rows: []*sessionRow{
-					blocking(func(row *sessionRow) { row.session.loginTime = secondLogin.Add(time.Second) }),
-					waiting(62, 51),
-				}},
+				{at: -950, rows: []*sessionRow{blocking(), waiting(61, 51)}},
+				{at: -940},
+				{at: -930, rows: []*sessionRow{blocking(nextLogin), waiting(62, 51)}},
+				{at: -920, rows: []*sessionRow{blocking(nextTransaction, nextLogin), waiting(63, 51)}},
 			},
-			want: []string{"Session 51 at -950: 61 62"},
+			want: []string{"Session 51 at -950: 61 62", "Session 51 at -920: 63"},
 		},
 		// A step of a SQL Server Agent job has the ID of the job until the login can read its name.
 		"the application gets another name": {
@@ -630,9 +629,15 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 				recorder, err := store.Record(t.Context(), "prod", sessionhistory.DefaultPolicy())
 				require.NoError(t, err)
 				defer recorder.Release(t.Context())
+				instance := sessionhistory.Server{
+					Name:  server.name,
+					Start: serverClock(start, server.restarted).Format(serverStartLayout),
+				}
+				var blockers knownBlockers
 				for i, sample := range test.samples {
 					tree, err := linkBlockingTree(t.Context(), sample.rows)
 					require.NoError(t, err)
+					blockers.keepLogins(instance, sample.rows, tree)
 					sampled, heads := newSampledSessions(sample.rows, tree)
 					sessions := make([]sessionhistory.Session, len(sampled))
 					for j := range sampled {
@@ -642,12 +647,9 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 						}
 					}
 					require.NoError(t, recorder.AddSample(t.Context(), sessionhistory.Sample{
-						ID:     strconv.Itoa(i),
-						Source: sessionhistory.SourceAgent,
-						Server: sessionhistory.Server{
-							Name:  server.name,
-							Start: serverClock(start, server.restarted).Format(serverStartLayout),
-						},
+						ID:              strconv.Itoa(i),
+						Source:          sessionhistory.SourceAgent,
+						Server:          instance,
 						Time:            agentClock(start, sample.at),
 						ServerTime:      serverClock(start, sample.at),
 						Interval:        10 * time.Second,

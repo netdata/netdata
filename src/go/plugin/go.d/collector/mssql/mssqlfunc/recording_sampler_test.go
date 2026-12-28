@@ -207,6 +207,66 @@ func TestSessionSampler_Read(t *testing.T) {
 	}
 }
 
+// A connection pool logs in again when it hands out a connection, and a .NET TransactionScope keeps its transaction then.
+func TestSessionSampler_SameBlocker(t *testing.T) {
+	type use struct {
+		login       time.Time // local, without a time zone
+		transaction int64
+		restarted   bool // SQL Server, since the last sample
+		blocks      bool
+	}
+	login := localAgo(time.Hour)
+	db, mock := newMockDB(t)
+	sampler := NewSessionSampler(db)
+	started := localAgo(2 * time.Hour)
+	var got []string
+	for _, u := range []use{
+		{login: login, transaction: 7, blocks: true},
+		{login: login.Add(time.Minute), transaction: 7},
+		{login: login.Add(2 * time.Minute), transaction: 7, blocks: true},
+		{login: login.Add(2 * time.Minute), transaction: 8, blocks: true},
+		{login: login.Add(2 * time.Minute), transaction: 9, blocks: true},
+		{login: login.Add(3 * time.Minute), transaction: 9, restarted: true, blocks: true},
+	} {
+		if u.restarted {
+			started = started.Add(time.Hour)
+		}
+		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(9, [][]driver.Value{
+			{serverNow.UTC(), `HOST\SQL`, started, "16.0.1.1", 3, 20, 1, 0, 0},
+		}))
+		waiter := fixtureRequest{
+			id:      51,
+			status:  "suspended",
+			command: "UPDATE",
+		}
+		if u.blocks {
+			waiter.blockedBy, waiter.waitType, waiter.waitMs = 50, "LCK_M_X", 1000
+		}
+		request, blocker := waiter.values(), fixtureSession(50, true, "app50", 1)
+		request[24], blocker[6], blocker[13] = u.login, u.login, u.login
+		mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, [][]driver.Value{request}))
+		mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, [][]driver.Value{
+			{50, serverNow.Add(-time.Hour), u.login, u.transaction},
+		}))
+		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, [][]driver.Value{
+			blocker,
+			fixtureSession(51, true, "app51", 1),
+		}))
+		expectSampledDetails(mock)
+
+		_, sessions, err := sampler.Read(t.Context())
+		require.NoError(t, err)
+		if !u.blocks {
+			continue
+		}
+		require.Len(t, sessions, 2)
+		require.Equal(t, 50, sessions[0].ID)
+		assert.Equal(t, sessions[0].BlockerID(), sessions[1].RootBlocker)
+		got = append(got, fmt.Sprintf("%d after %v", u.transaction, sessions[0].LoginTime.Sub(login.UTC())))
+	}
+	assert.Equal(t, []string{"7 after 0s", "7 after 0s", "8 after 2m0s", "9 after 2m0s", "9 after 3m0s"}, got)
+}
+
 func TestSessionSampler_WorkerActivity(t *testing.T) {
 	parallel := fixtureRequest{
 		id:       70,
