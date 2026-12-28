@@ -6,7 +6,8 @@ native packages reject the option.
 
 The source build installs two executables in `plugins.d`. The long-running `java.plugin` receives metrics and publishes
 charts. It lists Java processes without privileges when it starts and every minute after that. Only for a load it invokes
-`nd-java-monitor` through the fixed `ndsudo` command `java-attach-v2`. Metric collection runs every second.
+`nd-java-monitor` through the fixed `ndsudo` command `java-attach-v2`, and only for a check before a job shows the launch
+option through `java-check-v2`. Metric collection runs every second.
 
 The private bundle lives under `usr/share/netdata/java`.
 
@@ -25,7 +26,7 @@ The private bundle lives under `usr/share/netdata/java`.
 The source installer must run as root to set up privileges. It grants `java.plugin` the file capability
 `cap_net_bind_service=p`, which needs `setcap` from the `libcap` tools. The plugin receives the exports on the reserved
 port 338 of `127.0.0.1`, so that no ordinary account can open it while Netdata is stopped. Without the capability, the
-plugin starts and lists JVMs, but jobs with `load: runtime` fail.
+plugin starts and lists JVMs, but jobs with `load: startup` or `load: runtime` fail.
 
 Use a root-owned installation prefix. The helper and every directory above it must be free of symlinks and group or other
 write access.
@@ -57,8 +58,9 @@ dependencies. No host Java or Maven installation is needed.
 
 The plugin maintainers own updates to these inputs. For each change, verify the upstream release and digest, update
 [the recipe](build-bundle.cmake), the [extension POM](../../src/collectors/java.plugin/extension/pom.xml) and the
-helper's version checks together. Version the helper commands together with their protocol. Recheck all of the
-following.
+helper's version checks together. Add the version of a new agent to `supportedInstrumentation` in
+[the receiver](../../src/go/plugin/java/internal/ingest/http.go) and keep the old ones, because running JVMs keep their
+agent. Version the helper commands together with their protocol. Recheck all of the following.
 
 - Compare the generated files from clean and incremental builds. Check that removing a class or service descriptor also
   removes it from the JAR.
