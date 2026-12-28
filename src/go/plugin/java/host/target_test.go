@@ -258,9 +258,10 @@ func TestJVMsAreCountedPerApplication(t *testing.T) {
 
 func TestMissingJobIsNamedWithAllFields(t *testing.T) {
 	for want, app := range map[string]jvm.Application{
-		`job checkout@shop with application "checkout", service "shop" and`:            {Name: "checkout", Service: "shop"},
-		`job checkout@~alice with application "checkout", account "alice" and`:         {Name: "checkout", Account: "alice"},
-		`job a_b@shop_eu with application "a.b", service "shop:eu" and load "runtime"`: {Name: "a.b", Service: "shop:eu"},
+		`job checkout@shop with application "checkout", service "shop" and`:               {Name: "checkout", Service: "shop"},
+		`job checkout@~alice with application "checkout", account "alice" and`:            {Name: "checkout", Account: "alice"},
+		`job a_b@shop_eu with application "a.b", service "shop:eu" and load "runtime"`:    {Name: "a.b", Service: "shop:eu"},
+		`job checkout@shop_x2dapi with application "checkout", service "shop\x2dapi" and`: {Name: "checkout", Service: `shop\x2dapi`},
 	} {
 		assert.Contains(t, detailNoJob(app), want)
 	}

@@ -137,13 +137,14 @@ func (a assessment) withExport(app ingest.Application) assessment {
 }
 
 // detailNoJob names the job to add. An eligible JVM always has an application name.
+// Users copy the values, so a backslash in the name of a service must not be escaped.
 func detailNoJob(app jvm.Application) string {
 	owner, name := "service", app.Service
 	if app.Service == "" {
 		owner, name = "account", app.Account
 	}
 	return fmt.Sprintf("No running job. To monitor the application, add or enable the job %s "+
-		"with application %q, %s %q and load %q.", app.JobName(), app.Name, owner, name, LoadRuntime)
+		`with application "%s", %s "%s" and load "%s".`, app.JobName(), app.Name, owner, name, LoadRuntime)
 }
 
 // JVMs counts each JVM of one application in exactly one state.
