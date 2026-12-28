@@ -111,16 +111,17 @@ the certificate must be in PEM or DER format with a `.crt` extension.
 
 ## Using custom certificates on Windows
 
-The Netdata Cloud connection (claiming and ACLK) and `go.d.plugin` (jobs without `tls_ca`) trust the Windows
-certificate stores. To make a custom CA available to the Windows service, import it into **Local Computer → Trusted Root
+The Netdata Cloud connection (claiming and ACLK), streaming connections to a parent and `go.d.plugin` (jobs without
+`tls_ca`) trust the Windows certificate stores. To make a custom CA available to the Windows service, import it into **Local Computer → Trusted Root
 Certification Authorities**. For an interactive agent running as the current user, import it into **Current User
 → Trusted Root Certification Authorities**. Use the Certificates MMC snap-in (`certlm.msc` for the local
 computer store or `certmgr.msc` for the current user store), or import the certificate with the Windows
 certificate-management tools.
 
-Streaming connections to a parent use OpenSSL's CA file and directory settings instead of the Windows stores.
-Exporting connections do not load the Windows stores either.
-Configure `[stream]` `CAfile` or `CApath` in `stream.conf` to trust a private CA for streaming. For example:
+Exporting connections do not load the Windows stores.
+
+For streaming, you can also trust a private CA without importing it: set `[stream]` `CAfile` or `CApath` in
+`stream.conf`. It is used in addition to the Windows stores. For example:
 
 ```ini
 [stream]
@@ -128,8 +129,8 @@ CAfile = C:\path\to\custom-ca.pem
 ```
 
 Certificates previously installed only in Netdata's bundled MSYS2 CA directory are no longer used. When
-upgrading, import the ones used for Netdata Cloud and collectors into the Windows Trusted Root store, and point
-`[stream]` `CAfile`/`CApath` at the ones used for streaming.
+upgrading, import them into the Windows Trusted Root store. For streaming, you can point `[stream]`
+`CAfile`/`CApath` at them instead.
 
 Keep in mind:
 

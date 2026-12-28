@@ -306,6 +306,13 @@ static bool send_curl_request(const char *machine_guid, const char *hostname, co
 
     if(trusted_key_file)
         CURL_SETOPT_OR_RETURN(CURLOPT_CAINFO, trusted_key_file);
+#if defined(OS_WINDOWS)
+    else {
+        // no CA bundle is shipped on Windows: trust the Windows certificate stores, like ACLK does
+        CURL_SETOPT_OR_RETURN(CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+        CURL_SETOPT_OR_RETURN(CURLOPT_PROXY_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+    }
+#endif
 
     // Proxy configuration
     if (proxy) {

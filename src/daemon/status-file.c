@@ -78,9 +78,10 @@ void daemon_status_file_periodic_update(void) {
     static bool triggered1, triggered5, triggered10;
 
     double free_mem = os_system_memory_available_percent(os_system_memory_cached(OS_SYSTEM_MEMORY_MAX_AGE_UT));
-    bool save_again = status_threshold_trigger_smaller(&triggered1, 1.0, 1.0, free_mem);
-    save_again |= status_threshold_trigger_smaller(&triggered5, 5.0, 1.0, free_mem);
-    save_again |= status_threshold_trigger_smaller(&triggered10, 10.0, 1.0, free_mem);
+    bool save_again =
+        status_threshold_trigger_smaller(&triggered1, 1.0, 1.0, free_mem) ||
+        status_threshold_trigger_smaller(&triggered5, 5.0, 1.0, free_mem) ||
+        status_threshold_trigger_smaller(&triggered10, 10.0, 1.0, free_mem);
     usec_t mt = now_monotonic_usec();
 
     if (!initialized) {
@@ -90,7 +91,11 @@ void daemon_status_file_periodic_update(void) {
 
     if ((mt - last_update_mt) >= save_every_ut || save_again) {
         daemon_status_file_update_status(DAEMON_STATUS_NONE);
+#if defined(OS_WINDOWS)
         last_update_mt = mt;
+#else
+        last_update_mt += save_every_ut;
+#endif
     }
 }
 
@@ -1346,6 +1351,12 @@ static void post_status_file(struct post_status_file_thread_data *d) {
 
     // Prevent signal-based timeouts which can cause issues on Windows/MSYS2
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+#if defined(OS_WINDOWS)
+    // no CA bundle is shipped on Windows: trust the Windows certificate stores
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+    curl_easy_setopt(curl, CURLOPT_PROXY_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA);
+#endif
 
     struct curl_slist *headers = NULL;
     headers = curl_slist_append(headers, "Content-Type: application/json");
