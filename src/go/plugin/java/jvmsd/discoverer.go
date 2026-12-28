@@ -6,14 +6,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
-	"github.com/netdata/netdata/go/plugins/plugin/java/host"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
 const (
@@ -87,10 +84,6 @@ func (d *discoverer) Test(ctx context.Context) error {
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
 	}
-	for _, known := range []error{jvm.ErrHidden, jvm.ErrTooMany, host.ErrStopped} {
-		if errors.Is(err, known) {
-			return dyncfg.NewPublicError(known.Error(), err)
-		}
-	}
-	return dyncfg.NewPublicError("cannot list the Java processes, the log of Netdata has the reason", err)
+	// The Java applications table shows the same reason.
+	return dyncfg.NewPublicError(err.Error(), err)
 }

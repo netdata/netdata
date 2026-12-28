@@ -8,7 +8,6 @@ package jvm
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -46,9 +45,6 @@ const tick = time.Second / 100
 
 // ErrHidden reports a procfs that hides the processes of other accounts.
 var ErrHidden = errors.New("the Netdata account cannot see other processes, /proc is mounted with hidepid")
-
-// ErrTooMany reports a list that would exceed its limit.
-var ErrTooMany = fmt.Errorf("more than %d Java processes", maxProcesses)
 
 // Process is one JVM.
 type Process struct {
@@ -109,7 +105,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 				continue
 			}
 			if len(processes) == maxProcesses {
-				return nil, ErrTooMany
+				return nil, errors.New("more than 2048 Java processes")
 			}
 			processes = append(processes, *p)
 		}

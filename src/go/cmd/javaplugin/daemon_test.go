@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -208,7 +209,10 @@ func TestDaemonDiscoversByDefault(t *testing.T) {
 	status, answer := d.call(t, "test", "config "+pipelineID+" test", form)
 	if status != "200" {
 		require.Equal(t, "422", status)
-		require.Contains(t, answer, "/proc is mounted with hidepid")
+		_, list := d.call(t, "list", "java:applications")
+		var unavailable struct{ ErrorMessage string }
+		require.NoError(t, json.Unmarshal([]byte(list), &unavailable))
+		require.Contains(t, answer, unavailable.ErrorMessage, "Test and Function give the same reason")
 	}
 }
 
