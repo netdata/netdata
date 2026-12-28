@@ -86,6 +86,16 @@ func keepsInitRetry(err error) bool {
 	return collectorapi.ClassifyLifecycleError(err) == collectorapi.LifecycleErrorTemporary
 }
 
+// logDetectionFailure logs why init or check failed. After a cancellation nobody uses the result: the job manager
+// told the job to stop, and itself reports a detection that took too long.
+func logDetectionFailure(ctx context.Context, log *logger.Logger, stage string, err error) {
+	if ctx.Err() != nil {
+		log.Infof("%s canceled: %v", stage, err)
+		return
+	}
+	log.Errorf("%s failed: %v", stage, err)
+}
+
 func sanitizeLifecycleError(sanitize func(error) error, err error) (sanitized error) {
 	if err == nil || sanitize == nil {
 		return err

@@ -732,6 +732,49 @@ func TestPendingStoreActivationRequiresExactPublishedVersion(t *testing.T) {
 	require.True(t, controller.pendingVersion(config.ExposedKey(), secondVersion))
 }
 
+// A pending activation that ends with its run is no failure.
+func TestPendingStoreActivationReportsOnlyFailures(t *testing.T) {
+	failure := errors.New("retry command failed")
+	for name, test := range map[string]struct {
+		err      error
+		reported int
+	}{
+		"run is stopping":         {err: &lifecycle.StoppingRejection{Generation: 1}},
+		"run retires":             {err: jobmgr.ErrProcessAttemptRetired},
+		"process stops":           {err: jobmgr.ErrProcessAttemptStopped},
+		"another run is stopping": {err: &lifecycle.StoppingRejection{Generation: 2}, reported: 1},
+		"process stops and another failure": {
+			err: errors.Join(jobmgr.ErrProcessAttemptStopped, failure), reported: 1,
+		},
+		"failure": {err: failure, reported: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			controller, _ := newSecretControllerTestHarness(t, nil)
+			require.EqualValues(t, 1, controller.epoch)
+			diagnostics := &secretRecordingDiagnosticObserver{}
+			controller.diagnostics = diagnostics
+			controller.mu.Lock()
+			controller.commands = failingPendingRetryCommands{err: test.err}
+			controller.mu.Unlock()
+			config := secretTestConfig(confgroup.TypeDyncfg, "value")
+			version, err := controller.allocateDesiredVersion()
+			require.NoError(t, err)
+			controller.retainPending(config, version, nil)
+			controller.mu.Lock()
+			state := controller.pending[config.ExposedKey()]
+			controller.mu.Unlock()
+
+			controller.pendingLoop(config.ExposedKey(), state)
+
+			require.Equal(
+				t,
+				test.reported,
+				countSecretDiagnostics(diagnostics.snapshot(), "secret Store pending retry failed"),
+			)
+		})
+	}
+}
+
 type failingPendingRetryCommands struct {
 	err error
 }

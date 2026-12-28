@@ -385,7 +385,7 @@ func TestGenerationOutputGateAbortsLateTransactionWithoutPoisoningFrameOwner(t *
 			events: &events,
 		},
 	)
-	require.ErrorIs(t, err, errGenerationOutputFenced)
+	require.ErrorIs(t, err, jobruntime.ErrOutputFenced)
 	require.Equal(t, []string{"abort"}, events)
 	require.False(t, owner.Census().Poisoned)
 	require.Empty(t, output.Bytes())

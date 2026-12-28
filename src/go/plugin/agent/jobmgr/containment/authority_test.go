@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -624,6 +626,119 @@ func TestAuthorityContainedAdmittedTerminalErrorQuarantinesOnRelease(t *testing.
 	require.ErrorIs(t, err, jobmgr.ErrProcessAttemptQuarantined)
 }
 
+// The process stop cuts every attempt, so the cut itself is no error. A worker that does not stop is one.
+func TestAuthorityShutdownReportsOnlyRetainedAttempts(t *testing.T) {
+	type event struct {
+		After    time.Duration
+		Name     string
+		Level    jobmgr.DiagnosticLevel
+		Resource string
+	}
+	contained := func(resource string) event {
+		return event{0, "job manager attempt contained", jobmgr.DiagnosticInfo, resource}
+	}
+	released := func(after time.Duration, resource string) event {
+		return event{after, "job manager contained attempt released", jobmgr.DiagnosticInfo, resource}
+	}
+	retained := func(after time.Duration, resources ...string) []event {
+		events := []event{{after, "job manager process retained attempts", jobmgr.DiagnosticError, ""}}
+		for _, resource := range resources {
+			events = append(
+				events,
+				event{after, "job manager process retained attempt", jobmgr.DiagnosticError, resource},
+			)
+		}
+		return events
+	}
+	const quick, inTime, late = time.Millisecond, ShutdownGrace - time.Second, ShutdownGrace + time.Second
+
+	for name, test := range map[string]struct {
+		stops  map[string]time.Duration
+		cut    bool
+		budget time.Duration
+		err    error
+		events []event
+	}{
+		"no workers": {budget: time.Minute},
+		"workers stop in time": {
+			stops: map[string]time.Duration{"a": quick, "b": inTime}, budget: time.Minute,
+			events: []event{contained("a"), contained("b"), released(quick, "a"), released(inTime, "b")},
+		},
+		"one worker stops late": {
+			stops: map[string]time.Duration{"a": quick, "b": late}, budget: time.Minute,
+			events: slices.Concat(
+				[]event{contained("a"), contained("b"), released(quick, "a")},
+				retained(ShutdownGrace, "b"),
+				[]event{released(late, "b")},
+			),
+		},
+		"worker cut before the stop does not stop": {
+			stops: map[string]time.Duration{"a": late}, cut: true, budget: time.Minute,
+			events: slices.Concat(
+				[]event{contained("a")},
+				retained(ShutdownGrace, "a"),
+				[]event{released(late, "a")},
+			),
+		},
+		"budget ends before the grace": {
+			stops: map[string]time.Duration{"a": late}, budget: time.Second, err: context.DeadlineExceeded,
+			events: slices.Concat(
+				[]event{contained("a")},
+				retained(time.Second, "a"),
+				[]event{released(late, "a")},
+			),
+		},
+		"budget ends after the grace": {
+			stops: map[string]time.Duration{"a": 2 * late}, budget: late, err: context.DeadlineExceeded,
+			events: slices.Concat(
+				[]event{contained("a")},
+				retained(ShutdownGrace, "a"),
+				[]event{released(2*late, "a")},
+			),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				diagnostics := &recordingAttemptDiagnostics{}
+				authority := newTestAuthority(t, time.Hour, time.Second, diagnostics)
+				for _, resource := range slices.Sorted(maps.Keys(test.stops)) {
+					_, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
+						Identity: testIdentity(jobmgr.ProcessAttemptJobRuntime, resource, resource),
+						Target:   1,
+						Work: func(ctx context.Context, admission jobmgr.ProcessAttemptAdmission) error {
+							if err := admission.Admit(); err != nil {
+								return err
+							}
+							<-ctx.Done()
+							time.Sleep(test.stops[resource])
+							return nil
+						},
+					})
+					require.NoError(t, err)
+				}
+				synctest.Wait()
+				start := time.Now()
+				if test.cut {
+					authority.CutTarget(1)
+				}
+
+				ctx, cancel := context.WithTimeout(t.Context(), test.budget)
+				defer cancel()
+				require.ErrorIs(t, authority.Shutdown(ctx), test.err)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+
+				var events []event
+				for i, e := range diagnostics.Snapshot() {
+					events = append(events, event{diagnostics.at(i).Sub(start), e.Name, e.Level, e.Resource})
+				}
+				require.Equal(t, test.events, events)
+				require.Equal(t, Census{}, authority.Census())
+			})
+		})
+	}
+}
+
 func TestAuthorityShutdownReportsBoundedRetainedSample(t *testing.T) {
 	diagnostics := &recordingAttemptDiagnostics{}
 	authority := newTestAuthority(t, time.Second, 10*time.Millisecond, diagnostics)
@@ -666,7 +781,7 @@ func TestAuthorityShutdownReportsBoundedRetainedSample(t *testing.T) {
 	}
 	require.NotNil(t, aggregate)
 	require.EqualValues(t, 12, aggregate.Count)
-	require.LessOrEqual(t, samples, MaximumDiagnosticIdentitySample)
+	require.Equal(t, MaximumDiagnosticIdentitySample, samples)
 
 	for _, release := range releases {
 		close(release)
@@ -680,6 +795,7 @@ func TestAuthorityShutdownReportsBoundedRetainedSample(t *testing.T) {
 func TestAuthorityProductionPolicyIsFixed(t *testing.T) {
 	require.Equal(t, 2*time.Minute, DefaultFuse)
 	require.Equal(t, 2*time.Second, DefaultSupersessionGrace)
+	require.Equal(t, 2*time.Second, ShutdownGrace)
 }
 
 func newTestAuthority(
@@ -716,12 +832,21 @@ func testIdentity(
 type recordingAttemptDiagnostics struct {
 	mu     sync.Mutex
 	events []jobmgr.DiagnosticEvent
+	times  []time.Time
 }
 
 func (rad *recordingAttemptDiagnostics) ObserveDiagnostic(event jobmgr.DiagnosticEvent) {
 	rad.mu.Lock()
 	rad.events = append(rad.events, event)
+	rad.times = append(rad.times, time.Now())
 	rad.mu.Unlock()
+}
+
+// at returns when the event with this index was observed.
+func (rad *recordingAttemptDiagnostics) at(index int) time.Time {
+	rad.mu.Lock()
+	defer rad.mu.Unlock()
+	return rad.times[index]
 }
 
 func (rad *recordingAttemptDiagnostics) Snapshot() []jobmgr.DiagnosticEvent {

@@ -470,6 +470,13 @@ func (pso *PreparedStoreOperation) publish(result storeOperationResult) error {
 	return nil
 }
 
+// failure returns the error of a ready operation without consuming its result.
+func (pso *PreparedStoreOperation) failure() error {
+	pso.mu.Lock()
+	defer pso.mu.Unlock()
+	return pso.result.err
+}
+
 func (pso *PreparedStoreOperation) take() (storeOperationResult, error) {
 	if pso == nil {
 		return storeOperationResult{}, errors.New("jobmgr secrets: nil Store operation")

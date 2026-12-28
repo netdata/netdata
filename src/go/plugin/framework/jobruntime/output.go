@@ -9,6 +9,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 )
 
+// ErrOutputFenced reports that the output of a job is closed because the job was told to stop. A collection that is
+// still running then loses its output, which is no failure of the job.
+var ErrOutputFenced = errors.New("job output: generation output is fenced")
+
+// outputDropped reports whether an output commit failed only because the job was told to stop.
+func outputDropped(err error) bool { return cancellationOnly(err, ErrOutputFenced) }
+
 type outputPoisoner interface {
 	PoisonOutput(error)
 }

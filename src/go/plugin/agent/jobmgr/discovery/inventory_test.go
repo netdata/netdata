@@ -226,6 +226,8 @@ func TestInventoryIndexDeliveryFailureRetainsOrderedSnapshots(t *testing.T) {
 				planned = append(planned, batch.Observations...)
 				return jobmgr.WorkPlan{}, nil
 			})
+			diagnostics := &inventoryTestDiagnostics{}
+			index.diagnostics = diagnostics
 			config := inventoryTestConfig("job", confgroup.TypeUser, "source")
 			group := &confgroup.Group{
 				Source:  "source",
@@ -236,8 +238,10 @@ func TestInventoryIndexDeliveryFailureRetainsOrderedSnapshots(t *testing.T) {
 			err := index.Apply(t.Context(), []*confgroup.Group{{Source: "source"}})
 			if test.fatal {
 				require.ErrorIs(t, err, test.err)
+				require.Len(t, diagnostics.events, 1)
 			} else {
 				require.NoError(t, err)
+				require.Empty(t, diagnostics.events)
 			}
 			fail = false
 			require.NoError(t, index.Apply(t.Context(), []*confgroup.Group{group}))
@@ -403,6 +407,12 @@ func inventoryTestConfig(name, sourceType, source string) confgroup.Config {
 		SetProvider("test").
 		SetSourceType(sourceType).
 		SetSource(source)
+}
+
+type inventoryTestDiagnostics struct{ events []jobmgr.DiagnosticEvent }
+
+func (d *inventoryTestDiagnostics) ObserveDiagnostic(event jobmgr.DiagnosticEvent) {
+	d.events = append(d.events, event)
 }
 
 type inventoryTestCommands func(context.Context, jobmgr.Request, jobmgr.WorkPlan) error
