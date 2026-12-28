@@ -69,8 +69,8 @@ modules:
         limits:
           description: |
             One host can monitor up to six JVMs with up to 16 observed pools per JVM. All jobs share this
-            limit, and possible prior loads count toward it. Netdata loads no agent on a host with more
-            than 2,048 Java processes.
+            limit, and possible prior loads count toward it. On a host with more than 2,048 Java processes,
+            Netdata loads no agent, and new applications get no job.
 
             Netdata creates jobs for at most 100 applications of one account. You can add jobs for the others.
 
@@ -176,6 +176,14 @@ modules:
             :::caution
             This also covers applications that start later and that nobody has seen yet.
             :::
+
+            - Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes
+              nothing, and Netdata reports no error.
+            - Use only one rule, and write exceptions into its value of `load`. If several rules match an
+              application, Netdata uses any one of them.
+            - Change the service discovery `jvm` instead of adding a second one. With two, the jobs can stay on
+              `never`.
+            - Netdata loads the agent into at most six JVMs of a host, whatever the rule says.
 
             Jobs that you have edited, and jobs from `java/java.conf`, keep their own setting. An edited job
             with `load: never` is therefore an exception, too.

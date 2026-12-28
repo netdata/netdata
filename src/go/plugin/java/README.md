@@ -79,7 +79,14 @@ the stock file to `java/sd/jvm.conf` in the Agent configuration directory. Repla
 ```
 
 This also covers applications that start later and that nobody has seen yet. The exceptions also apply to new versions.
-Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule.
+Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule. Netdata loads the agent
+into at most six JVMs of a host, whatever the rule says.
+
+- Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and
+  Netdata reports no error.
+- Use only one rule, and write exceptions into its value of `load`. If several rules match an application, Netdata uses
+  any one of them.
+- Change the pipeline `jvm` instead of adding a second one. With two, the jobs can stay on `never`.
 
 A job from [`java/java.conf`](config/java/java.conf) replaces the discovered job of the same application. This file
 contains only commented examples. To create no jobs, disable the pipeline or set `disabled: yes` in its file. Jobs from
