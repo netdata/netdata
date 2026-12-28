@@ -24,10 +24,11 @@ Without a job that may load the agent, the host part only lists JVMs. It never u
 ## One job for each application
 
 An application is a JAR file name without version, together with the systemd service that runs it, or the account
-outside a service. All JVMs with the same three values belong to one job. The [jvm package](internal/jvm/application.go)
-derives them from `/proc` and the local account file, never from what a JVM reports. It keeps a part of the name that is
-not clearly a version, because one opt-in must not cover another application. A JVM without a known JAR never matches a
-job.
+outside a service. All JVMs with the same values belong to one job. In a service the account does not count: where cron
+jobs run in `cron.service`, `orders@cron` covers the `orders.jar` of every account that starts it from its crontab. The
+[jvm package](internal/jvm/application.go) derives the values from `/proc` and the local account file, never from what a
+JVM reports. It keeps a part of the name that is not clearly a version, because one opt-in must not cover another
+application. A JVM without a known JAR never matches a job.
 
 The job name follows from these values: `<application>@<service>` or `<application>@~<account>`. A job with another name
 is refused. Applications whose values differ only in characters that a job name cannot hold, such as `a.b` and `a_b`,

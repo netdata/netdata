@@ -181,6 +181,8 @@ modules:
               detailed_description: |
                 All instances of a template unit, such as `shop@1.service` and `shop@2.service`, belong to one job.
                 The same JAR file in two different services needs two jobs.
+                The job covers the JAR file for every account that runs it in this service. For example, where cron
+                jobs run in `cron.service`, a job for `cron` covers all accounts that start the file from their crontab.
               required: false
               default_value: ""
             - name: account
