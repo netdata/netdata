@@ -178,7 +178,7 @@ const (
 // waitsOfQueryLink opens this Function for one query. It keeps the application filter.
 var waitsOfQueryLink = funcapi.RowLink{
 	Name:     "Waits of This Query",
-	Help:     "Show what this query waited for over time",
+	Help:     "Show what this query waited for",
 	Function: queryWaitsFunction,
 	Selections: []funcapi.RowLinkSelection{
 		{
@@ -491,7 +491,7 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 		))
 	}
 	return append(columns, column(
-		keyColumnMeta("Row ID", "What the row is about, also the ID of its bars in the chart"),
+		keyColumnMeta("Row ID", "What the row is about. The data for a chart has the same ID."),
 		false,
 		func(row *waitRow) any { return row.id },
 	))

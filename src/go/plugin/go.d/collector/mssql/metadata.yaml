@@ -65,7 +65,7 @@ modules:
           | How does SQL Server run a query, and which operators cost the most? | `query-plan`, from the plans in Query Store |
           | Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
           | What runs now, and which session blocks which? | `running-queries` |
-          | Which queries did the sessions run in a timeframe, what did they wait for, and when? | `query-waits`, when `functions.session_history.enabled` is on |
+          | Which queries did the sessions run in a timeframe, and what did they wait for? | `query-waits`, when `functions.session_history.enabled` is on |
           | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
           | Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
@@ -972,16 +972,10 @@ modules:
               job has started.
           - error: "Query Waits or Blocking History shows `Not recorded` rows"
             cause: |
-              The `Note` explains what is missing and, in Blocking History, which reports were available for the interval.
-              The reports have only lock waits, so Query Waits never uses them.
+              There are no samples for this time. The `Note` explains what is missing. The causes in both Functions are:
 
-              - The 200-row limit left out some blockers, or part of a sample is no longer stored.
               - The Agent or the job did not run, or the sample failed.
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
-              - The Extended Events session does not exist, does not run, or started after that time.
-              - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
-              - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
-                filter or has dropped events, or its files or the stored history have reached their limits.
               - The history could not be written, for example because the disk was full. The Netdata log has the reason.
                 Recording goes on by itself when there is free space.
               - A file of the history was damaged, for example by a power failure. Netdata goes on without the samples in
@@ -989,9 +983,23 @@ modules:
               - Netdata cannot read a file of the history, for example because of its permissions. Its log names the
                 file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
                 than `functions.session_history.retention.max_duration`.
+
+              Blocking History can fill such a time with lock waits that SQL Server reported, and its `Note` says which
+              reports were available. These causes are only there:
+
+              - The Extended Events session does not exist, does not run, or started after that time.
+              - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
+              - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
+                filter or has dropped events, or its files or the stored history have reached their limits.
+              - There are samples, but the 200-row limit left out some blockers, or part of a sample is no longer stored.
             fix: |
-              Follow [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so
-              that later gaps are filled. A past time cannot be filled when SQL Server wrote no reports.
+              Keep the Agent and the job running, and set `functions.session_history.retention.max_size` and
+              `functions.session_history.retention.max_duration` high enough for the time that you want to look back.
+              Nothing fills a gap in Query Waits.
+
+              For Blocking History, also follow
+              [Record blocked processes while Netdata is down](#record-blocked-processes-while-netdata-is-down), so that
+              it can show the lock waits of later gaps. A past time cannot be filled when SQL Server wrote no reports.
           - error: "`error-info not enabled: The event session netdata_errors was not found. The event session system_health was not found.`"
             when: |
               Opening `error-info` in the dashboard; the response is HTTP 503. The message gives the reason for each
@@ -1041,7 +1049,7 @@ modules:
         errors of the selected timeframe.
 
         Three more read what a job with `functions.session_history.enabled` has recorded, also while SQL Server is down:
-        [Query Waits](#query-waits) shows over time which queries ran and what they waited for,
+        [Query Waits](#query-waits) shows which queries ran and what they waited for,
         [Blocking History](#blocking-history) ranks the sessions that blocked others, and
         [Session History](#session-history) lists everything that was recorded.
       list:
@@ -2423,14 +2431,15 @@ modules:
         - id: query-waits
           name: Query Waits
           description: |
-            Shows which queries the sessions ran in the timeframe selected in the dashboard, what they waited for, and when.
+            Shows which queries the sessions ran in the timeframe selected in the dashboard, and what they waited for.
             Use it when SQL Server was slow and you do not know which query to look at. Turn it on with
             `functions.session_history.enabled`.
 
-            Each bar of the chart is the average number of sessions that ran or waited at a time. Its colors are the
-            queries, or what you select in `View By`. The table has the same time in numbers, added up for all sessions, so
-            it can be longer than the timeframe. To see what a single query waited for, use the Waits of This Query action
-            of its row.
+            `Total Time` adds up the time of all sessions, so it can be longer than the timeframe. To see what a single query
+            waited for, use the Waits of This Query action of its row.
+
+            Dashboards that can draw a chart for a table show this time as bars: the average number of sessions that ran or
+            waited at a time. The colors are the queries, or what you select in `View By`.
 
             Times are estimates. Netdata samples every 10 seconds, and a request counts for the whole time between two
             samples:
@@ -2463,7 +2472,7 @@ modules:
             - id: view
               name: View By
               type: select
-              description: What the rows and the bars of the chart stand for.
+              description: What the time is divided by. Each value has a row.
               required: false
               default: query
               options:
@@ -2518,9 +2527,10 @@ modules:
               options: []
           returns:
             description: |
-              One row per query, up to the 200 with the most time, then `[other]` with the time of the rest. With another
-              `View By`, one row per wait category, wait type, application, host, login or database, with its main query. The
-              columns that only these views have come last.
+              One row per query, up to the 200 with the most time, then `[other]` with the time of the rest. With more than
+              5000 different ones in the timeframe, a listed row can miss some of its time, and the `Note` of `[other]` says so.
+              With another `View By`, one row per wait category, wait type, application, host, login or database, with its main
+              query. The columns that only these views have come last.
 
               Rows named `Not recorded` come first and tell which times have no samples. `[not stored]` is the time of
               sessions that SQL Server had, but that are not in the history: a sample keeps at most 200 of them.
@@ -2641,7 +2651,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "What the row is about, also the ID of its bars in the chart."
+                description: "What the row is about. The data for a chart has the same ID."
               - name: Wait Category
                 type: string
                 unit: ""
