@@ -279,7 +279,7 @@
         "match": {
           "ui:widget": "textarea",
           "ui:placeholder": "{{ true }}",
-          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.IPAddress` | Device IP address |\n| `.SysInfo.Descr` | System description |\n| `.SysInfo.Contact` | System contact |\n| `.SysInfo.Name` | System name |\n| `.SysInfo.Location` | System location |\n| `.SysInfo.Organization` | Organization |\n| `.SysInfo.Vendor` | Device vendor |\n| `.SysInfo.Category` | Device category |\n| `.SysInfo.Model` | Device model |\n| `.Credential.Name` | Credential name |\n| `.Credential.Version` | SNMP version |\n\n**Functions:** eq, ne, glob, regexp, and, or, not"
+          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.IPAddress` | Device IP address |\n| `.SysInfo.Descr` | System description |\n| `.SysInfo.Contact` | System contact |\n| `.SysInfo.Name` | System name |\n| `.SysInfo.Location` | System location |\n| `.SysInfo.Organization` | Organization |\n| `.SysInfo.Vendor` | Device vendor |\n| `.SysInfo.Category` | Device category |\n| `.SysInfo.Model` | Device model |\n| `.Credential.Name` | Credential name |\n| `.Credential.Version` | SNMP version |\n\n**Functions:** eq, ne, glob, match, and, or, not\n\n**Examples:**\n\n- `{{ glob .SysInfo.Name \"core-*\" \"edge-*\" }}`: any of the glob patterns\n- `{{ match \"re\" .SysInfo.Descr \"(?i)firmware v[23]\" }}`: a regular expression\n- `{{ eq .SysInfo.Vendor \"Cisco\" \"HP\" }}`: any of the values"
         },
         "config_template": {
           "ui:widget": "textarea",

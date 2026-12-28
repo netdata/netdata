@@ -117,7 +117,7 @@
         "match": {
           "ui:widget": "textarea",
           "ui:placeholder": "{{ glob .Image \"*nginx*\" }}",
-          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.ID` | Container ID |\n| `.Name` | Container name |\n| `.Image` | Image name |\n| `.Command` | Container command |\n| `.Labels` | Labels (map) |\n| `.PrivatePort` | Container port |\n| `.PublicPort` | Host port |\n| `.PublicPortIP` | Host IP |\n| `.PortProtocol` | Port protocol |\n| `.NetworkMode` | Network mode |\n| `.NetworkDriver` | Network driver |\n| `.IPAddress` | Container IP |\n| `.Address` | IP:Port combined |\n\n**Functions:** eq, ne, glob, regexp, and, or, not\n\n**Labels access:** {{ index .Labels \"key\" }}"
+          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.ID` | Container ID |\n| `.Name` | Container name |\n| `.Image` | Image name |\n| `.Command` | Container command |\n| `.Labels` | Labels (map) |\n| `.PrivatePort` | Container port |\n| `.PublicPort` | Host port |\n| `.PublicPortIP` | Host IP |\n| `.PortProtocol` | Port protocol |\n| `.NetworkMode` | Network mode |\n| `.NetworkDriver` | Network driver |\n| `.IPAddress` | Container IP |\n| `.Address` | IP:Port combined |\n\n**Functions:** eq, ne, glob, match, and, or, not\n\n**Examples:**\n\n- `{{ glob .Image \"nginx*\" \"*/nginx*\" }}`: any of the glob patterns\n- `{{ match \"re\" .Image \"(^|/)nginx(:|$)\" }}`: a regular expression\n- `{{ eq .PrivatePort \"80\" }}`: a port, always in quotes\n- `{{ eq (index .Labels \"key\") \"value\" }}`: a label"
         },
         "config_template": {
           "ui:widget": "textarea",
