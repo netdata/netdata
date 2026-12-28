@@ -12,6 +12,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
+// unnamedApplication is shown for a JVM whose JAR is not known.
+const unnamedApplication = "java"
+
 // Applications describes every JVM of the host, whether or not a job monitors it.
 func (h *Host) Applications() ([]javafunc.Application, error) {
 	if h.failed() {
@@ -32,7 +35,10 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 	for id, target := range h.targets {
 		instance := id.String()
 		row := javafunc.Application{
-			Name:       target.Application,
+			Name:       cmp.Or(target.Application.Name, unnamedApplication),
+			Service:    target.Application.Service,
+			Account:    target.Application.Account,
+			JAR:        target.JAR,
 			Instance:   instance,
 			PID:        target.PID,
 			Status:     target.Status,

@@ -32,12 +32,13 @@ const (
 const ProcessHeader = "x-netdata-java-process"
 
 type AttachRequest struct {
-	Version     int    `json:"version"`
-	PID         int    `json:"pid"`
-	StartTime   uint64 `json:"start_time"`
-	UID         uint32 `json:"uid"`
-	GID         uint32 `json:"gid"`
-	Application string `json:"application"`
+	Version   int    `json:"version"`
+	PID       int    `json:"pid"`
+	StartTime uint64 `json:"start_time"`
+	UID       uint32 `json:"uid"`
+	GID       uint32 `json:"gid"`
+	// JAR is the file name of the application.
+	JAR string `json:"application"`
 }
 
 func (r AttachRequest) ID() procfs.ID {

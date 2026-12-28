@@ -3,7 +3,6 @@
 package monitor
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -20,7 +19,7 @@ func newTarget(t *testing.T) fakeproc.Root {
 	t.Helper()
 	req := testRequest()
 	r := fakeproc.New(t)
-	p := fakeproc.JVM(req.PID, req.UID, req.Application)
+	p := fakeproc.JVM(req.PID, req.UID, req.JAR)
 	p.StartTime = req.StartTime
 	r.Add(p)
 	r.Link(req.PID, "exe", "/usr/bin/java")
@@ -28,8 +27,7 @@ func newTarget(t *testing.T) fakeproc.Root {
 		r.Write("self/ns/"+ns, "")
 		r.Link(req.PID, "ns/"+ns, filepath.Join(r.Dir, "self/ns", ns))
 	}
-	require.NoError(t, os.Symlink(r.Dir, filepath.Join(r.Dir, "self/root")))
-	r.Link(req.PID, "root", r.Dir)
+	r.Link(req.PID, "root", filepath.Join(r.Dir, "self/root"))
 	return r
 }
 
@@ -74,14 +72,13 @@ func TestCheckTarget(t *testing.T) {
 			process: func(r fakeproc.Root) {
 				r.WriteOf(req.PID, "cmdline", "java\x00-Dotel.x=y\x00-jar\x00orders.jar\x00")
 			},
-			request: func(r *protocol.AttachRequest) { r.Application = jvm.UnnamedApplication },
 			wantErr: "Existing instrumentation or OpenTelemetry configuration",
 		},
 		"exited":          {process: func(r fakeproc.Root) { r.WriteOf(req.PID, "stat", "") }, wantErr: changed},
 		"reused PID":      {request: func(r *protocol.AttachRequest) { r.StartTime++ }, wantErr: changed},
 		"other user":      {request: func(r *protocol.AttachRequest) { r.UID++ }, wantErr: changed},
 		"other group":     {request: func(r *protocol.AttachRequest) { r.GID++ }, wantErr: changed},
-		"other program":   {request: func(r *protocol.AttachRequest) { r.Application = "billing.jar" }, wantErr: changed},
+		"other program":   {request: func(r *protocol.AttachRequest) { r.JAR = "billing.jar" }, wantErr: changed},
 		"no such process": {request: func(r *protocol.AttachRequest) { r.PID++ }, wantErr: "Cannot inspect Java executable"},
 	}
 	for name, test := range tests {

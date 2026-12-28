@@ -4,6 +4,8 @@ package jvm_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,7 +29,7 @@ func TestInspect(t *testing.T) {
 		}
 		return &p
 	}
-	unnamed := func(p *jvm.Process) { p.Application = jvm.UnnamedApplication }
+	unnamed := func(p *jvm.Process) { p.JAR, p.Application.Name = "", "" }
 	credentials := func(uid, gid uint32) func(*jvm.Process) {
 		return func(p *jvm.Process) { p.UID, p.GID = uid, gid }
 	}
@@ -66,6 +68,12 @@ func TestInspect(t *testing.T) {
 			want:   refused("Waiting for JVM startup"),
 		},
 		"refused launch": {
+			change: func(r fakeproc.Root) {
+				r.WriteOf(orders.PID, "cmdline", "java\x00-javaagent:x.jar\x00-jar\x00orders.jar\x00")
+			},
+			want: refused("Existing instrumentation or OpenTelemetry configuration"),
+		},
+		"unknown JAR": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "cmdline", "java\x00-cp\x00/x\x00Main\x00") },
 			want:   refused("Requires a direct java -jar launch", unnamed),
 		},
@@ -104,6 +112,61 @@ func TestInspect(t *testing.T) {
 			got, err := jvm.Inspect(r.Dir, orders.PID)
 			require.ErrorIs(t, err, test.wantErr)
 			require.Equal(t, test.want, got)
+		})
+	}
+}
+
+func TestApplication(t *testing.T) {
+	const (
+		service = "0::/system.slice/shop.service\n"
+		session = "0::/user.slice/user-1001.slice/session-3.scope\n"
+	)
+	tests := map[string]struct {
+		jar    string
+		cgroup string
+		passwd string
+		want   jvm.Application
+	}{
+		"service":            {jar: "orders.jar", cgroup: service, want: jvm.Application{Name: "orders", Service: "shop"}},
+		"version":            {jar: "orders-1.4.jar", cgroup: service, want: jvm.Application{Name: "orders", Service: "shop"}},
+		"account":            {jar: "orders.jar", cgroup: session, want: jvm.Application{Name: "orders", Account: "deploy"}},
+		"no local name":      {jar: "orders.jar", cgroup: session, passwd: "root:x:0:0::/:/bin/sh\n", want: jvm.Application{Name: "orders", Account: "1001"}},
+		"JAR named java":     {jar: "java.jar", cgroup: service, want: jvm.Application{Name: "java", Service: "shop"}},
+		"JAR of only a name": {jar: "-1.4.jar", cgroup: service, want: jvm.Application{Name: "-1.4", Service: "shop"}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := fakeproc.JVM(fakeproc.PID, 1001, test.jar)
+			r := fakeproc.New(t)
+			r.Add(p)
+			r.WriteOf(p.PID, "cgroup", test.cgroup)
+			if test.passwd == "" {
+				r.AddAccount(p.UID, "deploy")
+			}
+
+			got, err := jvm.Inspect(r.Dir, p.PID)
+
+			require.NoError(t, err)
+			require.Equal(t, test.want, got.Application)
+			require.Equal(t, test.jar, got.JAR)
+			listed, err := jvm.List(t.Context(), r.Dir)
+			require.NoError(t, err)
+			require.Equal(t, []jvm.Process{*got}, listed)
+		})
+	}
+}
+
+// Without its owner, the JVM could be mistaken for that of another application.
+func TestUnknownOwner(t *testing.T) {
+	for _, missing := range []string{"8388608/cgroup", "self/root/etc/passwd"} {
+		t.Run(missing, func(t *testing.T) {
+			p := fakeproc.JVM(fakeproc.PID, 1001, "orders.jar")
+			p.Application.Service, p.Application.Account = "", "deploy"
+			r := fakeproc.New(t)
+			r.Add(p)
+			require.NoError(t, os.Remove(filepath.Join(r.Dir, missing)))
+			_, err := jvm.Inspect(r.Dir, p.PID)
+			require.ErrorIs(t, err, os.ErrNotExist)
 		})
 	}
 }

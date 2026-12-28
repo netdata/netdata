@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 		if req.PID == answeredPID {
 			_ = json.NewEncoder(os.Stdout).Encode(protocol.AttachResult{
 				Status: protocol.Attached,
-				Detail: req.Application,
+				Detail: req.JAR,
 			})
 			os.Exit(0)
 		}
@@ -61,10 +61,10 @@ func TestAttachWithHelper(t *testing.T) {
 	defer cancel()
 	require.Equal(t, protocol.AttachResult{
 		Status: protocol.Attached,
-		Detail: fakehost.Application,
+		Detail: fakehost.JAR,
 	}, attachWithHelper(ctx, protocol.AttachRequest{
-		PID:         answeredPID,
-		Application: fakehost.Application,
+		PID: answeredPID,
+		JAR: fakehost.JAR,
 	}))
 
 	done := make(chan protocol.AttachResult, 1)

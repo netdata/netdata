@@ -12,7 +12,6 @@ import (
 	"gopkg.in/yaml.v2"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
 func TestJavaJobDefaultsAndChecks(t *testing.T) {
@@ -48,7 +47,7 @@ func TestIncludeSelectsApplications(t *testing.T) {
 		selected []string
 		skipped  []string
 	}{
-		"everything":       {include: "*", selected: []string{"orders.jar", jvm.UnnamedApplication}},
+		"everything":       {include: "*", selected: []string{"orders.jar", ""}},
 		"exact name":       {include: "orders.jar", selected: []string{"orders.jar"}, skipped: []string{"orders-2.jar", "Orders.jar"}},
 		"several patterns": {include: " orders*.jar\tbilling*.jar ", selected: []string{"orders-2.jar", "billing.jar"}, skipped: []string{"stock.jar"}},
 		"all but one":      {include: "!billing*.jar *", selected: []string{"orders.jar"}, skipped: []string{"billing-1.2.jar"}},

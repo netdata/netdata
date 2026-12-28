@@ -191,10 +191,7 @@ func TestMarkedProcessThatWasNeverListed(t *testing.T) {
 		h.refresh(t.Context())
 		require.Empty(t, reg.pending)
 		want := test.want
-		want.Process = jvm.Process{
-			ID:          f.JVM.ID,
-			Application: jvm.UnnamedApplication,
-		}
+		want.Process = jvm.Process{ID: f.JVM.ID}
 		want.MayBeLoaded = true
 		assert.Equal(t, map[procfs.ID]targetState{f.JVM.ID: want}, h.targets, name)
 		assert.Empty(t, reg.ingress.Instances(), "only its own export can identify the application")
@@ -249,13 +246,13 @@ func (c *interruptedContext) Err() error {
 
 func TestLoadedPIDs(t *testing.T) {
 	f, _ := newHost(t)
-	unmarked := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.Application)
+	unmarked := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 	f.Proc.Add(unmarked)
 	f.Proc.StartAgent(unmarked.PID)
-	unconfirmed := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.Application)
+	unconfirmed := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.JAR)
 	f.Proc.Add(unconfirmed)
 	f.Mark(unconfirmed.ID)
-	exited := fakeproc.JVM(fakeproc.PID+3, fakehost.Account, fakehost.Application)
+	exited := fakeproc.JVM(fakeproc.PID+3, fakehost.Account, fakehost.JAR)
 	f.Mark(exited.ID)
 
 	pids, err := loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)

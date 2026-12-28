@@ -111,7 +111,7 @@ func (h *Host) ownsMarkedJVM(account uint32) bool {
 func (reg *Registration) adopt(id procfs.ID) bool {
 	h := reg.host
 	p, err := jvm.Inspect(h.sys.ProcDir, id.PID)
-	if err != nil || p == nil || p.ID != id || !p.Eligible || !reg.selects(p.Application) {
+	if err != nil || p == nil || p.ID != id || !p.Eligible || !reg.selects(p.JAR) {
 		return false
 	}
 	h.mu.Lock()
@@ -120,7 +120,7 @@ func (reg *Registration) adopt(id procfs.ID) bool {
 		// The job has ended while the request was being checked.
 		return false
 	}
-	reg.ingress.Restore(id.String(), p.Application)
+	reg.ingress.Restore(id.String(), p.Application.Name)
 	return true
 }
 

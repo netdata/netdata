@@ -221,13 +221,17 @@ func (p *plugin) row() (status string, restart bool, detail string) {
 	code, body := p.call("java:applications", "")
 	require.Equal(p.t, "200", code, body)
 	var table struct {
+		Columns map[string]struct {
+			Index int `json:"index"`
+		} `json:"columns"`
 		Data [][]any `json:"data"`
 	}
 	require.NoError(p.t, json.Unmarshal([]byte(body), &table))
 	require.Len(p.t, table.Data, 1)
 	row := table.Data[0]
-	require.Equal(p.t, testInstance, row[1])
-	return row[3].(string), row[7].(bool), row[8].(string)
+	cell := func(column string) any { return row[table.Columns[column].Index] }
+	require.Equal(p.t, testInstance, cell("Instance"))
+	return cell("Status").(string), cell("Restart to unload").(bool), cell("Details").(string)
 }
 
 func (p *plugin) waitForStatus(status string) {

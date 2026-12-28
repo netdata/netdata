@@ -68,7 +68,7 @@ func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
 			// A failed list uses the same delay.
 			func() { f.Proc.WriteOf(1, "stat", init) },
 		} {
-			f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, fakehost.Account, fakehost.Application))
+			f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, fakehost.Account, fakehost.JAR))
 			time.Sleep(59 * time.Second)
 			synctest.Wait()
 			require.Len(t, f.Attached(), minute+1)
@@ -170,7 +170,7 @@ func TestListDuringLoadsQueuesNoSecondLoad(t *testing.T) {
 	f, h := newHost(t)
 	h.sys.Interval = time.Microsecond
 	for i := range maxProducers - 1 {
-		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.Application))
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.JAR))
 	}
 	start(t, h)
 	register(t, h, everything)
@@ -194,7 +194,7 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		var interrupted int
 		var meanwhile []string
 		h.sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
-			if req.Application != "slow.jar" || interrupted > 0 {
+			if req.JAR != "slow.jar" || interrupted > 0 {
 				return attach(ctx, req)
 			}
 			<-ctx.Done()

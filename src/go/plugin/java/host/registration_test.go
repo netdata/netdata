@@ -44,6 +44,8 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			row := waitForStatus(t, h, test.first)
 			want := javafunc.Application{
 				Name:       fakehost.Application,
+				Service:    fakehost.Application,
+				JAR:        fakehost.JAR,
 				Instance:   fakehost.Instance,
 				PID:        f.JVM.PID,
 				Status:     test.first,
@@ -62,12 +64,12 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			waitForStatus(t, h, test.second)
 			for _, got := range f.Attached() {
 				assert.Equal(t, protocol.AttachRequest{
-					Version:     protocol.Version,
-					PID:         f.JVM.PID,
-					StartTime:   f.JVM.StartTime,
-					UID:         f.JVM.UID,
-					GID:         f.JVM.GID,
-					Application: fakehost.Application,
+					Version:   protocol.Version,
+					PID:       f.JVM.PID,
+					StartTime: f.JVM.StartTime,
+					UID:       f.JVM.UID,
+					GID:       f.JVM.GID,
+					JAR:       fakehost.JAR,
 				}, got)
 			}
 			assert.Len(t, f.Attached(), test.loads)
@@ -78,7 +80,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 func TestFunctionExplainsJVMsWithoutJob(t *testing.T) {
 	f, h := newHost(t)
 	jvmOf := func(pid int) jvm.Process {
-		p := fakeproc.JVM(pid, fakehost.Account, fakehost.Application)
+		p := fakeproc.JVM(pid, fakehost.Account, fakehost.JAR)
 		f.Proc.Add(p)
 		return p
 	}
@@ -98,7 +100,7 @@ func TestFunctionExplainsJVMsWithoutJob(t *testing.T) {
 		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
 		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
 		{Name: fakehost.Application, Status: statusUnsupported, Detail: root, Restart: true},
-		{Name: jvm.UnnamedApplication, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
+		{Name: unnamedApplication, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
 	} {
 		got := applications(t, h)[i]
 		assert.Equal(t, fakeproc.PID+i, got.PID)

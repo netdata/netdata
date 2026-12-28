@@ -83,7 +83,7 @@ func (h *Host) describe(reg *Registration, p jvm.Process, marked bool, attempt p
 		attempt = protocol.AttachResult{}
 	}
 	switch {
-	case !reg.selects(p.Application):
+	case !reg.selects(p.JAR):
 		t.Status, t.Detail = statusExcluded, detailExcluded
 	case !p.Eligible:
 		t.Status, t.Detail = statusUnsupported, p.Reason
@@ -121,16 +121,13 @@ func (h *Host) replaceTargets(reg *Registration, targets map[procfs.ID]targetSta
 		}
 		known, ok := h.targets[id]
 		if !ok {
-			known.Process = jvm.Process{
-				ID:          id,
-				Application: jvm.UnnamedApplication,
-			}
+			known.Process = jvm.Process{ID: id}
 		}
 		known.Status, known.Detail, known.MayBeLoaded = statusUnverified, detailMissing, true
 		switch {
 		case reg == nil:
 			known = unmonitored(known.Process, true)
-		case !reg.selects(known.Application):
+		case !reg.selects(known.JAR):
 			known.Status, known.Detail = statusExcluded, detailExcluded
 		}
 		targets[id] = known
@@ -141,7 +138,7 @@ func (h *Host) replaceTargets(reg *Registration, targets map[procfs.ID]targetSta
 	}
 	for id, t := range targets {
 		if t.collectable() && t.Status != statusUnverified {
-			reg.ingress.Restore(id.String(), t.Application)
+			reg.ingress.Restore(id.String(), t.Application.Name)
 		}
 	}
 	for _, instance := range reg.ingress.Instances() {

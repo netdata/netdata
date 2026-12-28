@@ -31,8 +31,10 @@ import (
 )
 
 const (
-	Account     = 1001
-	Application = "checkout.jar"
+	Account = 1001
+	JAR     = "checkout.jar"
+	// Application is the name without version, and the name of the service, too.
+	Application = "checkout"
 	Instance    = "8388608:12345"
 )
 
@@ -59,7 +61,7 @@ func New(t testing.TB) *Host {
 		t:       t,
 		Proc:    fakeproc.New(t),
 		Markers: filepath.Join(t.TempDir(), "markers"),
-		JVM:     fakeproc.JVM(fakeproc.PID, Account, Application),
+		JVM:     fakeproc.JVM(fakeproc.PID, Account, JAR),
 		Account: Account,
 		Outcome: protocol.Attached,
 		address: "127.0.0.1:0",

@@ -143,7 +143,7 @@ func TestReceiverRefusesBeforeBody(t *testing.T) {
 	f, h := newHost(t)
 	f.Outcome = protocol.Blocked
 	// Another JVM of the account is monitored, so the connection itself is accepted.
-	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.Application)
+	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 	f.Proc.Add(other)
 	f.Load(other.ID)
 	register(t, h, everything)

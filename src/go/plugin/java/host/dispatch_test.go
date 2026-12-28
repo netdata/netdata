@@ -17,7 +17,7 @@ func TestProducerLimitCountsLivingMarkers(t *testing.T) {
 	f, h := newHost(t)
 	reg := enroll(h, everything)
 	for i := range maxProducers {
-		p := fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.Application)
+		p := fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.JAR)
 		f.Mark(p.ID)
 		f.Proc.Add(p)
 	}
@@ -97,7 +97,7 @@ func TestUnreadableMarkersStopQueuedLoads(t *testing.T) {
 // The list fails while the first of two loads is running.
 func TestFailedListStopsQueuedLoads(t *testing.T) {
 	f, h := newHost(t)
-	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.Application))
+	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR))
 	reg := enroll(h, everything)
 	h.refresh(t.Context())
 	first := reg.dispatch()

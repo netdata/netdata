@@ -352,7 +352,7 @@ modules:
           description: One running Java process serving HTTP requests.
           labels:
             - name: application
-              description: Shortened JAR file name.
+              description: JAR file name without version and extension.
             - name: instance
               description: PID and process start time of this JVM launch.
           metrics:
@@ -398,7 +398,7 @@ modules:
           description: One pool observed during a connection request in a monitored JVM.
           labels:
             - name: application
-              description: Shortened JAR file name.
+              description: JAR file name without version and extension.
             - name: instance
               description: JVM launch that owns the pool.
             - name: pool_id
@@ -436,7 +436,19 @@ modules:
               - name: Application
                 type: string
                 unit: ""
-                description: JAR file name, shortened for display.
+                description: JAR file name without version and extension.
+              - name: Service
+                type: string
+                unit: ""
+                description: Name of the systemd service that runs the application.
+              - name: Account
+                type: string
+                unit: ""
+                description: Account that runs the application outside a systemd service.
+              - name: JAR file
+                type: string
+                unit: ""
+                description: JAR file name, including the version.
               - name: Instance
                 type: string
                 unit: ""

@@ -48,14 +48,14 @@ func (reg *Registration) dispatch() *protocol.AttachRequest {
 	reg.tried[p.ID] = attempt
 	h.targets[p.ID] = h.describe(reg, p, false, attempt)
 	// The agent starts to export before the helper answers.
-	reg.ingress.Admit(p.ID.String(), p.Application)
+	reg.ingress.Admit(p.ID.String(), p.Application.Name)
 	return &protocol.AttachRequest{
-		Version:     protocol.Version,
-		PID:         p.PID,
-		StartTime:   p.StartTime,
-		UID:         p.UID,
-		GID:         p.GID,
-		Application: p.Application,
+		Version:   protocol.Version,
+		PID:       p.PID,
+		StartTime: p.StartTime,
+		UID:       p.UID,
+		GID:       p.GID,
+		JAR:       p.JAR,
 	}
 }
 

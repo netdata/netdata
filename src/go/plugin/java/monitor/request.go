@@ -15,8 +15,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// maxRequest fits the largest process identity and application name.
-const maxRequest = 512
+// maxRequest fits the largest process identity and the longest JAR file name with
+// all characters escaped.
+const maxRequest = 2048
 
 // cancelOnWithdrawal waits for the caller to withdraw its request. Only one
 // request is legal, so either a closed pipe or any further input withdraws it,
@@ -65,7 +66,7 @@ func readRequest(input *bufio.Reader) (protocol.AttachRequest, error) {
 
 func validateRequest(req protocol.AttachRequest) error {
 	if req.Version != protocol.Version || req.PID <= 0 || req.StartTime == 0 || req.UID == 0 || req.GID == 0 ||
-		!jvm.ValidName(req.Application) {
+		!jvm.ValidJAR(req.JAR) {
 		return errors.New("invalid attach request")
 	}
 	return nil

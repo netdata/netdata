@@ -10,7 +10,11 @@ const applicationsHelp = "Java applications, live instrumentation status and fre
 
 // Application is one row: a JVM and what is currently known about it.
 type Application struct {
-	Name       string
+	Name string
+	// Service is the systemd service. Account is only set outside a service.
+	Service    string
+	Account    string
+	JAR        string
 	Instance   string
 	PID        int
 	Status     string
@@ -30,6 +34,9 @@ type applicationColumn struct {
 // applicationColumns is the table layout. Its order is the order of the cells.
 var applicationColumns = []applicationColumn{
 	textColumn("Application", true, func(a Application) string { return a.Name }),
+	textColumn("Service", true, func(a Application) string { return a.Service }),
+	textColumn("Account", true, func(a Application) string { return a.Account }),
+	textColumn("JAR file", true, func(a Application) string { return a.JAR }),
 	{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name:      "Instance",
