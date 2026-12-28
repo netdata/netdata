@@ -792,10 +792,12 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
 // The user can enable or disable the template while the new rules are being added. DynCfg saves the state of the
 // template before it sends the command to the alerts, so a check after the rules are in place cannot miss it.
 static void dyncfg_health_prototype_recheck_disabled(const char *alert_name, const char *id, bool was_disabled) {
-    bool disabled = dyncfg_job_is_user_disabled(id);
-    if(disabled != was_disabled) {
+    // Repeat until the state read last is the state applied last.
+    bool disabled;
+    while((disabled = dyncfg_job_is_user_disabled(id)) != was_disabled) {
         CLEAN_BUFFER *wb = buffer_create(0, NULL);
         dyncfg_health_prototype_job_action(wb, disabled ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE, NULL, NULL, alert_name, false);
+        was_disabled = disabled;
     }
 }
 
