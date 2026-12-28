@@ -298,6 +298,15 @@ func TestStateOfAJVM(t *testing.T) {
 
 // A JVM exports before the helper answers, and also while the list misses it.
 func TestStateAfterAnExport(t *testing.T) {
+	for outcome, detail := range map[string]string{
+		protocol.Attached: detailNoFreshData,
+		protocol.Unknown:  "helper",
+	} {
+		t.Run(outcome, func(t *testing.T) { testStateAfterAnExport(t, outcome, detail) })
+	}
+}
+
+func testStateAfterAnExport(t *testing.T, outcome, detail string) {
 	f, h := newHost(t)
 	now := exportTime
 	h.sys.Now = func() time.Time { return now }
@@ -316,11 +325,13 @@ func TestStateAfterAnExport(t *testing.T) {
 	require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
 	expect(statusCollecting, JVMs{Collecting: 1})
 	h.settle(next, protocol.Result{
-		Status: protocol.Attached,
+		Status: outcome,
+		Detail: "helper",
 	}, false)
 	expect(statusCollecting, JVMs{Collecting: 1})
 	now = now.Add(SourceMaxAge)
 	expect(statusNoFreshData, JVMs{NoData: 1})
+	assert.Equal(t, detail, applications(t, h)[0].Detail)
 
 	now = exportTime
 	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")
