@@ -25,6 +25,8 @@ type Window struct {
 	Unsampled []Unsampled
 
 	expected map[string]expectedHeads
+	// sampleBefore is the earliest time that the sample before the first one can have.
+	sampleBefore time.Time
 }
 
 type expectedHeads struct {
@@ -53,8 +55,9 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		return nil, err
 	}
 	w := &Window{
-		Committed: make(map[string]bool),
-		expected:  make(map[string]expectedHeads),
+		Committed:    make(map[string]bool),
+		expected:     make(map[string]expectedHeads),
+		sampleBefore: from,
 	}
 	samples, endCoverageStart, sampledAfter, err := w.readSamples(ctx, s, gaps, from, to)
 	if err != nil {
@@ -64,6 +67,10 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		// A report exactly at recovery can describe a wait that has already ended.
 		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(b.Source, a.Source))
 	})
+
+	if len(samples) > 0 {
+		w.sampleBefore = samples[0].EarliestBefore()
+	}
 
 	covered := make([]span, 0, len(samples)+len(gaps)+1)
 	last := from
@@ -181,6 +188,9 @@ func reportPrefix(id string) string {
 
 // CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
 // used for coverage. A file can disappear between scans, leaving only part of a sample behind.
+//
+// The duration is the time of the window that a sample stands for. It is zero for the sample before the first one. That
+// sample tells what the blockers did when the first interval began.
 func (w *Window) CheckHeads(
 	ctx context.Context,
 	stream *Stream,
@@ -198,9 +208,15 @@ func (w *Window) CheckHeads(
 	}
 	reported := make(map[reportHead]bool)
 	found := make(map[string]int, len(w.expected))
-	for row, err := range stream.Heads(ctx, from) {
+	for row, err := range stream.Heads(ctx, earlier(from, w.sampleBefore)) {
 		if err != nil {
 			return err
+		}
+		if row.Time.Before(from) {
+			if visit != nil {
+				visit(&row, 0)
+			}
+			continue
 		}
 		id := row.Sample.ID
 		want, ok := w.expected[id]
@@ -215,7 +231,7 @@ func (w *Window) CheckHeads(
 			reported[key] = true
 		}
 		found[id]++
-		if visit != nil && want.duration > 0 {
+		if visit != nil {
 			visit(&row, want.duration)
 		}
 	}

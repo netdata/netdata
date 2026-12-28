@@ -34,8 +34,9 @@ const (
 // Columns that only the link to the blocked sessions uses, after blockingHistoryColumns. The dashboard does not show
 // them.
 const (
-	blockerSessionColumn = "blockerSession"
-	blockerHeadColumn    = "blockerHead"
+	blockerSessionColumn     = "blockerSession"
+	blockerApplicationColumn = "blockerApplication"
+	blockerHeadColumn        = "blockerHead"
 )
 
 // noBlockerHead matches no row of the history. The dashboard offers a link on every row, and one without a blocker
@@ -59,7 +60,7 @@ var blockedSessionsLink = funcapi.RowLink{
 		},
 		{
 			Param:  sessionhistory.FieldRootApplication,
-			Column: "Application",
+			Column: blockerApplicationColumn,
 		},
 		{
 			Param:  sessionhistory.FieldRootHost,
@@ -98,50 +99,46 @@ type blockerLine struct {
 	sampled, reported bool
 	// session is the blocker in its last sample. It is nil when the blocker is not a session.
 	session *sessionhistory.Session
+	// renamed is true when the samples have several names for the application. A step of a SQL Server Agent job has the
+	// ID of the job until the login can read its name.
+	renamed bool
 
 	note string // for a time without samples
 
-	sample blockerSample // the one added last
+	samples    []blockerSample
+	lastSample string // ID of the one added last
 }
 
-// blockerSample is what a blocker did in one sample.
+// blockerSample is what a blocker did in one sample. A long timeframe has many of them.
 type blockerSample struct {
-	id           string
-	at           time.Time
-	interval     time.Duration // since the sample before
-	blocked      int
-	longestWait  time.Duration
-	previousWait time.Duration // the longest wait in the sample before, if the blocker was in it
+	at             time.Time
+	earliestBefore time.Time     // earliest time that the sample before can have
+	selected       time.Duration // the part of the interval in the timeframe, zero for the sample before it
+	blocked        int
+	longestWait    time.Duration
 }
 
-// counted returns how much of the interval the blocker blocked others. A sample tells how long its waits have lasted so
-// far: one that found a wait of 20 milliseconds says nothing about the seconds before. A client that gives up and tries
-// again starts a new wait, so the wait in the sample before counts too.
-func (s blockerSample) counted() time.Duration {
-	return min(s.interval, max(s.longestWait, s.previousWait))
-}
-
-func (l *blockerLine) add(row *sessionhistory.StoredSession, interval time.Duration) {
-	if row.Sample.ID != l.sample.id {
-		l.endSample()
-		next := blockerSample{
-			id:       row.Sample.ID,
-			at:       row.Time,
-			interval: interval,
-		}
-		// The interval is stored in milliseconds.
-		if row.Time.Add(-interval).Sub(l.sample.at).Abs() < time.Second {
-			next.previousWait = l.sample.longestWait
-		}
-		l.sample = next
+// add takes the rows of a sample one after the other, and the samples in any order.
+func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Duration) {
+	if row.Sample.ID != l.lastSample {
+		l.lastSample = row.Sample.ID
+		l.samples = append(l.samples, blockerSample{
+			at:             row.Time,
+			earliestBefore: row.EarliestBefore(),
+			selected:       selected,
+		})
 	}
+	sample := &l.samples[len(l.samples)-1]
 	if row.Head == sessionhistory.HeadSession {
-		l.sample.blocked += row.Session.BlockedSessions
+		sample.blocked += row.Session.BlockedSessions
 	} else {
 		// All heads of this type repeat the same distinct waiter count.
-		l.sample.blocked = row.GroupBlockedSessions
+		sample.blocked = row.GroupBlockedSessions
 	}
-	l.sample.longestWait = max(l.sample.longestWait, row.LongestWait)
+	sample.longestWait = max(sample.longestWait, row.LongestWait)
+	if selected == 0 {
+		return
+	}
 	if row.Source == sessionhistory.SourceReport {
 		l.reported = true
 	} else {
@@ -149,6 +146,9 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, interval time.Durat
 	}
 	if l.first.IsZero() || row.Time.Before(l.first) {
 		l.first = row.Time
+	}
+	if l.session != nil && l.session.Application != row.Application {
+		l.renamed = true
 	}
 	if !row.Time.Before(l.last) {
 		l.last = row.Time
@@ -158,14 +158,26 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, interval time.Durat
 	}
 }
 
-// endSample adds up the last sample. A blocker can have several rows in one: a session with several requests, and
-// every orphaned transaction.
-func (l *blockerLine) endSample() {
-	counted := l.sample.counted()
-	l.blockingTime += counted
-	l.blockedTime += time.Duration(l.sample.blocked) * counted
-	l.blockedSessions = max(l.blockedSessions, l.sample.blocked)
-	l.longestWait = max(l.longestWait, l.sample.longestWait)
+// addUp adds up the samples. A sample tells how long its waits have lasted so far: one that found a wait of 20
+// milliseconds says nothing about the seconds before. A client that gives up and tries again starts a new wait, so the
+// wait in the sample before counts too.
+func (l *blockerLine) addUp() {
+	slices.SortStableFunc(l.samples, func(a, b blockerSample) int { return a.at.Compare(b.at) })
+	for i, sample := range l.samples {
+		if sample.selected == 0 {
+			continue
+		}
+		waited := sample.longestWait
+		if i > 0 && !l.samples[i-1].at.Before(sample.earliestBefore) {
+			waited = max(waited, l.samples[i-1].longestWait)
+		}
+		counted := min(sample.selected, waited)
+		l.blockingTime += counted
+		l.blockedTime += time.Duration(sample.blocked) * counted
+		l.blockedSessions = max(l.blockedSessions, sample.blocked)
+		l.longestWait = max(l.longestWait, sample.longestWait)
+	}
+	l.samples = nil
 }
 
 func (l *blockerLine) source() string {
@@ -188,10 +200,10 @@ type blockerLines struct {
 	byTransaction map[string]*blockerLine
 }
 
-func (b *blockerLines) add(row *sessionhistory.StoredSession, interval time.Duration) {
+func (b *blockerLines) add(row *sessionhistory.StoredSession, selected time.Duration) {
 	instance := row.Server.Name + "\x00" + row.Server.Start
 	if row.Head != sessionhistory.HeadSession {
-		b.line(instance+"\x00"+string(row.Head), unnamedBlocker(row.Head), row.Head).add(row, interval)
+		b.line(instance+"\x00"+string(row.Head), unnamedBlocker(row.Head), row.Head).add(row, selected)
 		return
 	}
 	session := instance + "\x00" + strconv.Itoa(row.Session.ID)
@@ -207,7 +219,7 @@ func (b *blockerLines) add(row *sessionhistory.StoredSession, interval time.Dura
 			b.byTransaction[transaction] = line
 		}
 	}
-	line.add(row, interval)
+	line.add(row, selected)
 }
 
 func (b *blockerLines) line(key, name string, head sessionhistory.Head) *blockerLine {
@@ -227,7 +239,10 @@ func (b *blockerLines) line(key, name string, head sessionhistory.Head) *blocker
 func (b *blockerLines) ranked() []*blockerLine {
 	lines := make([]*blockerLine, 0, len(b.lines))
 	for _, line := range b.lines {
-		line.endSample()
+		if line.first.IsZero() {
+			continue // It blocked only before the timeframe.
+		}
+		line.addUp()
 		lines = append(lines, line)
 	}
 	slices.SortFunc(lines, func(a, b *blockerLine) int {
@@ -309,18 +324,22 @@ func addBlockedSessionsColumns(columns map[string]any, data [][]any, lines []*bl
 	}
 	index := len(columns)
 	columns[blockerSessionColumn] = linkColumn(index, "Session number of the blocker")
-	columns[blockerHeadColumn] = linkColumn(index+1, "Kind of a blocker without a session")
+	columns[blockerApplicationColumn] = linkColumn(index+1, "Application of the blocker, unless it was renamed")
+	columns[blockerHeadColumn] = linkColumn(index+2, "Kind of a blocker without a session")
 	for i, line := range lines {
-		var session, head any
+		var session, application, head any
 		switch {
 		case line.session != nil:
 			session = strconv.Itoa(line.session.ID)
+			if !line.renamed {
+				application = optional(line.session.Application)
+			}
 		case line.head != "":
 			head = string(line.head)
 		default:
 			head = noBlockerHead
 		}
-		data[i] = append(data[i], session, head)
+		data[i] = append(data[i], session, application, head)
 	}
 	return []funcapi.RowLink{
 		blockedSessionsLink,
@@ -347,25 +366,22 @@ func readBlockerLines(
 	}
 	type reportedHead struct {
 		*sessionhistory.StoredSession
-		interval time.Duration
+		selected time.Duration
 	}
 	var reported []reportedHead
-	err = window.CheckHeads(ctx, stream, after, func(row *sessionhistory.StoredSession, interval time.Duration) {
+	err = window.CheckHeads(ctx, stream, after, func(row *sessionhistory.StoredSession, selected time.Duration) {
 		if row.Source == sessionhistory.SourceReport {
-			reported = append(reported, reportedHead{row, interval})
+			reported = append(reported, reportedHead{row, selected})
 		} else {
-			blockers.add(row, interval)
+			blockers.add(row, selected)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Agent samples identify the sessions in reports. Process backfilled reports in time order.
-	slices.SortStableFunc(reported, func(a, b reportedHead) int {
-		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
-	})
+	// Agent samples identify the sessions in reports.
 	for _, row := range reported {
-		blockers.add(row.StoredSession, row.interval)
+		blockers.add(row.StoredSession, row.selected)
 	}
 	return append(unsampledLines(window.Unsampled), blockers.ranked()...), nil
 }

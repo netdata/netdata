@@ -2439,8 +2439,9 @@ modules:
 
             To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
             row. It opens [Session History](#session-history), which is also in the Logs tab. The action filters by the session
-            number, application and host of the blocker, so it includes an earlier session that had the same three. For a blocker
-            without a session, it lists only the sessions directly behind it, not those that wait for them.
+            number, application and host of the blocker, so it includes an earlier session that had the same three. If the
+            name of the application changed during the block, it filters by the other two. For a blocker without a session, it
+            lists only the sessions directly behind it, not those that wait for them.
           parameters:
             - id: server
               name: Server

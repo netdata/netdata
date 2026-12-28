@@ -139,6 +139,41 @@ func TestBlockingHistory(t *testing.T) {
 			),
 			want: []string{"Session 51: 43 1 43 25, 20-90, app-51, samples"},
 		},
+		"the timeframe starts with a new try": {
+			samples: covered(
+				sample{
+					at: 0,
+					sessions: []sessionhistory.Session{
+						blocker(51, 1, 25*time.Second), blocker(52, 9, 25*time.Second), blocker(53, 1, 25*time.Second),
+					},
+				},
+				sample{
+					at:       10,
+					sessions: []sessionhistory.Session{blocker(51, 2, time.Second)},
+				},
+				sample{
+					at:       20,
+					sessions: []sessionhistory.Session{blocker(53, 1, time.Second)},
+				},
+			),
+			want: []string{
+				"Session 51: 20 2 10 1, 10-10, app-51, samples",
+				"Session 53: 1 1 1 1, 20-20, app-53, samples",
+			},
+		},
+		"the timeframe starts between two samples": {
+			samples: covered(
+				sample{
+					at:       -4,
+					sessions: []sessionhistory.Session{blocker(51, 1, 25*time.Second)},
+				},
+				sample{
+					at:       6,
+					sessions: []sessionhistory.Session{blocker(51, 2, time.Second)},
+				},
+			),
+			want: []string{"Session 51: 12 2 6 1, 6-6, app-51, samples"},
+		},
 		"a missed sample": {
 			samples: covered(sample{
 				at:       60,
@@ -245,6 +280,27 @@ func TestBlockingHistory(t *testing.T) {
 				"Not recorded 20-90: Read all available lock wait reports without detecting loss (SQL Server reporting is best effort, estimated wait threshold 20s)",
 				"Session 77: 75 3 35 35, 40-60, app-77, SQL Server reports",
 				"Session 51: 21 1 21 21, 20-40, app-51, samples and SQL Server reports",
+			},
+		},
+		"a client tries again when the samples start again": {
+			samples: slices.Concat(
+				[]sample{
+					{at: 10},
+					{at: 20, sessions: []sessionhistory.Session{blocker(51, 1, 15*time.Second)}},
+					{at: 40, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}},
+					{at: 50, sessions: []sessionhistory.Session{blocker(51, 1, 11*time.Second)}},
+					{at: 60, interval: 10}, {at: 80, interval: 20}, {at: 100, interval: 20}, {at: 120, interval: 20},
+				},
+				[]sample{
+					{at: 30, reported: true, sessions: []sessionhistory.Session{
+						blocker(51, 1, 25*time.Second, func(s *sessionhistory.Session) { s.LoginTime = time.Time{} }),
+					}},
+				},
+			),
+			gaps: []sessionhistory.Gap{{From: time.Unix(20, 0), To: time.Unix(40, 0), Result: sessionhistory.GapOpen}},
+			want: []string{
+				"Not recorded 20-40: The lock waits that SQL Server reported for this time are not read yet",
+				"Session 51: 40 1 40 25, 20-50, app-51, samples and SQL Server reports",
 			},
 		},
 		"one of two roots survived retention": {
@@ -450,6 +506,9 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 		}
 	}
 	orders, reports := blocker("orders", start), blocker("reports", start.Add(time.Minute))
+	// The login gets the right to read the names of jobs during the block.
+	jobID, job := blocker("SQLAgent - Job 0xE1", start), blocker("SQLAgent - Archive", start)
+	jobID.ID, job.ID = 52, 52
 	samples := map[int][]sessionhistory.Session{
 		10: {orders, waiter(61, &orders), waiter(62, &orders)},
 		20: {reports, waiter(63, &reports)},
@@ -462,6 +521,8 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 			BlockedSessions:      1,
 			GroupBlockedSessions: 1,
 		}},
+		40: {jobID, waiter(65, &jobID)},
+		50: {job, waiter(66, &job)},
 	}
 	for at := 10; at <= 60; at += 10 {
 		sampledAt := start.Add(time.Duration(at) * time.Second)
@@ -522,6 +583,7 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 	assert.Equal(t, map[string][]string{
 		"Session 51, orders":                       {"61", "62"},
 		"Session 51, reports":                      {"63"},
+		"Session 52, SQLAgent - Archive":           {"65", "66"},
 		"Orphaned distributed transactions, <nil>": {"64"},
 		"Not recorded, <nil>":                      nil,
 	}, got)
