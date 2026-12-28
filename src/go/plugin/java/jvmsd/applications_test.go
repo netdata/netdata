@@ -103,6 +103,7 @@ func TestTargetsOfApplicationsDiffer(t *testing.T) {
 	for _, app := range []jvm.Application{
 		{Name: "orders", Service: "shop"},
 		{Name: "orders", Account: "shop"},
+		{Name: "orders", Account: "shop2"},
 		{Name: "shop", Service: "orders"},
 		{Name: "orders2", Service: "shop"},
 		{Name: "orders", Service: "shop2"},
