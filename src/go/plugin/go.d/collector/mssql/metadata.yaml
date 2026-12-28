@@ -146,11 +146,15 @@ modules:
               table variables, `internal_objects` the work space of sorts, hashes and spools, `version_store` old row
               versions, and `other` the extents that small objects share. `free` is free space in the files, which can
               still grow.
+            - `mssql.sql_errors` counts by kind. `user` are errors of queries, such as a wrong value or a deadlock.
+              `informational` are messages, not failures. `database_offline` are severe errors that make SQL Server take
+              the database offline, and `kill_connection` those that make it close the connection.
             - `mssql.database_time_without_backup` is the time since the last full, differential and log backup in the
               history of the instance (`msdb`). A database without a full or log backup shows the time since it was
-              created. `differential` starts with the first differential backup, and `log` is left out in the simple
-              recovery model. Copy-only and snapshot backups count as full backups. The chart does not tell whether a
-              backup can be restored or still exists.
+              created. A new database that was never backed up therefore looks like one with a fresh backup, and the
+              chart does not tell them apart. `differential` starts with the first differential backup, and `log` is
+              left out in the simple recovery model. Copy-only and snapshot backups count as full backups. The chart does
+              not tell whether a backup can be restored or still exists.
             - A new name for a database counts as its creation, so the time without a backup starts again from 0 although
               no backup was taken. SQL Server records creation times in backup history to the second. If a database
               gets the same name twice within that second, the two names can share a backup history.
@@ -3530,11 +3534,14 @@ modules:
                 - name: safe
                 - name: failed
             - name: mssql.sql_errors
-              description: SQL errors
+              description: SQL errors by kind
               unit: errors/s
               chart_type: line
               dimensions:
-                - name: errors
+                - name: user
+                - name: informational
+                - name: database_offline
+                - name: kill_connection
             - name: mssql.buffer_cache_hit_ratio
               description: Buffer cache hit ratio
               unit: percentage
@@ -3740,7 +3747,7 @@ modules:
               dimensions:
                 - name: throughput
             - name: mssql.database_time_without_backup
-              description: Time without a backup
+              description: Time since the last backup, or since creation if there is none
               unit: seconds
               chart_type: line
               dimensions:

@@ -25,24 +25,27 @@ type metrics struct {
 }
 
 type instanceMetrics struct {
-	userConnections      metrix.SnapshotGauge
-	userSessions         metrix.SnapshotGauge
-	internalSessions     metrix.SnapshotGauge
-	blockedProcesses     metrix.SnapshotGauge
-	longestBlockDuration metrix.SnapshotGauge
-	oldestTransactionAge metrix.SnapshotGauge
-	batchRequests        metrix.SnapshotCounter
-	compilations         metrix.SnapshotCounter
-	recompilations       metrix.SnapshotCounter
-	autoParamAttempts    metrix.SnapshotCounter
-	autoParamSafe        metrix.SnapshotCounter
-	autoParamFailed      metrix.SnapshotCounter
-	sqlErrors            metrix.SnapshotCounter
-	pageSplits           metrix.SnapshotCounter
-	osMemoryUsed         metrix.SnapshotGauge
-	osMemoryAvailable    metrix.SnapshotGauge
-	osPagefileUsed       metrix.SnapshotGauge
-	osPagefileAvailable  metrix.SnapshotGauge
+	userConnections       metrix.SnapshotGauge
+	userSessions          metrix.SnapshotGauge
+	internalSessions      metrix.SnapshotGauge
+	blockedProcesses      metrix.SnapshotGauge
+	longestBlockDuration  metrix.SnapshotGauge
+	oldestTransactionAge  metrix.SnapshotGauge
+	batchRequests         metrix.SnapshotCounter
+	compilations          metrix.SnapshotCounter
+	recompilations        metrix.SnapshotCounter
+	autoParamAttempts     metrix.SnapshotCounter
+	autoParamSafe         metrix.SnapshotCounter
+	autoParamFailed       metrix.SnapshotCounter
+	userErrors            metrix.SnapshotCounter
+	infoErrors            metrix.SnapshotCounter
+	databaseOfflineErrors metrix.SnapshotCounter
+	killConnectionErrors  metrix.SnapshotCounter
+	pageSplits            metrix.SnapshotCounter
+	osMemoryUsed          metrix.SnapshotGauge
+	osMemoryAvailable     metrix.SnapshotGauge
+	osPagefileUsed        metrix.SnapshotGauge
+	osPagefileAvailable   metrix.SnapshotGauge
 
 	activeSessions metrix.SnapshotMeasureSetGauge
 	cpuUser        metrix.SnapshotCounter
@@ -183,24 +186,27 @@ func newInstanceMetrics(meter metrix.SnapshotMeter) instanceMetrics {
 		activeSessions[i].Name = a.dimension
 	}
 	return instanceMetrics{
-		userConnections:      meter.Gauge("user_connections"),
-		userSessions:         meter.Gauge("session_connections_user"),
-		internalSessions:     meter.Gauge("session_connections_internal"),
-		blockedProcesses:     meter.Gauge("blocked_processes"),
-		longestBlockDuration: meter.Gauge("longest_block_duration", metrix.WithFloat(true)),
-		oldestTransactionAge: meter.Gauge("oldest_transaction_age"),
-		batchRequests:        meter.Counter("batch_requests"),
-		compilations:         meter.Counter("sql_compilations"),
-		recompilations:       meter.Counter("sql_recompilations"),
-		autoParamAttempts:    meter.Counter("auto_param_attempts"),
-		autoParamSafe:        meter.Counter("auto_param_safe"),
-		autoParamFailed:      meter.Counter("auto_param_failed"),
-		sqlErrors:            meter.Counter("sql_errors_total"),
-		pageSplits:           meter.Counter("page_splits"),
-		osMemoryUsed:         meter.Gauge("os_memory_used"),
-		osMemoryAvailable:    meter.Gauge("os_memory_available"),
-		osPagefileUsed:       meter.Gauge("os_pagefile_used"),
-		osPagefileAvailable:  meter.Gauge("os_pagefile_available"),
+		userConnections:       meter.Gauge("user_connections"),
+		userSessions:          meter.Gauge("session_connections_user"),
+		internalSessions:      meter.Gauge("session_connections_internal"),
+		blockedProcesses:      meter.Gauge("blocked_processes"),
+		longestBlockDuration:  meter.Gauge("longest_block_duration", metrix.WithFloat(true)),
+		oldestTransactionAge:  meter.Gauge("oldest_transaction_age"),
+		batchRequests:         meter.Counter("batch_requests"),
+		compilations:          meter.Counter("sql_compilations"),
+		recompilations:        meter.Counter("sql_recompilations"),
+		autoParamAttempts:     meter.Counter("auto_param_attempts"),
+		autoParamSafe:         meter.Counter("auto_param_safe"),
+		autoParamFailed:       meter.Counter("auto_param_failed"),
+		userErrors:            meter.Counter("sql_errors_user"),
+		infoErrors:            meter.Counter("sql_errors_info"),
+		databaseOfflineErrors: meter.Counter("sql_errors_database_offline"),
+		killConnectionErrors:  meter.Counter("sql_errors_kill_connection"),
+		pageSplits:            meter.Counter("page_splits"),
+		osMemoryUsed:          meter.Gauge("os_memory_used"),
+		osMemoryAvailable:     meter.Gauge("os_memory_available"),
+		osPagefileUsed:        meter.Gauge("os_pagefile_used"),
+		osPagefileAvailable:   meter.Gauge("os_pagefile_available"),
 
 		activeSessions: meter.MeasureSetGauge("active_sessions", metrix.WithMeasureSetFields(activeSessions[:]...)),
 		// Float counters keep the Agent from treating a reset as integer wraparound.
