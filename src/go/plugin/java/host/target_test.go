@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package host
+
+import (
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
+)
+
+// The Function and the chart describe the same JVM. Without a job, only the
+// Function does.
+func TestStateOfAJVM(t *testing.T) {
+	const (
+		root      = "Root-owned JVMs are unsupported"
+		noJob     = `No running job. To monitor the application, add or enable the job checkout@checkout with application "checkout", service "checkout" and load "runtime".`
+		neverRuns = detailNever
+	)
+	outcome := func(status string) protocol.AttachResult {
+		return protocol.AttachResult{
+			Status: status,
+			Detail: "helper",
+		}
+	}
+	rootOwned := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0)) }
+	young := func(f *fakehost.Host) { f.Proc.Write("uptime", "133.44 0.00\n") }
+	renamed := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n") }
+	for name, test := range map[string]struct {
+		// load is empty when the application has no job.
+		load    Load
+		marked  bool
+		agent   bool
+		attempt protocol.AttachResult
+		// change comes after the first list.
+		change func(*fakehost.Host)
+
+		status   string
+		detail   string
+		restart  bool
+		jvms     JVMs
+		admitted bool
+		pending  bool
+	}{
+		"new": {load: LoadRuntime, status: statusQueued, jvms: JVMs{Waiting: 1}, pending: true},
+		"young": {
+			load: LoadRuntime, change: young,
+			status: statusQueued, detail: jvm.ReasonStarting, jvms: JVMs{Waiting: 1},
+		},
+		"loaded before the restart": {
+			load: LoadRuntime, marked: true, agent: true,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"marker without agent": {
+			load: LoadRuntime, marked: true,
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"agent without marker": {
+			load: LoadRuntime, agent: true,
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"loaded in this run": {
+			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Attached),
+			status: statusWaitingForData, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"marker removed after a load": {
+			load: LoadRuntime, agent: true, attempt: outcome(protocol.Attached),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"marker and agent thread gone after a load": {
+			load: LoadRuntime, attempt: outcome(protocol.Attached),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"marker removed after an unconfirmed load": {
+			load: LoadRuntime, agent: true, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"unconfirmed": {
+			load: LoadRuntime, marked: true, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"helper did not start": {
+			load: LoadRuntime, attempt: outcome(protocol.Unknown),
+			status: protocol.Unknown, detail: "helper", jvms: JVMs{Refused: 1},
+		},
+		"refused by the helper": {
+			load: LoadRuntime, attempt: outcome(protocol.Blocked),
+			status: protocol.Blocked, detail: "helper", jvms: JVMs{Refused: 1},
+		},
+		"loaded by another installation after a refusal": {
+			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Blocked),
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"refused by the list": {
+			load: LoadRuntime, change: rootOwned,
+			status: statusUnsupported, detail: root, jvms: JVMs{Refused: 1},
+		},
+		"refused by the list after a load": {
+			load: LoadRuntime, marked: true, agent: true, change: rootOwned,
+			status: statusUnsupported, detail: root, restart: true, jvms: JVMs{Refused: 1},
+		},
+		"missing from the list": {
+			load: LoadRuntime, marked: true, agent: true, change: renamed,
+			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"never": {load: LoadNever, status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1}},
+		"never and young": {
+			load: LoadNever, change: young,
+			status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1},
+		},
+		"never after a load": {
+			load: LoadNever, marked: true, agent: true,
+			status: statusNotMonitored, detail: detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+		},
+		"never after an unconfirmed load": {
+			load: LoadNever, marked: true,
+			status: statusNotMonitored, detail: detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+		},
+		"never without the marker": {
+			load: LoadNever, agent: true,
+			status: statusNotMonitored, detail: detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+		},
+		"never and unsupported": {
+			load: LoadNever, change: rootOwned,
+			status: statusUnsupported, detail: root, jvms: JVMs{NotLoaded: 1},
+		},
+		"never and missing from the list": {
+			load: LoadNever, marked: true, agent: true, change: renamed,
+			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1},
+		},
+		"no job":              {status: statusNotMonitored, detail: noJob},
+		"no job and young":    {change: young, status: statusNotMonitored, detail: noJob},
+		"no job after a load": {marked: true, status: statusNotMonitored, detail: noJob, restart: true},
+		"no job and unsupported": {
+			change: rootOwned,
+			status: statusUnsupported, detail: root,
+		},
+		"no job and missing from the list": {
+			marked: true, change: renamed,
+			status: statusUnverified, detail: detailMissing, restart: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			if test.marked {
+				f.Mark(f.JVM.ID)
+			}
+			if test.agent {
+				f.Proc.StartAgent(f.JVM.PID)
+			}
+			reg := newRegistration(h, checkout, test.load)
+			if test.load != "" {
+				h.registrations[checkout] = reg
+			}
+			h.refresh(t.Context())
+			if test.attempt.Status != "" {
+				reg.tried[f.JVM.ID] = test.attempt
+			}
+			if test.change != nil {
+				test.change(f)
+			}
+			h.refresh(t.Context())
+
+			want := javafunc.Application{
+				Name:       fakehost.Application,
+				Service:    fakehost.Application,
+				JAR:        fakehost.JAR,
+				Instance:   fakehost.Instance,
+				PID:        f.JVM.PID,
+				Status:     test.status,
+				HTTP:       "Not observed",
+				Pools:      "Not observed",
+				LastSample: "Never",
+				Restart:    test.restart,
+				Detail:     test.detail,
+			}
+			if test.load != "" {
+				want.Job = "checkout@checkout"
+				assert.Equal(t, &test.jvms, reg.Collect().JVMs)
+			}
+			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
+			assert.Equal(t, test.admitted, reg.ingress.Admitted(fakehost.Instance))
+			var pending []jvm.Process
+			if test.pending {
+				pending = append(pending, f.JVM)
+			}
+			assert.Equal(t, pending, h.pending)
+		})
+	}
+}
+
+// A JVM exports before the helper answers, and also while the list misses it.
+func TestStateAfterAnExport(t *testing.T) {
+	f, h := newHost(t)
+	now := exportTime
+	h.sys.Now = func() time.Time { return now }
+	reg := enroll(h, checkout, LoadRuntime)
+	h.refresh(t.Context())
+	next := h.dispatch()
+	require.NotNil(t, next)
+	expect := func(status string, jvms JVMs) {
+		t.Helper()
+		assert.Equal(t, []string{status}, statuses(applications(t, h)))
+		assert.Equal(t, &jvms, reg.Collect().JVMs)
+	}
+	expect(statusAttaching, JVMs{Waiting: 1})
+	f.Load(f.JVM.ID)
+	body := fakehost.EncodeExport(t, readExport(t))
+	require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
+	expect(statusCollecting, JVMs{Collecting: 1})
+	h.settle(next, protocol.AttachResult{
+		Status: protocol.Attached,
+	}, false)
+	expect(statusCollecting, JVMs{Collecting: 1})
+	now = now.Add(SourceMaxAge)
+	expect(statusNoFreshData, JVMs{NoData: 1})
+
+	now = exportTime
+	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")
+	h.refresh(t.Context())
+	expect(statusCollecting, JVMs{Collecting: 1})
+	now = now.Add(SourceMaxAge)
+	expect(statusUnverified, JVMs{NoData: 1})
+}
+
+func TestJVMsAreCountedPerApplication(t *testing.T) {
+	f, h := newHost(t)
+	gone := enroll(h, applicationOf("gone.jar"), LoadRuntime)
+	never := enroll(h, applicationOf("orders.jar"), LoadNever)
+	reg := enroll(h, checkout, LoadRuntime)
+	require.Nil(t, reg.Collect().JVMs, "nothing is known before the first list")
+	_, err := h.Applications()
+	require.ErrorIs(t, err, errNotListed)
+
+	for i, jar := range []string{fakehost.JAR, fakehost.JAR, "orders.jar", "orders.jar", "billing.jar"} {
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, jar))
+	}
+	f.Load(f.JVM.ID)
+	h.refresh(t.Context())
+	require.Equal(t, &JVMs{NoData: 1, Waiting: 2}, reg.Collect().JVMs)
+	require.Equal(t, &JVMs{NotLoaded: 2}, never.Collect().JVMs)
+	require.Equal(t, new(JVMs), gone.Collect().JVMs, "zeros, because the list is complete")
+
+	f.Proc.Remove(1)
+	h.refresh(t.Context())
+	require.Nil(t, reg.Collect().JVMs)
+	require.Nil(t, gone.Collect().JVMs)
+}
+
+func TestMissingJobIsNamedWithAllFields(t *testing.T) {
+	for want, app := range map[string]jvm.Application{
+		`job checkout@shop with application "checkout", service "shop" and`:            {Name: "checkout", Service: "shop"},
+		`job checkout@~alice with application "checkout", account "alice" and`:         {Name: "checkout", Account: "alice"},
+		`job a_b@shop_eu with application "a.b", service "shop:eu" and load "runtime"`: {Name: "a.b", Service: "shop:eu"},
+	} {
+		assert.Contains(t, detailNoJob(app), want)
+	}
+}

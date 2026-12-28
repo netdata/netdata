@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,10 +42,11 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			f, h := newHost(t)
 			f.Outcome = outcome
 			start(t, h)
-			_, withdraw := register(t, h, everything)
+			_, withdraw := register(t, h, checkout, LoadRuntime)
 			row := waitForStatus(t, h, test.first)
 			want := javafunc.Application{
 				Name:       fakehost.Application,
+				Job:        "checkout@checkout",
 				Service:    fakehost.Application,
 				JAR:        fakehost.JAR,
 				Instance:   fakehost.Instance,
@@ -57,10 +60,10 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			}
 			assert.Equal(t, want, row)
 			withdraw()
-			want.Status, want.Detail = statusNotMonitored, detailNoJob
+			want.Status, want.Detail, want.Job = statusNotMonitored, detailNoJob(checkout), ""
 			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
 
-			register(t, h, everything)
+			register(t, h, checkout, LoadRuntime)
 			waitForStatus(t, h, test.second)
 			for _, got := range f.Attached() {
 				assert.Equal(t, protocol.AttachRequest{
@@ -75,50 +78,6 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			assert.Len(t, f.Attached(), test.loads)
 		})
 	}
-}
-
-func TestFunctionExplainsJVMsWithoutJob(t *testing.T) {
-	f, h := newHost(t)
-	jvmOf := func(pid int) jvm.Process {
-		p := fakeproc.JVM(pid, fakehost.Account, fakehost.JAR)
-		f.Proc.Add(p)
-		return p
-	}
-	f.Load(jvmOf(fakeproc.PID + 1).ID)
-	f.Mark(jvmOf(fakeproc.PID + 2).ID)
-	f.Proc.StartAgent(jvmOf(fakeproc.PID + 3).PID)
-	f.Load(jvmOf(fakeproc.PID + 4).ID)
-	f.Proc.WriteOf(fakeproc.PID+4, "status", fakeproc.Status(0, 0))
-	f.Load(jvmOf(fakeproc.PID + 5).ID)
-	f.Proc.WriteOf(fakeproc.PID+5, "comm", "renamed\n")
-	start(t, h)
-	require.Eventually(t, func() bool { return len(applications(t, h)) == 6 }, 5*time.Second, 5*time.Millisecond)
-	const root = "Root-owned JVMs are unsupported"
-	for i, want := range []javafunc.Application{
-		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob},
-		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
-		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
-		{Name: fakehost.Application, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
-		{Name: fakehost.Application, Status: statusUnsupported, Detail: root, Restart: true},
-		{Name: unnamedApplication, Status: statusNotMonitored, Detail: detailNoJob, Restart: true},
-	} {
-		got := applications(t, h)[i]
-		assert.Equal(t, fakeproc.PID+i, got.PID)
-		assert.Equal(
-			t,
-			want,
-			javafunc.Application{
-				Name:    got.Name,
-				Status:  got.Status,
-				Detail:  got.Detail,
-				Restart: got.Restart,
-			},
-			"row %d",
-			i,
-		)
-	}
-	assert.Empty(t, f.Attached())
-	assert.Equal(t, "127.0.0.1:0", f.Address(), "the receiver was never opened")
 }
 
 func TestRegistrationNeedsReceiver(t *testing.T) {
@@ -145,9 +104,12 @@ func TestRegistrationNeedsReceiver(t *testing.T) {
 			f, h := newHost(t)
 			test.change(t, f, h)
 			start(t, h)
-			reg, err := h.Register(everything)
+			reg, err := h.Register(checkout, LoadRuntime)
 			require.Nil(t, reg)
 			require.ErrorContains(t, err, test.err)
+			waitForStatus(t, h, statusNotMonitored)
+
+			register(t, h, checkout, LoadNever)
 			waitForStatus(t, h, statusNotMonitored)
 			require.Empty(t, f.Attached())
 		})
@@ -158,30 +120,34 @@ func TestSecondRegistrationIsRefused(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
 	start(t, h)
-	first, withdraw := register(t, h, everything)
+	first, withdraw := register(t, h, checkout, LoadRuntime)
 	waitForStatus(t, h, statusWaitingForData)
-	second, err := h.Register(nothing)
-	require.Nil(t, second)
-	require.ErrorContains(t, err, "another job")
+	for _, load := range []Load{LoadRuntime, LoadNever} {
+		second, err := h.Register(checkout, load)
+		require.Nil(t, second)
+		require.ErrorContains(t, err, "another job already monitors checkout@checkout")
+	}
 	require.Equal(
 		t,
 		http.StatusOK,
-		sendExport(t, first, fakehost.Account, fakehost.Instance, fakehost.EncodeExport(t, readExport(t))).Code,
+		sendExport(t, h, fakehost.Account, fakehost.Instance, fakehost.EncodeExport(t, readExport(t))).Code,
 	)
+	require.Empty(t, first.Collect().Ended)
 	withdraw()
-	register(t, h, nothing)
-	waitForStatus(t, h, statusExcluded)
+	listener, err := f.Listen("tcp4", "127.0.0.1:338")
+	require.NoError(t, err, "a refused registration does not keep the port open")
+	require.NoError(t, listener.Close())
 }
 
 // On a host that drops local connections, the lookup takes seconds to fail.
-func TestSlowRegistrationDelaysNothingElse(t *testing.T) {
+func TestSlowReceiverDelaysOnlyJobsThatNeedIt(t *testing.T) {
 	f, h := newHost(t)
 	var opened atomic.Int32
 	h.sys.Listen = func(network, address string) (net.Listener, error) {
 		opened.Add(1)
 		return f.Listen(network, address)
 	}
-	asked, answer := make(chan struct{}, 2), make(chan error)
+	asked, answer := make(chan struct{}, 10), make(chan error)
 	t.Cleanup(func() { close(answer) })
 	h.sys.NewPeerLookup = func() (peercred.Lookup, error) {
 		asked <- struct{}{}
@@ -190,19 +156,24 @@ func TestSlowRegistrationDelaysNothingElse(t *testing.T) {
 		}
 		return f.NewPeerLookup()
 	}
-	for _, outcome := range []error{errors.New("no owners"), nil} {
-		var reg *Registration
-		registered := make(chan error, 1)
-		go func() {
-			var err error
-			reg, err = h.Register(everything)
-			registered <- err
-		}()
-		select {
-		case <-asked:
-		case err := <-registered:
-			require.Fail(t, "refused without a lookup", "%v", err)
+	noOwners := errors.New("no owners")
+	for _, outcome := range []error{noOwners, noOwners, nil} {
+		type result struct {
+			reg *Registration
+			err error
 		}
+		results := make(chan result)
+		join := func(jar string) {
+			go func() {
+				reg, err := h.Register(applicationOf(jar), LoadRuntime)
+				results <- result{
+					reg: reg,
+					err: err,
+				}
+			}()
+		}
+		join("first.jar")
+		<-asked
 
 		meanwhile := make(chan struct{})
 		go func() {
@@ -211,21 +182,78 @@ func TestSlowRegistrationDelaysNothingElse(t *testing.T) {
 			rows, err := h.Applications()
 			assert.NoError(t, err)
 			assert.Equal(t, []string{statusNotMonitored}, statuses(rows))
-			_, err = h.Register(everything)
-			assert.ErrorContains(t, err, "another job")
+			reg, err := h.Register(checkout, LoadNever)
+			if assert.NoError(t, err) {
+				assert.Equal(t, &JVMs{NotLoaded: 1}, reg.Collect().JVMs)
+				reg.Withdraw()
+			}
 		}()
 		select {
 		case <-meanwhile:
 		case <-time.After(5 * time.Second):
-			require.Fail(t, "the registration blocks lists, the Function or another job")
+			require.Fail(t, "opening the receiver blocks lists, the Function or a job that never loads")
 		}
+		join("second.jar")
+		join("third.jar")
+		// Both must be waiting for the first one.
+		require.Eventually(t, func() bool { return waitingForReceiver() == 2 }, 5*time.Second, time.Millisecond)
 		answer <- outcome
-		require.ErrorIs(t, <-registered, outcome)
-		if reg != nil {
+		var regs []*Registration
+		for range 3 {
+			got := <-results
+			require.ErrorIs(t, got.err, outcome)
+			if got.reg != nil {
+				regs = append(regs, got.reg)
+			}
+		}
+		require.Empty(t, asked, "jobs that start together share one attempt")
+		for _, reg := range regs {
 			reg.Withdraw()
 		}
 	}
 	require.EqualValues(t, 1, opened.Load(), "a refused job never opens the port")
+}
+
+// waitingForReceiver counts the goroutines that wait for another job's attempt.
+func waitingForReceiver() int {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	count := 0
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "sync.(*Mutex).Lock") && strings.Contains(stack, "joinReceiver") {
+			count++
+		}
+	}
+	return count
+}
+
+// The port stays open until no job needs it.
+func TestReceiverLastsAsLongAsAnyJobLoads(t *testing.T) {
+	f, h := newHost(t)
+	var opened atomic.Int32
+	h.sys.Listen = func(network, address string) (net.Listener, error) {
+		opened.Add(1)
+		return f.Listen(network, address)
+	}
+	free := func() bool {
+		listener, err := net.Listen("tcp4", f.Address())
+		if err == nil {
+			_ = listener.Close()
+		}
+		return err == nil
+	}
+	_, withdrawNever := register(t, h, applicationOf("never.jar"), LoadNever)
+	require.Equal(t, "127.0.0.1:0", f.Address())
+	_, withdrawFirst := register(t, h, checkout, LoadRuntime)
+	_, withdrawSecond := register(t, h, applicationOf("orders.jar"), LoadRuntime)
+	require.False(t, free())
+	withdrawFirst()
+	require.False(t, free())
+	withdrawNever()
+	require.False(t, free())
+	withdrawSecond()
+	require.True(t, free())
+	require.EqualValues(t, 1, opened.Load())
 }
 
 func TestUnreadableHostLoadsNothing(t *testing.T) {
@@ -250,13 +278,14 @@ func TestUnreadableHostLoadsNothing(t *testing.T) {
 			log := recordLog(h)
 			start(t, h)
 			for range 2 {
-				_, withdraw := register(t, h, everything)
+				reg, withdraw := register(t, h, checkout, LoadRuntime)
 				require.Eventually(t, func() bool {
 					_, err := h.Applications()
-					return err != nil
+					return err != nil && !errors.Is(err, errNotListed)
 				}, 5*time.Second, 5*time.Millisecond)
 				_, err := h.Applications()
 				require.ErrorContains(t, err, test.reason)
+				require.Nil(t, reg.Collect().JVMs)
 				withdraw()
 			}
 			require.Empty(t, f.Attached())
@@ -269,7 +298,7 @@ func TestUnreadableHostLoadsNothing(t *testing.T) {
 func TestRegistrationWithoutRunningService(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
-	h.sys.Now = func() time.Time { return time.Unix(1791540100, 0) }
+	h.sys.Now = func() time.Time { return exportTime }
 	// Both jobs get the same port here, so no connection may outlive its job.
 	client := http.Client{
 		Timeout: 3 * time.Second,
@@ -288,11 +317,12 @@ func TestRegistrationWithoutRunningService(t *testing.T) {
 		return reply.StatusCode
 	}
 
-	reg, withdraw := register(t, h, everything)
+	reg, withdraw := register(t, h, checkout, LoadRuntime)
 	require.Equal(t, http.StatusOK, export())
-	apps, _ := reg.Collect()
-	require.Len(t, apps, 1)
-	assert.Equal(t, fakehost.Application, apps[0].Name, "the name comes from procfs")
+	sample := reg.Collect()
+	require.Len(t, sample.Exports, 1)
+	assert.Equal(t, fakehost.Application, sample.Exports[0].Name, "the name comes from procfs")
+	assert.Nil(t, sample.JVMs)
 
 	stop := start(t, h)
 	waitForStatus(t, h, statusCollecting)
@@ -302,7 +332,7 @@ func TestRegistrationWithoutRunningService(t *testing.T) {
 	withdraw()
 	waitForStatus(t, h, statusNotMonitored)
 
-	_, withdraw = register(t, h, everything)
+	_, withdraw = register(t, h, checkout, LoadRuntime)
 	require.Equal(t, http.StatusOK, export())
 	withdraw()
 	_, err := client.Do(fakehost.NewExportRequest(t, f.Address(), fakehost.Instance, nil))
@@ -310,100 +340,101 @@ func TestRegistrationWithoutRunningService(t *testing.T) {
 	require.Empty(t, f.Attached())
 }
 
-func TestSelectionChangesAdmissionsWithoutReloading(t *testing.T) {
+func TestJobChangesAdmissionsWithoutReloading(t *testing.T) {
 	f, h := newHost(t)
 	start(t, h)
 	body := fakehost.EncodeExport(t, readExport(t))
-	export := func(reg *Registration) int {
-		return sendExport(t, reg, fakehost.Account, fakehost.Instance, body).Code
-	}
-	first, withdraw := register(t, h, everything)
+	export := func() int { return sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code }
+	_, withdraw := register(t, h, checkout, LoadRuntime)
 	waitForStatus(t, h, statusWaitingForData)
-	require.Equal(t, http.StatusOK, export(first))
+	require.Equal(t, http.StatusOK, export())
+	withdraw()
+	require.Equal(t, http.StatusForbidden, export())
+
+	never, withdraw := register(t, h, checkout, LoadNever)
+	require.Equal(t, http.StatusForbidden, export())
+	h.refresh(t.Context())
+	require.Equal(t, http.StatusForbidden, export())
+	require.True(t, waitForStatus(t, h, statusNotMonitored).Restart)
+	require.Empty(t, never.Collect().Exports)
 	withdraw()
 
-	excluded, withdraw := register(t, h, nothing)
-	require.Equal(t, http.StatusForbidden, export(excluded))
-	require.True(t, waitForStatus(t, h, statusExcluded).Restart)
-	withdraw()
-
-	restored, _ := register(t, h, everything)
-	require.Equal(t, http.StatusOK, export(restored))
+	register(t, h, checkout, LoadRuntime)
+	require.Equal(t, http.StatusOK, export())
 	require.Len(t, f.Attached(), 1)
 }
 
-// A connection can still be served when its job has ended.
+// An export can still be read when its job has ended.
 func TestLateExportsDoNotReachTheNextJob(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
-	h.sys.Now = func() time.Time { return time.Unix(1791540100, 0) }
-	body := fakehost.EncodeExport(t, readExport(t))
-	old, withdraw := register(t, h, everything)
+	h.sys.Now = func() time.Time { return exportTime }
+	old, withdraw := register(t, h, checkout, LoadRuntime)
 	var next *Registration
+	// The job is replaced after the JVM was recognized and before its export was read.
 	replace := sync.OnceFunc(func() {
 		withdraw()
-		next, _ = register(t, h, everything)
+		next, _ = register(t, h, checkout, LoadRuntime)
+		h.refresh(t.Context())
 	})
-
-	// The job is replaced after the JVM was recognized and before its export was read.
 	req := fakehost.NewExportRequest(t, "127.0.0.1:338", fakehost.Instance, nil)
 	req.Body = io.NopCloser(io.MultiReader(&countingReader{
 		onRead: replace,
-	}, bytes.NewReader(body)))
-	require.Equal(t, http.StatusForbidden, serveExport(t, old, fakehost.Account, req).Code)
-	// The job has ended before the JVM was recognized.
-	require.Equal(t, http.StatusForbidden, sendExport(t, old, fakehost.Account, fakehost.Instance, body).Code)
+	}, bytes.NewReader(fakehost.EncodeExport(t, readExport(t)))))
+	require.Equal(t, http.StatusForbidden, serveExport(t, h, fakehost.Account, req).Code)
 	require.Empty(t, old.ingress.Instances())
-	apps, _ := next.Collect()
-	require.Empty(t, apps)
-	require.Empty(t, next.ingress.Instances())
+	require.Equal(t, []string{fakehost.Instance}, next.ingress.Instances())
+	require.Empty(t, next.Collect().Exports)
 }
 
 func TestCollectNamesEndedJVMs(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
-	h.sys.Now = func() time.Time { return time.Unix(1791540100, 0) }
+	h.sys.Now = func() time.Time { return exportTime }
 	body := fakehost.EncodeExport(t, readExport(t))
-	reg := enroll(h, everything)
+	reg := enroll(h, checkout, LoadRuntime)
 	h.refresh(t.Context())
 	export := func() {
 		t.Helper()
-		require.Equal(t, http.StatusOK, sendExport(t, reg, fakehost.Account, fakehost.Instance, body).Code)
+		require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
 	}
 	export()
-	apps, ended := reg.Collect()
-	require.Len(t, apps, 1)
-	require.Empty(t, ended)
+	sample := reg.Collect()
+	require.Len(t, sample.Exports, 1)
+	require.Empty(t, sample.Ended)
 
 	// It leaves the list for a moment and returns before the next collection.
 	f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0))
 	h.refresh(t.Context())
 	f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(f.JVM.UID, f.JVM.GID))
 	export()
-	apps, ended = reg.Collect()
-	require.Equal(t, []string{fakehost.Instance}, ended)
-	require.Len(t, apps, 1)
-	require.True(t, apps[0].PoolBoundary, "its charts start with a gap")
+	sample = reg.Collect()
+	require.Equal(t, []string{fakehost.Instance}, sample.Ended)
+	require.Len(t, sample.Exports, 1)
+	require.True(t, sample.Exports[0].PoolBoundary, "its charts start with a gap")
 
-	_, ended = reg.Collect()
-	require.Empty(t, ended)
+	require.Empty(t, reg.Collect().Ended)
 	f.Proc.Remove(f.JVM.PID)
 	h.refresh(t.Context())
-	apps, ended = reg.Collect()
-	require.Empty(t, apps)
-	require.Equal(t, []string{fakehost.Instance}, ended)
+	sample = reg.Collect()
+	require.Empty(t, sample.Exports)
+	require.Equal(t, []string{fakehost.Instance}, sample.Ended)
 }
 
 func TestPanicEndsTheRegistration(t *testing.T) {
 	f, h := newHost(t)
-	reg, withdraw := register(t, h, everything)
+	reg, withdraw := register(t, h, checkout, LoadRuntime)
+	never, _ := register(t, h, applicationOf("orders.jar"), LoadNever)
 	require.Panics(t, func() { h.Run(brokenContext{t.Context(), new(int)}) })
 	require.ErrorIs(t, reg.Wait(t.Context()), ErrStopped)
+	require.ErrorIs(t, never.Wait(t.Context()), ErrStopped)
 	_, err := h.Applications()
 	require.ErrorIs(t, err, ErrStopped)
 	withdraw()
-	_, err = h.Register(everything)
-	require.ErrorIs(t, err, ErrStopped)
+	for _, load := range []Load{LoadRuntime, LoadNever} {
+		_, err = h.Register(checkout, load)
+		require.ErrorIs(t, err, ErrStopped)
+	}
 	require.Empty(t, f.Attached())
 }
 
@@ -424,41 +455,55 @@ func (c brokenContext) Err() error {
 func TestConcurrentLifetimes(t *testing.T) {
 	f, h := newHost(t)
 	h.sys.Interval = time.Millisecond
+	orders := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
+	f.Proc.Add(orders)
 	start(t, h)
 	body := fakehost.EncodeExport(t, readExport(t))
 	stop := make(chan struct{})
 	var others sync.WaitGroup
-	others.Go(func() {
-		client := http.Client{
-			Timeout: time.Second,
-		}
-		defer client.CloseIdleConnections()
-		for {
-			select {
-			case <-stop:
-				return
-			default:
+	for _, instance := range []string{fakehost.Instance, orders.ID.String()} {
+		others.Go(func() {
+			client := http.Client{
+				Timeout: time.Second,
 			}
-			_, _ = h.Applications()
-			reply, err := client.Do(fakehost.NewExportRequest(t, f.Address(), fakehost.Instance, body))
-			if err == nil {
-				_ = reply.Body.Close()
+			defer client.CloseIdleConnections()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _ = h.Applications()
+				reply, err := client.Do(fakehost.NewExportRequest(t, f.Address(), instance, body))
+				if err == nil {
+					_ = reply.Body.Close()
+				}
 			}
-		}
-	})
-	for i := range 60 {
-		selects := everything
-		if i%3 == 0 {
-			selects = nothing
-		}
-		reg, err := h.Register(selects)
-		require.NoError(t, err)
-		time.Sleep(time.Duration(i%5) * time.Millisecond)
-		reg.Collect()
-		reg.Withdraw()
-		require.Empty(t, reg.ingress.Instances())
+		})
 	}
+	var jobs sync.WaitGroup
+	for n, app := range []jvm.Application{checkout, orders.Application} {
+		jobs.Go(func() {
+			for i := range 60 {
+				load := LoadRuntime
+				if (i+n)%3 == 0 {
+					load = LoadNever
+				}
+				reg, err := h.Register(app, load)
+				if !assert.NoError(t, err) {
+					return
+				}
+				time.Sleep(time.Duration((i+n)%5) * time.Millisecond)
+				reg.Collect()
+				reg.Withdraw()
+				assert.Empty(t, reg.ingress.Instances())
+			}
+		})
+	}
+	jobs.Wait()
 	close(stop)
 	others.Wait()
-	require.Len(t, f.Attached(), 1, "one load for all jobs")
+	require.Len(t, f.Attached(), 2, "one load per JVM for all jobs")
+	require.Empty(t, h.registrations)
+	require.Nil(t, h.receiver)
 }

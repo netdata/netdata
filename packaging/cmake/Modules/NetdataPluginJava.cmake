@@ -6,7 +6,7 @@
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
 #
 # The option's guard in NetdataOptions.cmake limits the plugin to native x86-64
-# Linux source builds. The stock job leaves live instrumentation off.
+# Linux source builds. The stock files contain no job, so nothing is monitored by default.
 
 include_guard()
 

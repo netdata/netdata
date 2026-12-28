@@ -5,47 +5,52 @@ package host
 import (
 	"context"
 	"sync"
-
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // control attaches to the pending JVMs one at a time. Slow JVM activation must
 // never block status, exports or the next list, so the helper runs in a worker.
 // The latest list replaces the queue.
-func (reg *Registration) control(ctx context.Context, serveErr <-chan error) error {
+func (h *Host) control(ctx context.Context, serveErr <-chan error) error {
 	ctx, cancel := context.WithCancel(ctx)
-	var workers sync.WaitGroup
-	stop := func() {
+	var worker sync.WaitGroup
+	defer func() {
 		cancel()
-		workers.Wait()
-	}
-	defer stop()
-	outcomes := make(chan protocol.AttachResult, 1)
-	// inFlight is the JVM the helper is attaching to, if any.
-	var inFlight procfs.ID
+		worker.Wait()
+	}()
+	done := make(chan struct{}, 1)
+	busy := false
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-serveErr:
-			stop()
-			reg.forget(inFlight)
 			return err
-		case <-reg.queued:
-		case outcome := <-outcomes:
-			reg.settle(inFlight, outcome)
-			inFlight = procfs.ID{}
+		case <-h.queued:
+		case <-done:
+			busy = false
 		}
-		if inFlight != (procfs.ID{}) || ctx.Err() != nil {
+		if busy || ctx.Err() != nil {
 			continue
 		}
-		req := reg.dispatch()
-		if req == nil {
+		next := h.dispatch()
+		if next == nil {
 			continue
 		}
-		inFlight = req.ID()
-		workers.Go(func() { outcomes <- reg.host.sys.Attach(ctx, *req) })
+		busy = true
+		worker.Go(func() {
+			h.attach(ctx, next)
+			done <- struct{}{}
+		})
 	}
+}
+
+// attach ends early with the port or with the job that wants the load.
+func (h *Host) attach(ctx context.Context, l *load) {
+	defer l.reg.attaching.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(l.reg.ctx, cancel)()
+	outcome := h.sys.Attach(ctx, l.request())
+	h.settle(l, outcome, ctx.Err() != nil)
 }

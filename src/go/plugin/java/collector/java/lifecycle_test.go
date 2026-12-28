@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/multipath"
@@ -32,15 +34,19 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
-const testJobID = "java:collector:java"
+const testTemplateID = "java:collector:java"
 
 const (
-	jobOn  = `{"live_instrumentation":true,"include":"*"}`
-	jobOff = `{"live_instrumentation":false,"include":"*"}`
+	// otherJAR belongs to the second JVM of the tests with two applications.
+	otherJAR         = "orders.jar"
+	otherApplication = "orders"
+	otherPID         = fakeproc.PID + 1
 )
 
 // plugin is java.plugin with the real job manager and a fake host.
@@ -84,13 +90,17 @@ func (o *output) from(offset int) string {
 	return o.data.String()[offset:]
 }
 
-// startPlugin starts the plugin with one job, which waits for an enable command.
-// There is no job when the configuration is invalid.
-func startPlugin(t *testing.T, sys host.System, config string) *plugin {
+// startPlugin starts the plugin with jobs from a file. They wait for an enable
+// command.
+func startPlugin(t *testing.T, sys host.System, jobs ...Config) *plugin {
 	t.Helper()
 	t.Setenv("NETDATA_DYNCFG_RESTORE", "")
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), []byte("jobs:\n  - "+config+"\n"), 0o600))
+	// Jobs in a file of the user stay when they fail.
+	dir := filepath.Join(t.TempDir(), "etc")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	data, err := yaml.Marshal(map[string]any{"jobs": jobs})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), data, 0o600))
 	h := host.New(sys)
 	creator := Creator(h)
 	creator.AutoDetectionRetry = 1
@@ -140,7 +150,24 @@ func startPlugin(t *testing.T, sys host.System, config string) *plugin {
 		ended <- err
 	}()
 	t.Cleanup(p.stop)
+	for _, job := range jobs {
+		p.wait(0, regexp.QuoteMeta("CONFIG "+jobID(job)+" create accepted job "))
+	}
 	return p
+}
+
+func jobID(job Config) string { return testTemplateID + ":" + job.Name }
+
+// payload returns the job as the dashboard sends it.
+func payload(t *testing.T, job Config) string {
+	t.Helper()
+	data, err := yaml.Marshal(job)
+	require.NoError(t, err)
+	var options map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &options))
+	data, err = json.Marshal(options)
+	require.NoError(t, err)
+	return string(data)
 }
 
 // stop ends the plugin as Netdata does. Nothing of the Java code may keep running.
@@ -204,19 +231,44 @@ func (p *plugin) call(command, payload string) (status, body string) {
 	return reply[1], strings.TrimSpace(reply[2])
 }
 
-// job sends a command for the job and waits for its status, unless it is empty.
-func (p *plugin) job(command, payload, status string) {
+// job sends a command for a job and waits for its status, unless that is empty.
+func (p *plugin) job(job Config, command, status string) {
 	p.t.Helper()
 	offset := p.mark()
-	code, body := p.call("config "+testJobID+" "+command, payload)
+	var options string
+	if command == "update" {
+		options = payload(p.t, job)
+	}
+	code, body := p.call("config "+jobID(job)+" "+command, options)
 	require.Contains(p.t, []string{"200", "202"}, code, body)
 	if status != "" {
-		p.wait(offset, "CONFIG "+testJobID+" status "+status+"\n")
+		p.waitForJob(offset, job, status)
 	}
 }
 
-// row returns what the applications Function says about the only JVM.
-func (p *plugin) row() (status string, restart bool, detail string) {
+func (p *plugin) waitForJob(offset int, job Config, status string) {
+	p.t.Helper()
+	p.wait(offset, regexp.QuoteMeta("CONFIG "+jobID(job)+" status "+status+"\n"))
+}
+
+// create adds a job as the dashboard does.
+func (p *plugin) create(job Config) {
+	p.t.Helper()
+	p.wait(0, "CONFIG "+testTemplateID+" create accepted template ")
+	code, body := p.call("config "+testTemplateID+" add "+job.Name, payload(p.t, job))
+	require.Equal(p.t, "202", code, body)
+}
+
+// jvmRow is what the applications Function says about a JVM.
+type jvmRow struct {
+	status  string
+	job     string
+	restart bool
+	detail  string
+}
+
+// row returns the only JVM of an application.
+func (p *plugin) row(application string) jvmRow {
 	p.t.Helper()
 	code, body := p.call("java:applications", "")
 	require.Equal(p.t, "200", code, body)
@@ -227,98 +279,246 @@ func (p *plugin) row() (status string, restart bool, detail string) {
 		Data [][]any `json:"data"`
 	}
 	require.NoError(p.t, json.Unmarshal([]byte(body), &table))
-	require.Len(p.t, table.Data, 1)
-	row := table.Data[0]
-	cell := func(column string) any { return row[table.Columns[column].Index] }
-	require.Equal(p.t, testInstance, cell("Instance"))
-	return cell("Status").(string), cell("Restart to unload").(bool), cell("Details").(string)
+	var found []jvmRow
+	for _, row := range table.Data {
+		cell := func(column string) any { return row[table.Columns[column].Index] }
+		if cell("Application") == application {
+			found = append(found, jvmRow{
+				status:  cell("Status").(string),
+				job:     cell("Job").(string),
+				restart: cell("Restart to unload").(bool),
+				detail:  cell("Details").(string),
+			})
+		}
+	}
+	require.Len(p.t, found, 1)
+	return found[0]
 }
 
-func (p *plugin) waitForStatus(status string) {
+func (p *plugin) waitForStatus(application, status string) {
 	p.t.Helper()
-	waitForStatus(p.t, p.host, status)
+	waitForStatus(p.t, p.host, application, status)
 }
 
-func TestFunctionWorksWithoutRunningJob(t *testing.T) {
-	const on, off = "live_instrumentation: true", "live_instrumentation: false"
-	for name, test := range map[string]struct {
-		config string
-		loaded bool
-		change func(p *plugin)
+// waitForJVMs waits until the chart of a job shows one JVM, which is in this state.
+func (p *plugin) waitForJVMs(offset int, job Config, state string) {
+	p.t.Helper()
+	p.wait(offset, "BEGIN '"+regexp.QuoteMeta("java_"+job.Name+".java_application_jvms_"+job.Application)+
+		"'\n(SET '[^']+' = 0\n)*SET '"+state+"' = 1\n(SET '[^']+' = 0\n)*END ")
+}
+
+// send delivers a new export of a JVM and returns the answer of the receiver.
+func send(t *testing.T, f *fakehost.Host, pid int) int {
+	t.Helper()
+	export := readExport(t)
+	fakehost.StampExport(export, time.Now())
+	id := procfs.ID{
+		PID:       pid,
+		StartTime: f.JVM.StartTime,
+	}
+	reply, err := http.DefaultClient.Do(
+		fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, reply.Body.Close())
+	return reply.StatusCode
+}
+
+// addOther adds the JVM of the second application.
+func addOther(f *fakehost.Host) { f.Proc.Add(fakeproc.JVM(otherPID, fakehost.Account, otherJAR)) }
+
+func requireFreePort(t *testing.T, f *fakehost.Host) {
+	t.Helper()
+	listener, err := f.Listen("tcp4", "127.0.0.1:338")
+	require.NoError(t, err, "the port is free")
+	require.NoError(t, listener.Close())
+}
+
+func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
+	const noJob = "No running job"
+	never, runtime := newConfig(fakehost.JAR, host.LoadNever), newConfig(fakehost.JAR, host.LoadRuntime)
+	tests := map[string]struct {
+		jobs       []Config
+		change     func(p *plugin)
+		loaded     bool
+		wantJob    string
+		wantDetail string
 	}{
-		"no job":          {config: "live: true", change: func(*plugin) {}},
-		"not yet enabled": {config: on, change: func(*plugin) {}},
-		"no opt-in":       {config: off, change: func(p *plugin) { p.job("enable", "", "running") }},
-		"disabled":        {config: on, change: func(p *plugin) { p.job("disable", "", "disabled") }},
-		"disabled later": {config: on, loaded: true, change: func(p *plugin) {
-			p.job("enable", "", "running")
-			p.waitForStatus("Waiting for data")
-			p.job("disable", "", "disabled")
-		}},
-		"opt-in removed": {config: on, loaded: true, change: func(p *plugin) {
-			p.job("enable", "", "running")
-			p.waitForStatus("Waiting for data")
-			p.job("update", jobOff, "running")
-		}},
-	} {
+		"no job":          {change: func(*plugin) {}, wantDetail: noJob},
+		"not yet enabled": {jobs: []Config{runtime}, change: func(*plugin) {}, wantDetail: noJob},
+		"never": {
+			jobs:       []Config{never},
+			change:     func(p *plugin) { p.job(never, "enable", "running") },
+			wantJob:    never.Name,
+			wantDetail: "load: never",
+		},
+		"disabled": {
+			jobs:       []Config{runtime},
+			change:     func(p *plugin) { p.job(runtime, "disable", "disabled") },
+			wantDetail: noJob,
+		},
+		"disabled later": {
+			jobs: []Config{runtime},
+			change: func(p *plugin) {
+				p.job(runtime, "enable", "running")
+				p.waitForStatus(testApplication, "Waiting for data")
+				p.job(runtime, "disable", "disabled")
+			},
+			loaded:     true,
+			wantDetail: noJob,
+		},
+		"removed": {
+			change: func(p *plugin) {
+				p.create(runtime)
+				p.job(runtime, "enable", "running")
+				p.waitForStatus(testApplication, "Waiting for data")
+				p.job(runtime, "remove", "")
+				p.wait(0, regexp.QuoteMeta("CONFIG "+jobID(runtime)+" delete"))
+			},
+			loaded:     true,
+			wantDetail: noJob,
+		},
+		"edited to never": {
+			jobs: []Config{runtime},
+			change: func(p *plugin) {
+				p.job(runtime, "enable", "running")
+				p.waitForStatus(testApplication, "Waiting for data")
+				p.job(never, "update", "running")
+			},
+			loaded:     true,
+			wantJob:    never.Name,
+			wantDetail: "load: never",
+		},
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			f := fakehost.New(t)
-			p := startPlugin(t, newTestSystem(f), test.config)
+			p := startPlugin(t, newTestSystem(f), test.jobs...)
 			p.wait(0, `FUNCTION GLOBAL "java:applications" `)
-			if test.config == on || test.config == off {
-				p.wait(0, "CONFIG "+testJobID+" create accepted")
-			}
 			test.change(p)
-			p.waitForStatus("Not monitored")
-			status, restart, detail := p.row()
-			require.Equal(t, "Not monitored", status)
-			require.Equal(t, test.loaded, restart)
-			require.Equal(t, "The Java job is off or not running", detail)
+			p.waitForStatus(testApplication, "Not monitored")
+			row := p.row(testApplication)
+			require.Equal(t, test.wantJob, row.job)
+			require.Equal(t, test.loaded, row.restart)
+			require.Contains(t, row.detail, test.wantDetail)
 			if !test.loaded {
 				require.Empty(t, f.Attached())
 				require.Equal(t, "127.0.0.1:0", f.Address(), "the receiver was never opened")
 			}
-			listener, err := f.Listen("tcp4", "127.0.0.1:338")
-			require.NoError(t, err, "the port is free")
-			require.NoError(t, listener.Close())
+			requireFreePort(t, f)
 		})
 	}
 }
 
+// A wrong job is refused on every way into the plugin, with the reason.
+func TestWrongJobIsRefused(t *testing.T) {
+	good := newConfig(fakehost.JAR, host.LoadRuntime)
+	wrong := func(change func(c *Config)) Config {
+		c := good
+		change(&c)
+		return c
+	}
+	tests := map[string]struct {
+		job     Config
+		wantErr string
+	}{
+		"name":           {job: wrong(func(c *Config) { c.Service = "shop" }), wantErr: `must be \"checkout@shop\"`},
+		"no application": {job: wrong(func(c *Config) { c.Application = "" }), wantErr: "application is required"},
+		"no owner":       {job: wrong(func(c *Config) { c.Service = "" }), wantErr: "service is required"},
+		"two owners":     {job: wrong(func(c *Config) { c.Account = "alice" }), wantErr: "either service or account"},
+		"load":           {job: wrong(func(c *Config) { c.Load = "startup" }), wantErr: "load must be"},
+		"interval":       {job: wrong(func(c *Config) { c.UpdateEvery = 10 }), wantErr: "update_every must be 1"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			refused := func(p *plugin, command string) {
+				t.Helper()
+				code, body := p.call("config "+command, payload(t, test.job))
+				assert.NotContains(t, []string{"200", "202"}, code, command)
+				assert.Contains(t, body, test.wantErr, command)
+			}
+
+			f := fakehost.New(t)
+			p := startPlugin(t, newTestSystem(f), good)
+			for _, command := range []string{"test", "userconfig"} {
+				refused(p, testTemplateID+" "+command+" "+test.job.Name)
+				refused(p, jobID(good)+" "+command)
+			}
+			p.job(good, "enable", "running")
+			p.waitForStatus(testApplication, "Waiting for data")
+			offset := p.mark()
+			refused(p, jobID(good)+" update")
+			require.NotContains(t, p.out.from(offset), "status failed")
+			require.Equal(t, "Waiting for data", p.row(testApplication).status, "the job continues")
+
+			p.stop()
+
+			// The job manager accepts any new job. It fails, and a restart tells why.
+			f = fakehost.New(t)
+			p = startPlugin(t, newTestSystem(f), test.job)
+			p.job(test.job, "enable", "failed")
+			refused(p, jobID(test.job)+" restart")
+			p.stop()
+			p = startPlugin(t, newTestSystem(f))
+			p.create(test.job)
+			p.job(test.job, "enable", "failed")
+			refused(p, jobID(test.job)+" restart")
+			require.Empty(t, f.Attached())
+		})
+	}
+}
+
+// One job waits for a port that another program holds.
 func TestFailedJobRunsWithoutUserAction(t *testing.T) {
 	f := fakehost.New(t)
 	f.Load(f.JVM.ID)
+	addOther(f)
 	listener, err := f.Listen("tcp4", "127.0.0.1:338")
 	require.NoError(t, err)
-	p := startPlugin(t, newTestSystem(f), "live_instrumentation: true")
-	p.wait(0, "CONFIG "+testJobID+" create accepted")
-	p.job("enable", "", "failed")
-	p.waitForStatus("Not monitored")
-	_, restart, _ := p.row()
-	require.True(t, restart)
+	loading, never := newConfig(fakehost.JAR, host.LoadRuntime), newConfig(otherJAR, host.LoadNever)
+	p := startPlugin(t, newTestSystem(f), loading, never)
+	p.job(loading, "enable", "failed")
+	p.waitForStatus(testApplication, "Not monitored")
+	require.True(t, p.row(testApplication).restart)
+	p.job(never, "enable", "running")
+	p.waitForJVMs(0, never, "not loaded")
 
 	offset := p.mark()
 	require.NoError(t, listener.Close())
-	p.wait(offset, "CONFIG "+testJobID+" status running")
-	p.waitForStatus("Waiting for data")
+	p.waitForJob(offset, loading, "running")
+	p.waitForStatus(testApplication, "Waiting for data")
+	require.NotContains(t, p.out.from(offset), "CONFIG "+jobID(never))
 	require.Equal(t, 60, Creator(nil).AutoDetectionRetry)
 }
 
-// Every way to end a job, with and without a running load.
+// Every way to end a job, with and without a running load. Another job collects
+// all the time.
 func TestEveryEndOfAJob(t *testing.T) {
-	const include = `{"live_instrumentation":true,"include":"checkout* *"}`
+	job, other := newConfig(fakehost.JAR, host.LoadRuntime), newConfig(otherJAR, host.LoadRuntime)
+	never := newConfig(fakehost.JAR, host.LoadNever)
 	for name, change := range map[string]func(p *plugin){
-		"edit":    func(p *plugin) { p.job("update", include, "running") },
-		"restart": func(p *plugin) { p.job("restart", "", "running") },
+		"edit": func(p *plugin) {
+			p.job(never, "update", "running")
+			p.waitForStatus(testApplication, "Not monitored")
+			p.job(job, "update", "running")
+		},
+		"restart": func(p *plugin) { p.job(job, "restart", "running") },
 		"disable and enable": func(p *plugin) {
-			p.job("disable", "", "disabled")
-			p.job("enable", "", "running")
+			p.job(job, "disable", "disabled")
+			p.job(job, "enable", "running")
+		},
+		"remove and add": func(p *plugin) {
+			p.job(job, "remove", "")
+			p.create(job)
+			p.job(job, "enable", "running")
 		},
 		"restart of the job manager": func(p *plugin) {
 			offset := p.mark()
 			require.NoError(p.t, p.agent.Restart(p.t.Context()))
-			p.wait(offset, "CONFIG "+testJobID+" create accepted")
-			p.job("enable", "", "running")
+			p.wait(offset, regexp.QuoteMeta("CONFIG "+jobID(other)+" create accepted job "))
+			p.job(other, "enable", "running")
+			p.create(job)
+			p.job(job, "enable", "running")
 		},
 		"end of the plugin": nil,
 	} {
@@ -334,16 +534,23 @@ func TestEveryEndOfAJob(t *testing.T) {
 		} {
 			t.Run(name+"/"+outcome, func(t *testing.T) {
 				f := fakehost.New(t)
-				if test.status == "Blocked" {
-					f.Outcome = protocol.Blocked
-				}
+				addOther(f)
 				sys := newTestSystem(f)
-				var loads atomic.Int32
+				var loads, otherLoads atomic.Int32
 				loading := make(chan struct{})
 				sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+					if req.JAR == otherJAR {
+						otherLoads.Add(1)
+						return f.Attach(ctx, req)
+					}
 					first := loads.Add(1) == 1
 					// The helper marks the JVM before it answers.
-					result := f.Attach(ctx, req)
+					result := protocol.AttachResult{
+						Status: protocol.Blocked,
+					}
+					if test.status != protocol.Blocked {
+						result = f.Attach(ctx, req)
+					}
 					if first && test.running {
 						close(loading)
 						<-ctx.Done()
@@ -353,14 +560,17 @@ func TestEveryEndOfAJob(t *testing.T) {
 					}
 					return result
 				}
-				p := startPlugin(t, sys, "live_instrumentation: true")
-				p.wait(0, "CONFIG "+testJobID+" create accepted")
-				p.job("enable", "", "running")
+				p := startPlugin(t, sys, other)
+				p.job(other, "enable", "running")
+				p.waitForStatus(otherApplication, "Waiting for data")
+				require.Equal(t, http.StatusOK, send(t, f, otherPID))
+				p.create(job)
+				p.job(job, "enable", "running")
 				if test.running {
 					<-loading
-					p.waitForStatus("Attaching")
+					p.waitForStatus(testApplication, "Attaching")
 				} else {
-					p.waitForStatus(test.status)
+					p.waitForStatus(testApplication, test.status)
 				}
 				if change == nil {
 					p.stop()
@@ -368,73 +578,165 @@ func TestEveryEndOfAJob(t *testing.T) {
 					return
 				}
 				change(p)
-				p.waitForStatus(test.status)
+				p.waitForStatus(testApplication, test.status)
+				require.Equal(t, http.StatusOK, send(t, f, otherPID))
+				p.waitForStatus(otherApplication, "Collecting")
 				p.stop()
 				require.EqualValues(t, test.loads, loads.Load())
+				require.EqualValues(t, 1, otherLoads.Load())
 			})
 		}
 	}
 }
 
-func TestReceiverFailureDoesNotEndTheJob(t *testing.T) {
+// One job has a running load and a waiting JVM while the other one comes and goes.
+func TestOtherJobsLeaveARunningLoadAlone(t *testing.T) {
+	job, other := newConfig(fakehost.JAR, host.LoadRuntime), newConfig(otherJAR, host.LoadRuntime)
 	f := fakehost.New(t)
+	addOther(f)
+	sys := newTestSystem(f)
+	loading, finish := make(chan struct{}), make(chan struct{})
+	sys.Attach = func(ctx context.Context, req protocol.AttachRequest) protocol.AttachResult {
+		result := f.Attach(ctx, req)
+		if req.JAR == fakehost.JAR {
+			close(loading)
+			select {
+			case <-finish:
+			case <-ctx.Done():
+				result.Status = protocol.Unknown
+			}
+		}
+		return result
+	}
+	p := startPlugin(t, sys, job, other)
+	p.job(job, "enable", "running")
+	<-loading
+	p.job(other, "enable", "running")
+	p.waitForStatus(otherApplication, "Queued")
+	p.job(newConfig(otherJAR, host.LoadNever), "update", "running")
+	p.waitForStatus(otherApplication, "Not monitored")
+	p.job(other, "update", "running")
+	p.job(other, "restart", "running")
+	p.job(other, "disable", "disabled")
+	require.Equal(t, "Attaching", p.row(testApplication).status)
+	p.job(other, "enable", "running")
+	close(finish)
+	p.waitForStatus(testApplication, "Waiting for data")
+	p.waitForStatus(otherApplication, "Waiting for data")
+	require.Len(t, f.Attached(), 2)
+}
+
+func TestChangeOfLoad(t *testing.T) {
+	runtime, never := newConfig(fakehost.JAR, host.LoadRuntime), newConfig(fakehost.JAR, host.LoadNever)
+	other := newConfig(otherJAR, host.LoadRuntime)
+	f := fakehost.New(t)
+	addOther(f)
+	p := startPlugin(t, newTestSystem(f), never, other)
+	p.job(other, "enable", "running")
+	p.job(never, "enable", "running")
+	p.waitForJVMs(0, never, "not loaded")
+	p.waitForStatus(otherApplication, "Waiting for data")
+	require.Equal(t, http.StatusOK, send(t, f, otherPID))
+	require.Equal(t, http.StatusForbidden, send(t, f, f.JVM.PID))
+	require.Len(t, f.Attached(), 1)
+
+	offset := p.mark()
+	p.job(runtime, "update", "running")
+	p.waitForStatus(testApplication, "Waiting for data")
+	p.waitForJVMs(offset, runtime, "no data")
+	offset = p.mark()
+	require.Equal(t, http.StatusOK, send(t, f, f.JVM.PID))
+	p.waitForStatus(testApplication, "Collecting")
+	p.waitForJVMs(offset, runtime, "collecting")
+
+	offset = p.mark()
+	p.job(never, "update", "running")
+	require.Equal(t, http.StatusForbidden, send(t, f, f.JVM.PID))
+	require.Equal(t, http.StatusOK, send(t, f, otherPID))
+	p.waitForStatus(testApplication, "Not monitored")
+	p.waitForJVMs(offset, never, "no data")
+
+	p.job(runtime, "update", "running")
+	p.waitForStatus(testApplication, "Waiting for data")
+	require.Equal(t, http.StatusOK, send(t, f, f.JVM.PID))
+	p.waitForStatus(testApplication, "Collecting")
+	require.Len(t, f.Attached(), 2, "the agent is loaded once")
+}
+
+func TestReceiverFailureDoesNotEndTheJobs(t *testing.T) {
+	jobs := []Config{newConfig(fakehost.JAR, host.LoadRuntime), newConfig(otherJAR, host.LoadRuntime)}
+	f := fakehost.New(t)
+	addOther(f)
 	sys := newTestSystem(f)
 	sys.Interval = 50 * time.Millisecond
-	p := startPlugin(t, sys, "live_instrumentation: true")
-	p.wait(0, "CONFIG "+testJobID+" create accepted")
-	p.job("enable", "", "running")
-	p.waitForStatus("Waiting for data")
+	p := startPlugin(t, sys, jobs...)
+	for _, job := range jobs {
+		p.job(job, "enable", "running")
+		p.waitForStatus(job.Application, "Waiting for data")
+	}
 	offset := p.mark()
 	f.FailReceiver()
-	export := readExport(t)
 	client := http.Client{
 		Timeout: 3 * time.Second,
 	}
 	defer client.CloseIdleConnections()
-	// Like a JVM, repeat the export. One that waits too long for its collection is dropped.
-	require.Eventually(t, func() bool {
-		fakehost.StampExport(export, time.Now())
-		reply, err := client.Do(
-			fakehost.NewExportRequest(t, f.Address(), testInstance, fakehost.EncodeExport(t, export)),
-		)
-		if err != nil || reply.Body.Close() != nil || reply.StatusCode != http.StatusOK {
-			return false
+	for i, job := range jobs {
+		export := readExport(t)
+		id := procfs.ID{
+			PID:       fakeproc.PID + i,
+			StartTime: f.JVM.StartTime,
 		}
-		return strings.Contains(p.out.from(offset), "CHART 'java.")
-	}, 10*time.Second, 200*time.Millisecond)
-	p.waitForStatus("Collecting")
-	require.NotContains(t, p.out.from(offset), "CONFIG "+testJobID, "the job keeps its status")
-	require.Len(t, f.Attached(), 1)
+		// Like a JVM, repeat the export. One that waits too long for its collection is dropped.
+		require.Eventually(t, func() bool {
+			fakehost.StampExport(export, time.Now())
+			reply, err := client.Do(
+				fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export)),
+			)
+			if err != nil || reply.Body.Close() != nil || reply.StatusCode != http.StatusOK {
+				return false
+			}
+			return strings.Contains(p.out.from(offset), "CHART 'java_"+job.Name+".java_pool_connections_")
+		}, 10*time.Second, 200*time.Millisecond)
+		p.waitForStatus(job.Application, "Collecting")
+	}
+	require.NotContains(t, p.out.from(offset), "CONFIG "+testTemplateID, "the jobs keep their status")
+	require.Len(t, f.Attached(), 2)
 }
 
-func TestDeadHostPartFailsTheJob(t *testing.T) {
+func TestDeadHostPartFailsTheJobs(t *testing.T) {
+	jobs := []Config{newConfig(fakehost.JAR, host.LoadRuntime), newConfig(otherJAR, host.LoadNever)}
 	f := fakehost.New(t)
+	addOther(f)
 	sys := newTestSystem(f)
 	sys.Interval = 20 * time.Millisecond
-	p := startPlugin(t, sys, "live_instrumentation: true")
-	p.wait(0, "CONFIG "+testJobID+" create accepted")
-	p.job("enable", "", "running")
-	p.waitForStatus("Waiting for data")
+	p := startPlugin(t, sys, jobs...)
+	for _, job := range jobs {
+		p.job(job, "enable", "running")
+	}
+	p.waitForStatus(testApplication, "Waiting for data")
 	offset := p.mark()
 	p.service.ctx.broken.Store(true)
-	p.wait(offset, "CONFIG "+testJobID+" status failed")
-	listener, err := f.Listen("tcp4", "127.0.0.1:338")
-	require.NoError(t, err, "the port is free")
-	require.NoError(t, listener.Close())
+	for _, job := range jobs {
+		p.waitForJob(offset, job, "failed")
+	}
+	requireFreePort(t, f)
 	code, reason := p.call("java:applications", "")
 	require.Equal(t, "503", code)
 	require.Contains(t, reason, host.ErrStopped.Error())
 
-	code, reason = p.call("config "+testJobID+" restart", "")
-	require.Equal(t, "422", code)
-	require.Contains(t, reason, host.ErrStopped.Error())
+	for _, job := range jobs {
+		code, reason = p.call("config "+jobID(job)+" restart", "")
+		require.Equal(t, "422", code)
+		require.Contains(t, reason, host.ErrStopped.Error())
+	}
 	offset = p.mark()
 	time.Sleep(1500 * time.Millisecond)
-	require.NotContains(t, p.out.from(offset), "CONFIG "+testJobID, "no retry can succeed")
+	require.NotContains(t, p.out.from(offset), "CONFIG "+testTemplateID, "no retry can succeed")
 }
 
-// Everything but a running job leaves the host part alone.
+// Everything but a running job that loads leaves the host part alone.
 func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
+	never, runtime := newConfig(fakehost.JAR, host.LoadNever), newConfig(fakehost.JAR, host.LoadRuntime)
 	f := fakehost.New(t)
 	sys := newTestSystem(f)
 	var opened atomic.Int32
@@ -442,26 +744,60 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 		opened.Add(1)
 		return f.Listen(network, address)
 	}
-	p := startPlugin(t, sys, "live_instrumentation: false")
-	p.wait(0, "CONFIG "+testJobID+" create accepted")
+	p := startPlugin(t, sys, never)
 	commands := func() {
 		t.Helper()
-		for command, payload := range map[string]string{"schema": "", "get": "", "test java": jobOn, "userconfig java": jobOn} {
-			code, body := p.call("config "+testJobID+" "+command, payload)
+		options := payload(t, runtime)
+		for command, payload := range map[string]string{
+			testTemplateID + " schema":                     "",
+			testTemplateID + " test " + runtime.Name:       options,
+			testTemplateID + " userconfig " + runtime.Name: options,
+			jobID(runtime) + " get":                        "",
+			jobID(runtime) + " test":                       options,
+			jobID(runtime) + " userconfig":                 options,
+		} {
+			code, body := p.call("config "+command, payload)
 			require.Equal(t, "200", code, "%s: %s", command, body)
 		}
 	}
 	commands()
-	p.job("enable", "", "running")
+	p.job(never, "enable", "running")
 	commands()
-	p.waitForStatus("Not monitored")
+	p.waitForStatus(testApplication, "Not monitored")
 	require.Zero(t, opened.Load())
 	require.Empty(t, f.Attached())
 
-	p.job("update", jobOn, "running")
-	p.waitForStatus("Waiting for data")
+	p.job(runtime, "update", "running")
+	p.waitForStatus(testApplication, "Waiting for data")
 	commands()
-	p.waitForStatus("Waiting for data")
+	p.waitForStatus(testApplication, "Waiting for data")
 	require.EqualValues(t, 1, opened.Load())
 	require.Len(t, f.Attached(), 1)
+}
+
+// What the dashboard shows and saves again is the job as it was.
+func TestConfigurationRoundTrips(t *testing.T) {
+	job := Config{
+		Name:        "shop_orders@shop_x2dapi",
+		Application: "shop.orders",
+		Service:     `shop\x2dapi`,
+		Load:        "runtime",
+	}
+	p := startPlugin(t, newTestSystem(fakehost.New(t)))
+	p.create(job)
+	p.job(job, "enable", "running")
+	code, form := p.call("config "+jobID(job)+" get", "")
+	require.Equal(t, "200", code, form)
+	require.JSONEq(t, `{"application":"shop.orders","service":"shop\\x2dapi","load":"runtime"}`, form)
+	for _, options := range []string{payload(t, job), form} {
+		code, preview := p.call("config "+testTemplateID+" userconfig "+job.Name, options)
+		require.Equal(t, "200", code, preview)
+		var file struct {
+			Jobs []Config `yaml:"jobs"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(preview), &file))
+		require.Equal(t, []Config{job}, file.Jobs)
+	}
+	code, body := p.call("config "+jobID(job)+" update", form)
+	require.Contains(t, []string{"200", "202"}, code, body)
 }

@@ -25,9 +25,9 @@ const (
 	maxExportSize       = 384 << 10
 )
 
-func (reg *Registration) newReceiverServer() *http.Server {
+func (h *Host) newReceiverServer() *http.Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+protocol.MetricsPath, reg.handleExport)
+	mux.HandleFunc("POST "+protocol.MetricsPath, h.handleExport)
 	return &http.Server{
 		Handler:           mux,
 		ConnContext:       withAccount,
@@ -40,9 +40,9 @@ func (reg *Registration) newReceiverServer() *http.Server {
 	}
 }
 
-func (reg *Registration) handleExport(w http.ResponseWriter, r *http.Request) {
+func (h *Host) handleExport(w http.ResponseWriter, r *http.Request) {
 	// Recognize the JVM before reading anything else that the sender controls.
-	id, err := reg.recognize(r)
+	reg, id, err := h.recognize(r)
 	if err != nil {
 		w.Header().Set("Connection", "close")
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -65,35 +65,49 @@ func (reg *Registration) handleExport(w http.ResponseWriter, r *http.Request) {
 
 var errUnrecognized = errors.New("unrecognized Java process")
 
-// recognize returns the JVM that sent the request. The kernel names the account
-// that owns the connection, and procfs confirms that this account runs the
-// reported process. The marker proves that Netdata loaded the agent into it.
-func (reg *Registration) recognize(r *http.Request) (procfs.ID, error) {
-	h := reg.host
+// recognize returns the JVM that sent the request, and the job that collects from
+// it. The kernel names the account that owns the connection, and procfs confirms
+// that this account runs the reported process. The marker proves that Netdata
+// loaded the agent into it.
+func (h *Host) recognize(r *http.Request) (*Registration, procfs.ID, error) {
 	id, ok := procfs.ParseID(r.Header.Get(protocol.ProcessHeader))
 	if !ok {
-		return procfs.ID{}, errUnrecognized
+		return nil, procfs.ID{}, errUnrecognized
 	}
 	account := r.Context().Value(accountKey{}).(uint32)
 	status, err := procfs.ReadStatus(procfs.Path(h.sys.ProcDir, id.PID, ""))
 	if err != nil || status.Mixed || status.UID != account {
-		return procfs.ID{}, errUnrecognized
+		return nil, procfs.ID{}, errUnrecognized
 	}
 	// Read after the account. The marked process existed before the request, so
 	// the account belongs to it when it still exists now.
 	if start, err := procfs.StartTime(h.sys.ProcDir, id.PID); err != nil || start != id.StartTime {
-		return procfs.ID{}, errUnrecognized
+		return nil, procfs.ID{}, errUnrecognized
 	}
 	if marked, err := marker.Exists(h.sys.MarkerDir, id); err != nil || !marked {
-		return procfs.ID{}, errUnrecognized
+		return nil, procfs.ID{}, errUnrecognized
 	}
+	reg := h.collector(id)
+	if reg == nil {
+		reg = h.adopt(id)
+	}
+	if reg == nil {
+		return nil, procfs.ID{}, errUnrecognized
+	}
+	return reg, id, nil
+}
+
+// collector returns the job that has admitted the JVM, or nil.
+func (h *Host) collector(id procfs.ID) *Registration {
 	h.mu.Lock()
-	admitted := reg.ingress.Admitted(id.String())
-	h.mu.Unlock()
-	if !admitted && !reg.adopt(id) {
-		return procfs.ID{}, errUnrecognized
+	defer h.mu.Unlock()
+	instance := id.String()
+	for _, reg := range h.registrations {
+		if reg.ingress.Admitted(instance) {
+			return reg
+		}
 	}
-	return id, nil
+	return nil
 }
 
 // ownsMarkedJVM reports whether any export of this account can be accepted. It
@@ -106,22 +120,21 @@ func (h *Host) ownsMarkedJVM(account uint32) bool {
 	})
 }
 
-// adopt admits a JVM that was loaded before this job started, without waiting
-// for the next list of processes. Its application name comes from procfs.
-func (reg *Registration) adopt(id procfs.ID) bool {
-	h := reg.host
+// adopt admits a JVM that was loaded before its job started, without waiting for
+// the next list of processes. Procfs, not the export, names its application. It
+// returns nil when no job collects from this application.
+func (h *Host) adopt(id procfs.ID) *Registration {
 	p, err := jvm.Inspect(h.sys.ProcDir, id.PID)
-	if err != nil || p == nil || p.ID != id || !p.Eligible || !reg.selects(p.JAR) {
-		return false
+	if err != nil || p == nil || p.ID != id || !p.Eligible {
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.registration != reg {
-		// The job has ended while the request was being checked.
-		return false
+	reg := h.loader(p.Application)
+	if reg != nil {
+		reg.ingress.Restore(id.String(), p.Application.Name)
 	}
-	reg.ingress.Restore(id.String(), p.Application.Name)
-	return true
+	return reg
 }
 
 // decodeExport returns the HTTP status to reply with when it refuses the request.
@@ -155,7 +168,8 @@ func decodeExport(w http.ResponseWriter, r *http.Request) (*collectorv1.ExportMe
 }
 
 // ingestExport stores the export and prepares the reply. It fails when the
-// admission ended while the request was being read.
+// admission ended while the request was being read, also when another job has
+// followed.
 func (reg *Registration) ingestExport(
 	r *http.Request,
 	id procfs.ID,

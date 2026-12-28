@@ -3,65 +3,137 @@
 package java
 
 import (
-	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v2"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
-func TestJavaJobDefaultsAndChecks(t *testing.T) {
-	creator := Creator(nil)
-	stock, err := os.ReadFile("../../config/java/java.conf")
-	require.NoError(t, err)
-	require.NoError(t, creator.InputValidator.ValidateFile(stock))
-	var file struct {
-		Jobs []Config `yaml:"jobs"`
-	}
-	require.NoError(t, yaml.Unmarshal(stock, &file))
-	off := Config{
-		Include: "*",
-	}
-	require.Equal(t, []Config{off}, file.Jobs)
-	require.Equal(t, &off, creator.Config())
-	c := creator.CreateV2().(*Collector)
-	require.Equal(t, off, c.Configuration())
-	collecttest.AssertConfigSchemaDefaults(t, creator, c.Config)
-	const live = `{"live_instrumentation":true,"include":"!orders-test*.jar orders*.jar"}`
-	require.NoError(t, creator.InputValidator.ValidateJob([]byte(live), "application/json"))
-	require.NoError(t, json.Unmarshal([]byte(live), &c.Config))
-	require.NoError(t, c.Init(t.Context()))
-	require.NoError(t, c.Check(t.Context()))
-	c.Include = "!orders.jar"
-	require.Error(t, c.Init(t.Context()))
-	require.Error(t, c.Check(t.Context()))
+func TestConfigSchemaDefaults(t *testing.T) {
+	collecttest.AssertConfigSchemaDefaults(t, Creator(nil), New(nil).Config)
 }
 
-func TestIncludeSelectsApplications(t *testing.T) {
-	for name, test := range map[string]struct {
-		include  string
-		selected []string
-		skipped  []string
+func TestConfigCheck(t *testing.T) {
+	tests := map[string]struct {
+		config  Config
+		wantErr string
 	}{
-		"everything":       {include: "*", selected: []string{"orders.jar", ""}},
-		"exact name":       {include: "orders.jar", selected: []string{"orders.jar"}, skipped: []string{"orders-2.jar", "Orders.jar"}},
-		"several patterns": {include: " orders*.jar\tbilling*.jar ", selected: []string{"orders-2.jar", "billing.jar"}, skipped: []string{"stock.jar"}},
-		"all but one":      {include: "!billing*.jar *", selected: []string{"orders.jar"}, skipped: []string{"billing-1.2.jar"}},
-		"first match wins": {include: "* !billing*.jar", selected: []string{"billing-1.2.jar"}},
-	} {
+		"service": {
+			config: Config{
+				Name:        "orders@shop",
+				UpdateEvery: 1,
+				Application: "orders",
+				Service:     "shop",
+				Load:        "runtime",
+			},
+		},
+		"account": {
+			config: Config{
+				Name:        "orders@~alice",
+				Application: "orders",
+				Account:     "alice",
+			},
+		},
+		"characters that a name cannot have": {
+			config: Config{
+				Name:        "shop_orders@shop_x2dapi",
+				Application: "shop.orders",
+				Service:     `shop\x2dapi`,
+			},
+		},
+		"no application": {
+			config: Config{
+				Name:    "orders@shop",
+				Service: "shop",
+			},
+			wantErr: "application is required",
+		},
+		"no owner": {
+			config: Config{
+				Name:        "orders",
+				Application: "orders",
+			},
+			wantErr: "service is required",
+		},
+		"two owners": {
+			config: Config{
+				Name:        "orders@shop",
+				Application: "orders",
+				Service:     "shop",
+				Account:     "alice",
+			},
+			wantErr: "either service or account",
+		},
+		"unknown load": {
+			config: Config{
+				Name:        "orders@shop",
+				Application: "orders",
+				Service:     "shop",
+				Load:        "startup",
+			},
+			wantErr: `load must be "never" or "runtime", got "startup"`,
+		},
+		"interval": {
+			config: Config{
+				Name:        "orders@shop",
+				UpdateEvery: 2,
+				Application: "orders",
+				Service:     "shop",
+			},
+			wantErr: "update_every must be 1",
+		},
+		"negative interval": {
+			config: Config{
+				Name:        "orders@shop",
+				UpdateEvery: -1,
+				Application: "orders",
+				Service:     "shop",
+			},
+			wantErr: "update_every must be 1",
+		},
+		"another name": {
+			config: Config{
+				Name:        "java",
+				Application: "orders",
+				Service:     "shop",
+			},
+			wantErr: `must be "orders@shop", got "java"`,
+		},
+		"name of a service instead of an account": {
+			config: Config{
+				Name:        "orders@alice",
+				Application: "orders",
+				Account:     "alice",
+			},
+			wantErr: `must be "orders@~alice", got "orders@alice"`,
+		},
+		"no name": {
+			config: Config{
+				Application: "orders",
+				Service:     "shop",
+			},
+			wantErr: `must be "orders@shop"`,
+		},
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			included, err := parseInclude(test.include)
+			c := New(nil)
+			c.Config = test.config
+			err := c.Init(t.Context())
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				return
+			}
 			require.NoError(t, err)
-			for _, application := range test.selected {
-				assert.True(t, included.MatchString(application), application)
-			}
-			for _, application := range test.skipped {
-				assert.False(t, included.MatchString(application), application)
-			}
+			require.NoError(t, c.Check(t.Context()))
+			assert.Equal(t, jvm.Application{
+				Name:    test.config.Application,
+				Service: test.config.Service,
+				Account: test.config.Account,
+			}, c.target())
 		})
 	}
 }

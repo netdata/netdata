@@ -11,6 +11,7 @@ import (
 
 type collectorMetrics struct {
 	meter    metrix.SnapshotMeter
+	jvms     metrix.SnapshotMeasureSetGauge
 	http     metrix.SnapshotMeasureSetGauge
 	duration metrix.SnapshotMeasureSetGauge
 	pool     metrix.SnapshotMeasureSetGauge
@@ -47,8 +48,13 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	}
 	ranges = append(ranges, "inf")
 	return &collectorMetrics{
-		meter:          meter,
-		http:           meter.MeasureSetGauge("http", withFields("requests", "server_errors", "unclassified_responses")),
+		meter: meter,
+		jvms: meter.MeasureSetGauge("jvms",
+			withFields("collecting", "no_data", "waiting", "refused", "not_loaded")),
+		http: meter.MeasureSetGauge(
+			"http",
+			withFields("requests", "server_errors", "unclassified_responses"),
+		),
 		duration:       meter.MeasureSetGauge("duration", withFields(ranges...), metrix.WithUnit("requests/s")),
 		durationFields: len(ranges),
 		pool: meter.MeasureSetGauge("hikari",

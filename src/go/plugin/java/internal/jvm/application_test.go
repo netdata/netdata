@@ -90,7 +90,6 @@ func TestJobName(t *testing.T) {
 	}{
 		"service":           {app: Application{Name: "orders", Service: "shop-api"}, want: "orders@shop-api"},
 		"account":           {app: Application{Name: "orders", Account: "deploy"}, want: "orders@~deploy"},
-		"unknown JAR":       {app: Application{Service: "orders"}, want: ""},
 		"refused in names":  {app: Application{Name: "a.b c", Service: `d:e\x2df`}, want: "a_b_c@d_e_x2df"},
 		"separators":        {app: Application{Name: "a@~b", Service: "~deploy"}, want: "a__b@_deploy"},
 		"changed in charts": {app: Application{Name: "a+b%c", Account: "d$"}, want: "a_b_c@~d_"},
@@ -100,9 +99,6 @@ func TestJobName(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := test.app.JobName()
 			require.Equal(t, test.want, got)
-			if got == "" {
-				return
-			}
 			require.NoError(t, dyncfg.JobNameRuleStrict(got))
 			job := confgroup.Config{"name": got}
 			job.ApplyDefaults(confgroup.Default{})

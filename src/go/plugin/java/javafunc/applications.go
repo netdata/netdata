@@ -6,11 +6,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-const applicationsHelp = "Java applications, live instrumentation status and fresh HTTP and HikariCP coverage"
+const applicationsHelp = "Java applications with their jobs, monitoring status and fresh HTTP and HikariCP coverage"
 
 // Application is one row: a JVM and what is currently known about it.
 type Application struct {
 	Name string
+	// Job is empty when no running job monitors the application.
+	Job string
 	// Service is the systemd service. Account is only set outside a service.
 	Service    string
 	Account    string
@@ -34,6 +36,7 @@ type applicationColumn struct {
 // applicationColumns is the table layout. Its order is the order of the cells.
 var applicationColumns = []applicationColumn{
 	textColumn("Application", true, func(a Application) string { return a.Name }),
+	textColumn("Job", true, func(a Application) string { return a.Job }),
 	textColumn("Service", true, func(a Application) string { return a.Service }),
 	textColumn("Account", true, func(a Application) string { return a.Account }),
 	textColumn("JAR file", true, func(a Application) string { return a.JAR }),

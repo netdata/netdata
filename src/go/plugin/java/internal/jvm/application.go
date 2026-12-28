@@ -21,17 +21,12 @@ type Application struct {
 	Account string
 }
 
-// JobName returns the only name that the job of this application can have, or an
-// empty string when the JAR is not known.
+// JobName returns the only name that the job of this application can have.
 func (a Application) JobName() string {
-	switch {
-	case a.Name == "":
-		return ""
-	case a.Service != "":
+	if a.Service != "" {
 		return jobNamePart(a.Name) + "@" + jobNamePart(a.Service)
-	default:
-		return jobNamePart(a.Name) + "@~" + jobNamePart(a.Account)
 	}
+	return jobNamePart(a.Name) + "@~" + jobNamePart(a.Account)
 }
 
 // jobNamePart replaces what job names cannot contain, the separators of the

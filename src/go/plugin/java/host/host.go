@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package host owns what exists once per host, whatever the job says: the list of
-// JVMs, the receiver, the agent loads with their limit and the data of the
-// applications Function. It knows neither job settings nor charts.
+// Package host owns what exists once per host, whatever the jobs say: the list of
+// JVMs, the receiver, the queue of agent loads with their limit and the data of
+// the applications Function. It serves one registration per monitored application
+// and knows no charts.
 package host
 
 import (
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
@@ -54,9 +56,14 @@ func LocalSystem() System {
 	}
 }
 
+// errNotListed is the state before the first list.
+var errNotListed = errors.New("Java applications are not listed yet, try again in a moment")
+
 // Host is a process service. Jobs can register before Run starts and after its
 // requested end, but then no JVMs are listed. After any other end, Register and
 // Applications return ErrStopped.
+//
+// Take the locks in the order of their fields.
 type Host struct {
 	log *logger.Logger
 	sys System
@@ -64,21 +71,36 @@ type Host struct {
 	listNow chan struct{}
 	// stopped is closed when Run ends without a request.
 	stopped chan struct{}
-	// taken is set while a job registers or is registered. Only its owner opens
-	// the receiver.
-	taken atomic.Bool
+	// queued announces a new queue.
+	queued chan struct{}
+
+	// receiving lets only one job at a time open or close the receiver. Opening
+	// takes seconds on a host that drops local connections.
+	receiving sync.Mutex
+	receiver  *receiver
+	// openErr is the result of the last attempt to open the receiver for a job.
+	openErr  error
+	openings atomic.Uint64
 
 	// loads keeps a list from missing a load that starts or ends meanwhile. It
-	// guards the attempts and the queue of the registration.
-	loads sync.Mutex
+	// guards the queue. The attempts change only while loads and mu are held.
+	loads   sync.Mutex
+	pending []jvm.Process
 
 	// Admission, removal, new observations and the displayed state share one
-	// commit boundary. mu guards everything below.
-	mu           sync.Mutex
-	registration *Registration
-	targets      map[procfs.ID]targetState
+	// commit boundary. mu guards everything below. Nothing slow happens under it.
+	mu            sync.Mutex
+	registrations map[jvm.Application]*Registration
+	targets       map[procfs.ID]*target
+	replicas      map[jvm.Application][]*target
+	// loading is the JVM that the helper is attaching to, if any.
+	loading procfs.ID
+	// full is set while the host has as many instrumented JVMs as allowed.
+	full bool
 	// listErr is the reason why targets are not up to date.
 	listErr error
+	// receiverErr is the reason why the open receiver has stopped.
+	receiverErr error
 }
 
 func New(sys System) *Host {
@@ -87,7 +109,10 @@ func New(sys System) *Host {
 		sys:     sys,
 		listNow: make(chan struct{}, 1),
 		stopped: make(chan struct{}),
-		targets: make(map[procfs.ID]targetState),
+		queued:  make(chan struct{}, 1),
+
+		registrations: make(map[jvm.Application]*Registration),
+		listErr:       errNotListed,
 	}
 }
 
@@ -113,9 +138,12 @@ func (h *Host) Run(ctx context.Context) {
 	}
 }
 
-func (h *Host) requestList() {
+func (h *Host) requestList() { signal(h.listNow) }
+
+// signal leaves one message in a channel with room for one.
+func signal(c chan<- struct{}) {
 	select {
-	case h.listNow <- struct{}{}:
+	case c <- struct{}{}:
 	default:
 	}
 }

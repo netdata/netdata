@@ -24,6 +24,7 @@ func (f *fixture) Applications() ([]Application, error) {
 	f.reads++
 	return []Application{{
 		Name:       "checkout",
+		Job:        "checkout@shop",
 		Service:    "shop",
 		JAR:        "checkout-1.4.jar",
 		Instance:   "instance",
@@ -102,8 +103,8 @@ func TestReadOnlyProtocol(t *testing.T) {
 				require.NotContains(t, result, "data")
 				return
 			}
-			require.Len(t, result["columns"], 12)
-			want := []any{"checkout", "shop", "", "checkout-1.4.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
+			require.Len(t, result["columns"], 13)
+			want := []any{"checkout", "checkout@shop", "shop", "", "checkout-1.4.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
 			require.Equal(t, []any{want}, result["data"])
 		})
 	}

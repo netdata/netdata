@@ -1,6 +1,28 @@
 version: v1
 context_namespace: java
 groups:
+  - family: JVMs
+    metrics: [jvms_collecting, jvms_no_data, jvms_waiting, jvms_refused, jvms_not_loaded]
+    charts:
+      - title: JVMs by monitoring state
+        context: application_jvms
+        units: JVMs
+        type: stacked
+        # Job names that differ only in the position of "@" share a chart type. The
+        # label keeps their chart IDs apart.
+        instances:
+          by_labels: [application]
+        dimensions:
+          - selector: jvms_collecting
+            name: collecting
+          - selector: jvms_no_data
+            name: no data
+          - selector: jvms_waiting
+            name: waiting
+          - selector: jvms_refused
+            name: refused
+          - selector: jvms_not_loaded
+            name: not loaded
   - family: HTTP
     metrics:
       - http_requests

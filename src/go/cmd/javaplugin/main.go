@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // java.plugin hosts the host-wide part of Java monitoring, the Java applications
-// Function and one editable monitoring job.
+// Function and one monitoring job per application.
 package main
 
 import (
@@ -81,6 +81,7 @@ func main() {
 		RunModePolicy:    policy.Agent(false),
 		DiscoveryProviders: []discovery.ProviderFactory{
 			discoveryproviders.File(),
+			// Without it, the plugin would end when the stock job file is missing.
 			discoveryproviders.Dummy(),
 		},
 		MinUpdateEvery:          1,

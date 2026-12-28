@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,12 +17,21 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
-func everything(string) bool { return true }
+// checkout is the application that runs on every fake host.
+var checkout = applicationOf(fakehost.JAR)
 
-func nothing(string) bool { return false }
+// exportTime is when the export in the test data was recorded.
+var exportTime = time.Unix(1791540100, 0)
+
+// applicationOf names the application of a fake JVM.
+func applicationOf(jar string) jvm.Application {
+	return fakeproc.JVM(fakeproc.PID, fakehost.Account, jar).Application
+}
 
 func newHost(t *testing.T) (*fakehost.Host, *Host) {
 	t.Helper()
@@ -38,15 +48,16 @@ func newHost(t *testing.T) (*fakehost.Host, *Host) {
 }
 
 // enroll registers a job without a receiver, so that a test takes every step.
-func enroll(h *Host, selects func(string) bool) *Registration {
-	h.registration = newRegistration(h, selects)
-	return h.registration
+func enroll(h *Host, app jvm.Application, load Load) *Registration {
+	reg := newRegistration(h, app, load)
+	h.registrations[app] = reg
+	return reg
 }
 
 // register ends the registration with the test, unless the test withdraws it.
-func register(t *testing.T, h *Host, selects func(string) bool) (reg *Registration, withdraw func()) {
+func register(t *testing.T, h *Host, app jvm.Application, load Load) (reg *Registration, withdraw func()) {
 	t.Helper()
-	reg, err := h.Register(selects)
+	reg, err := h.Register(app, load)
 	require.NoError(t, err)
 	withdraw = sync.OnceFunc(reg.Withdraw)
 	t.Cleanup(withdraw)
@@ -75,12 +86,20 @@ func applications(t *testing.T, h *Host) []javafunc.Application {
 // waitForStatus waits until the Function shows one application with this status.
 func waitForStatus(t *testing.T, h *Host, status string) javafunc.Application {
 	t.Helper()
+	return waitForStatuses(t, h, status)[0]
+}
+
+// waitForStatuses waits until the Function shows these states in the order of the
+// process IDs.
+func waitForStatuses(t *testing.T, h *Host, want ...string) []javafunc.Application {
+	t.Helper()
 	var rows []javafunc.Application
 	require.Eventually(t, func() bool {
-		rows = applications(t, h)
-		return len(rows) == 1 && rows[0].Status == status
-	}, 5*time.Second, 5*time.Millisecond, "waiting for %q", status)
-	return rows[0]
+		var err error
+		rows, err = h.Applications()
+		return err == nil && slices.Equal(statuses(rows), want)
+	}, 5*time.Second, 5*time.Millisecond, "waiting for %q", want)
+	return rows
 }
 
 func readExport(t *testing.T) *collectorv1.ExportMetricsServiceRequest {
@@ -91,19 +110,19 @@ func readExport(t *testing.T) *collectorv1.ExportMetricsServiceRequest {
 // sendExport delivers an export over a connection of the given account.
 func sendExport(
 	t *testing.T,
-	reg *Registration,
+	h *Host,
 	account uint32,
 	process string,
 	body []byte,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	return serveExport(t, reg, account, fakehost.NewExportRequest(t, "127.0.0.1:338", process, body))
+	return serveExport(t, h, account, fakehost.NewExportRequest(t, "127.0.0.1:338", process, body))
 }
 
-func serveExport(t *testing.T, reg *Registration, account uint32, req *http.Request) *httptest.ResponseRecorder {
+func serveExport(t *testing.T, h *Host, account uint32, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	w := httptest.NewRecorder()
-	reg.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
+	h.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
 		account: account,
 	})))
 	return w

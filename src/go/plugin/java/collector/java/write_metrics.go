@@ -47,6 +47,28 @@ func (m *collectorMetrics) writeCycle(apps []ingest.Application) {
 	}
 }
 
+// writeJVMs writes a gap while the JVMs of the host are not known.
+func (m *collectorMetrics) writeJVMs(application string, jvms *host.JVMs) {
+	values := map[string]metrix.SampleValue{
+		"collecting": math.NaN(),
+		"no_data":    math.NaN(),
+		"waiting":    math.NaN(),
+		"refused":    math.NaN(),
+		"not_loaded": math.NaN(),
+	}
+	if jvms != nil {
+		values["collecting"] = float64(jvms.Collecting)
+		values["no_data"] = float64(jvms.NoData)
+		values["waiting"] = float64(jvms.Waiting)
+		values["refused"] = float64(jvms.Refused)
+		values["not_loaded"] = float64(jvms.NotLoaded)
+	}
+	m.jvms.ObserveFields(values, m.meter.LabelSet(metrix.Label{
+		Key:   "application",
+		Value: application,
+	}))
+}
+
 func (m *collectorMetrics) writeHTTP(labels metrix.LabelSet, seen *observedSignals, app ingest.Application) {
 	if app.HTTPBoundary {
 		seen.http, seen.duration = true, true

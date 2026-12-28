@@ -90,7 +90,7 @@ func TestRunClosesConnectionsOfOtherAccounts(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
 	f.Account = fakehost.Account + 1
-	register(t, h, everything)
+	register(t, h, checkout, LoadRuntime)
 	conn, err := net.Dial("tcp4", f.Address())
 	require.NoError(t, err)
 	defer conn.Close()

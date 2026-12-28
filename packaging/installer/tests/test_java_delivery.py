@@ -145,7 +145,8 @@ endif()
         config = ROOT / 'src/go/plugin/java/config'
         self.assertEqual((stage / PLUGIN_CONFIG).read_text(), (config / 'java.conf').read_text())
         self.assertEqual((stage / JOB_CONFIG).read_text(), (config / 'java/java.conf').read_text())
-        self.assertIn('live_instrumentation: false', (stage / JOB_CONFIG).read_text())
+        # Without a job, nothing is loaded into an application.
+        self.assertRegex((stage / JOB_CONFIG).read_text(), r'\A(#.*\n|\n)+\Z')
         for name in (*bundle_files, 'opentelemetry-javaagent.properties'):
             self.assertTrue((stage / DATA / name).is_file(), name)
         # Every JVM loads the extension from the path of the final installation.

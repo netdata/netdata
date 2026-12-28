@@ -18,6 +18,8 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -27,9 +29,9 @@ func TestReceiverRecognizesJVM(t *testing.T) {
 		process string
 		account uint32
 		change  func(*fakehost.Host, *Host)
-		// excluded is set when the job does not select the JVM.
-		excluded bool
-		ok       bool
+		// jobs replaces the job that collects from the JVM.
+		jobs func(*Host)
+		ok   bool
 	}{
 		"marked JVM of the account": {process: fakehost.Instance, account: fakehost.Account, change: accept, ok: true},
 		"another account":           {process: fakehost.Instance, account: fakehost.Account + 1, change: accept},
@@ -53,7 +55,15 @@ func TestReceiverRecognizesJVM(t *testing.T) {
 		"unreadable marker": {process: fakehost.Instance, account: fakehost.Account, change: func(f *fakehost.Host, h *Host) {
 			h.sys.MarkerDir = f.Proc.Dir + "/uptime"
 		}},
-		"excluded": {process: fakehost.Instance, account: fakehost.Account, change: accept, excluded: true},
+		"no job": {process: fakehost.Instance, account: fakehost.Account, change: accept, jobs: func(*Host) {}},
+		"job never loads": {process: fakehost.Instance, account: fakehost.Account, change: accept, jobs: func(h *Host) {
+			enroll(h, checkout, LoadNever)
+		}},
+		"only another application": {process: fakehost.Instance, account: fakehost.Account, change: accept, jobs: func(h *Host) {
+			enroll(h, jvm.Application{Name: "checkout", Service: "other"}, LoadRuntime)
+			enroll(h, jvm.Application{Name: "checkout", Account: "checkout"}, LoadRuntime)
+			enroll(h, jvm.Application{Name: "other", Service: "checkout"}, LoadRuntime)
+		}},
 		"unsupported": {process: fakehost.Instance, account: fakehost.Account, change: func(f *fakehost.Host, _ *Host) {
 			f.Proc.WriteOf(f.JVM.PID, "cmdline", "java\x00-cp\x00/x\x00Main\x00")
 		}},
@@ -61,18 +71,22 @@ func TestReceiverRecognizesJVM(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
 			f.Load(f.JVM.ID)
-			reg := enroll(h, func(string) bool { return !test.excluded })
+			if test.jobs == nil {
+				enroll(h, checkout, LoadRuntime)
+			} else {
+				test.jobs(h)
+			}
 			test.change(f, h)
 			body := &countingReader{}
 			req := httptest.NewRequest(http.MethodPost, protocol.MetricsPath, body)
 			req.Header.Set("Content-Type", contentTypeProtobuf)
 			req.Header.Set("x-netdata-java-process", test.process)
 			w := httptest.NewRecorder()
-			reg.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
+			h.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
 				account: test.account,
 			})))
 
-			assert.Equal(t, test.ok, reg.ingress.Admitted(fakehost.Instance))
+			assert.Equal(t, test.ok, h.collector(f.JVM.ID) != nil)
 			if test.ok {
 				assert.Equal(t, http.StatusOK, w.Code)
 				assert.NotZero(t, body.reads)
@@ -108,11 +122,11 @@ func TestReceiverChecksEveryExport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
 			f.Load(f.JVM.ID)
-			reg := enroll(h, everything)
+			enroll(h, checkout, LoadRuntime)
 			body := fakehost.EncodeExport(t, readExport(t))
-			require.Equal(t, http.StatusOK, sendExport(t, reg, fakehost.Account, fakehost.Instance, body).Code)
+			require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
 			test.change(f)
-			assert.Equal(t, test.want, sendExport(t, reg, test.account, fakehost.Instance, body).Code)
+			assert.Equal(t, test.want, sendExport(t, h, test.account, fakehost.Instance, body).Code)
 		})
 	}
 }
@@ -120,7 +134,7 @@ func TestReceiverChecksEveryExport(t *testing.T) {
 func TestReceiverRefusesJVMRevokedWhileReading(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)
-	reg := enroll(h, everything)
+	reg := enroll(h, checkout, LoadRuntime)
 	body := &countingReader{
 		onRead: func() {
 			h.mu.Lock()
@@ -132,7 +146,7 @@ func TestReceiverRefusesJVMRevokedWhileReading(t *testing.T) {
 	req.Header.Set("Content-Type", contentTypeProtobuf)
 	req.Header.Set("x-netdata-java-process", fakehost.Instance)
 	w := httptest.NewRecorder()
-	reg.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
+	h.handleExport(w, req.WithContext(withAccount(t.Context(), &accountConn{
 		account: fakehost.Account,
 	})))
 	assert.Equal(t, http.StatusForbidden, w.Code)
@@ -146,7 +160,7 @@ func TestReceiverRefusesBeforeBody(t *testing.T) {
 	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 	f.Proc.Add(other)
 	f.Load(other.ID)
-	register(t, h, everything)
+	register(t, h, checkout, LoadRuntime)
 	conn, err := net.Dial("tcp4", f.Address())
 	require.NoError(t, err)
 	defer conn.Close()
@@ -162,6 +176,52 @@ func TestReceiverRefusesBeforeBody(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	_, err = replies.ReadByte()
 	require.ErrorIs(t, err, io.EOF)
+}
+
+// Every job gets the exports of its own application only.
+func TestExportsReachTheirOwnJob(t *testing.T) {
+	f, h := newHost(t)
+	now := time.Now()
+	h.sys.Now = func() time.Time { return now }
+	orders := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
+	f.Proc.Add(orders)
+	billing := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "billing.jar")
+	f.Proc.Add(billing)
+	jobs := map[procfs.ID]*Registration{
+		f.JVM.ID:   enroll(h, checkout, LoadRuntime),
+		orders.ID:  enroll(h, orders.Application, LoadRuntime),
+		billing.ID: enroll(h, billing.Application, LoadNever),
+	}
+	for id := range jobs {
+		f.Load(id)
+	}
+	export := readExport(t)
+	for _, listed := range []bool{false, true} {
+		if listed {
+			h.refresh(t.Context())
+		}
+		now = now.Add(time.Second)
+		fakehost.StampExport(export, now)
+		body := fakehost.EncodeExport(t, export)
+		for id, reg := range jobs {
+			want := http.StatusOK
+			if id == billing.ID {
+				want = http.StatusForbidden
+			}
+			require.Equal(t, want, sendExport(t, h, fakehost.Account, id.String(), body).Code)
+			for other, reg := range jobs {
+				exports := reg.Collect().Exports
+				if other != id || id == billing.ID {
+					require.Empty(t, exports)
+					continue
+				}
+				require.Len(t, exports, 1)
+				require.Equal(t, id.String(), exports[0].Instance)
+				require.Equal(t, reg.application.Name, exports[0].Name)
+			}
+			require.LessOrEqual(t, len(reg.ingress.Instances()), 1)
+		}
+	}
 }
 
 // countingReader is an empty request body.

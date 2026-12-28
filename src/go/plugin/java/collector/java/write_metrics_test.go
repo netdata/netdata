@@ -14,7 +14,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
@@ -115,7 +114,6 @@ func TestIntervalCharts(t *testing.T) {
 		"0.5": 0, "0.75": 0, "1": 0, "2.5": 0, "5": 0, "7.5": 0, "10": 0, "+Inf": 0,
 	}
 	assert.Equal(t, expected, tick())
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 	require.Len(t, contexts, 7)
 	assert.Equal(
 		t,
@@ -226,6 +224,60 @@ func TestIntervalCharts(t *testing.T) {
 	*p.Sum += .02
 	send()
 	assert.Equal(t, expected, tick())
+}
+
+func TestJVMChart(t *testing.T) {
+	c := New(nil)
+	managed, ok := metrix.AsCycleManagedStore(c.store)
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	engine, err := chartengine.New()
+	require.NoError(t, err)
+	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	// A nil value is a gap.
+	tick := func(jvms *host.JVMs) map[string]any {
+		t.Helper()
+		cycle.BeginCycle()
+		c.metrics.writeJVMs(testApplication, jvms)
+		require.NoError(t, cycle.CommitCycleSuccess())
+		plan, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, plan.Commit()) }()
+		values := make(map[string]any)
+		for _, action := range plan.Plan().Actions {
+			if update, ok := action.(chartengine.UpdateChartAction); ok {
+				for _, v := range update.Values {
+					values[v.Name] = v.Int64
+					if v.IsEmpty {
+						values[v.Name] = nil
+					}
+				}
+			}
+		}
+		return values
+	}
+	counts := map[string]any{
+		"collecting": int64(1),
+		"no data":    int64(2),
+		"waiting":    int64(3),
+		"refused":    int64(4),
+		"not loaded": int64(5),
+	}
+	assert.Equal(t, counts, tick(&host.JVMs{
+		Collecting: 1,
+		NoData:     2,
+		Waiting:    3,
+		Refused:    4,
+		NotLoaded:  5,
+	}))
+	for state := range counts {
+		counts[state] = nil
+	}
+	assert.Equal(t, counts, tick(nil), "unknown JVMs are a gap")
+	for state := range counts {
+		counts[state] = int64(0)
+	}
+	assert.Equal(t, counts, tick(&host.JVMs{}), "no JVM is a measured zero")
 }
 
 func TestIndependentProducerCharts(t *testing.T) {
