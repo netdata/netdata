@@ -111,6 +111,15 @@ type gapReports struct {
 	stopped string          // which read limit was reached
 }
 
+func (r *gapReports) applications(yield func(*string) bool) {
+	for i := range r.reports {
+		report := &r.reports[i]
+		if !yield(&report.blocked.Application) || !yield(&report.blocking.Application) {
+			return
+		}
+	}
+}
+
 // gapReportsQuery returns the statement that reads the reports of all gaps, and its parameters.
 func gapReportsQuery(target eventFileTarget, gaps []ReportGap) (string, []any) {
 	query := &strings.Builder{}

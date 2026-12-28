@@ -3,6 +3,7 @@
 package mssqlfunc
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -20,8 +21,9 @@ type queryPlanColumn struct {
 }
 
 const (
-	queryPlanOrderColumn  = "Order"
-	queryPlanParentColumn = "Parent"
+	queryPlanOrderColumn    = "Order"
+	queryPlanParentColumn   = "Parent"
+	queryPlanWarningsColumn = "Warnings"
 )
 
 // queryPlanColumns are the columns of a plan. Their names are the headers in the dashboard.
@@ -36,7 +38,6 @@ var queryPlanColumns = func() []queryPlanColumn {
 				Transform: funcapi.FieldTransformNone,
 				Sort:      funcapi.FieldSortAscending,
 				Visible:   true,
-				Wrap:      true,
 				Summary:   funcapi.FieldSummaryCount,
 				Filter:    funcapi.FieldFilterNone,
 			},
@@ -89,7 +90,7 @@ var queryPlanColumns = func() []queryPlanColumn {
 		"The operator as SQL Server Management Studio names it, below the operator that uses its rows",
 		func(o showplan.Operator) string { return o.Name },
 	)
-	operator.Sticky = true
+	operator.Sticky, operator.Wrap = true, true
 	operator.TreeParent = queryPlanParentColumn
 	cost := estimate(
 		"Cost %",
@@ -113,6 +114,12 @@ var queryPlanColumns = func() []queryPlanColumn {
 		func(o showplan.Operator, _ float64) any { return o.Rows },
 	)
 	rows.Visible = true
+	warnings := text(
+		queryPlanWarningsColumn,
+		"What SQL Server warns about in this plan, and indexes that it suggests",
+		func(o showplan.Operator) string { return strings.Join(o.Warnings, "\n") },
+	)
+	warnings.FullWidth = true
 	object := text(
 		"Object",
 		"Table, view or function that the operator reads or changes",
@@ -132,6 +139,7 @@ var queryPlanColumns = func() []queryPlanColumn {
 		order,
 		operator,
 		cost,
+		warnings,
 		object,
 		index,
 		text(
@@ -140,11 +148,6 @@ var queryPlanColumns = func() []queryPlanColumn {
 			func(o showplan.Operator) string { return strings.Join(o.Conditions, "\n") },
 		),
 		rows,
-		text(
-			"Warnings",
-			"What SQL Server warns about in this plan, and indexes that it suggests",
-			func(o showplan.Operator) string { return strings.Join(o.Warnings, "\n") },
-		),
 		estimate(
 			"Est. Executions",
 			"How often SQL Server expected to run this operator, such as once for each outer row of a loop",
@@ -178,8 +181,16 @@ var queryPlanColumns = func() []queryPlanColumn {
 	}
 }()
 
-func queryPlanColumnSet() funcapi.ColumnSet[queryPlanColumn] {
-	return funcapi.Columns(queryPlanColumns, func(c queryPlanColumn) funcapi.ColumnMeta { return c.ColumnMeta })
+// queryPlanColumnSet returns the columns for a plan. Warnings have a wide column in front, which most plans do not need.
+func queryPlanColumnSet(plan *showplan.Plan, shown int) funcapi.ColumnSet[queryPlanColumn] {
+	warned := len(plan.Operators) > shown ||
+		slices.ContainsFunc(plan.Operators, func(o showplan.Operator) bool { return len(o.Warnings) > 0 })
+	return funcapi.Columns(queryPlanColumns, func(c queryPlanColumn) funcapi.ColumnMeta {
+		if c.Name == queryPlanWarningsColumn {
+			c.Visible = warned
+		}
+		return c.ColumnMeta
+	})
 }
 
 // queryPlanData returns a row for each operator. For a very large plan it returns the most expensive ones, everything

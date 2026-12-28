@@ -170,7 +170,7 @@ func TestSessionHistory(t *testing.T) {
 	})
 
 	t.Run("rows at the time they are about", func(t *testing.T) {
-		blocked := "Session 52 waits 1s for 51"
+		blocked := "Session 52 (orders, web) waits 1s for 51"
 		assert.Equal(t, []string{"1 sessions, 1 blocked", blocked}, messages(call(t, window(45, 55, ""))))
 		all := messages(call(t, window(0, 200, "")))
 		require.Len(t, all, 9)

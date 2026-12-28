@@ -159,14 +159,14 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 		first: at(1),
 		last:  at(9),
 	}, shape.planRuntime)
-	options := planOptions(stmt.plans, 0)
+	options := planOptions(stmt.plans, 0, at(9).Add(5*time.Minute))
 	ids, _ := planOptionNames(funcapi.ParamConfig{
 		Options: options,
 	})
 	assert.Equal(t, []string{"auto", "9", "5", "3", "6"}, ids)
 	assert.Equal(
 		t,
-		"41% of time · 23.33 ms mean · 3 runs · 2026-01-01 10:01 to 10:09 UTC · plan 9 · forced",
+		"41% of time · 23.33 ms mean · 3 runs · last run 5 min ago · plan 9 · forced",
 		options[1].Name,
 	)
 	assert.Equal(t, "no recorded runs · plan 6", options[4].Name)
@@ -196,7 +196,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 
 	for _, want := range []string{
 		"Query: " + testPlanQuery,
-		"3 runs with this plan (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
+		"3 runs with this plan in all that Query Store keeps (2026-01-01 10:00 to 11:00 UTC). Averages per run: 20.00 ms duration, 10.00 ms CPU, 100 logical reads, 1 rows.",
 		"This plan has 75% of the total time of the query, which has 2 plans.",
 		"Database shop, procedure dbo.find_customer (query ID 70), query IDs 70, 71, query hash 0xAA, plan IDs 4, 9 (this is plan 9 for query ID 71), plan hash 0x01.",
 		missingDatabaseAccess("monitoring", queryPlanName).of("secret"),
@@ -214,21 +214,21 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 		columns[column.(map[string]any)["index"].(int)] = name
 	}
 	require.Equal(t, []string{
-		"Order", "Operator", "Cost %", "Object", "Index", "Conditions", "Est. Rows", "Warnings",
+		"Order", "Operator", "Cost %", "Warnings", "Object", "Index", "Conditions", "Est. Rows",
 		"Est. Executions", "Self Cost", "Est. Total Cost", "Details", "Depth", "Parent",
 	}, columns)
 	rows := response.Data.([][]any)
 	require.Len(t, rows, 4)
-	assert.Equal(t, []any{1, "SELECT", nil, "", "", "", nil, "Type conversion can prevent an index seek"}, rows[0][:8])
+	assert.Equal(t, []any{1, "SELECT", nil, "Type conversion can prevent an index seek", "", "", "", nil}, rows[0][:8])
 	assert.Equal(t, []any{0, nil}, rows[0][12:])
 	assert.Equal(t, []any{3, "Index Scan"}, rows[2][:2])
 	assert.InDelta(t, 85.6, rows[2][2], 0.1)
 	assert.Equal(t, []any{
+		"",
 		"dbo.customers",
 		"ix_customers_email",
 		"Filter: CONVERT_IMPLICIT(nvarchar(100),customers.email,0) = @email",
 		1.0,
-		"",
 	}, rows[2][3:8])
 	assert.Equal(t, []any{2, 2}, rows[2][12:])
 }

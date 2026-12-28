@@ -50,7 +50,12 @@ var queryHistoryColumns = func() []queryColumn {
 		funcapi.FieldSummaryMax,
 	)
 	lastExecution.sortChoice = true
-	totalWait := totalTimeColumn("totalWait", "Total Wait", "Total Wait Time").ofWaits("rs.wait_ms")
+	totalWait := totalTimeColumn(
+		"totalWait",
+		"Total Wait",
+		"Time spent waiting, for locks and everything else. Every thread of a parallel query counts, so this can exceed "+
+			"the total time.",
+	).ofWaits("rs.wait_ms")
 	totalWait.Chart = nil // it includes the lock waits, which have a chart
 
 	cols := slices.Insert(slices.Clone(queryColumns), queryColumnIndex(queryColumns, queryColumnLockWait)+1, totalWait)

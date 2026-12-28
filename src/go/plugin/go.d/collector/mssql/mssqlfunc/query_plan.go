@@ -41,7 +41,7 @@ func queryPlanFunctionConfig() funcapi.FunctionConfig {
 		RequireCloud:   true,
 		RawRequest:     true,
 		ManagedInfo:    true,
-		RequiredParams: queryPlanParams(nil, planOptions(nil, 0)),
+		RequiredParams: queryPlanParams(nil, planOptions(nil, 0, time.Time{})),
 	}
 }
 
@@ -162,7 +162,7 @@ func (f *funcQueryPlan) respond(
 	if info {
 		return &funcapi.FunctionResponse{
 			Status:         200,
-			RequiredParams: queryPlanParams(statementOptions(listed, nil), planOptions(nil, 0)),
+			RequiredParams: queryPlanParams(statementOptions(listed, nil), planOptions(nil, 0, time.Time{})),
 		}, nil
 	}
 	if request.statement == nil {
@@ -206,12 +206,12 @@ func (f *funcQueryPlan) respond(
 	return &funcapi.FunctionResponse{
 		Status:            200,
 		Help:              f.help(statement, shape, selected, reader.queryStoreReader, note),
-		Columns:           queryPlanColumnSet().BuildColumns(),
+		Columns:           queryPlanColumnSet(plan, queryPlanOperators).BuildColumns(),
 		Data:              queryPlanData(plan, queryPlanOperators),
 		DefaultSortColumn: queryPlanOrderColumn,
 		RequiredParams: queryPlanParams(
 			statementOptions(listed, statement),
-			planOptions(statement.plans, request.planID),
+			planOptions(statement.plans, request.planID, time.Now()),
 		),
 	}, nil
 }
@@ -309,7 +309,7 @@ func (s *plannedStatement) runsHelp(shape queryPlanShape) string {
 	}
 	runs := float64(shape.runs)
 	text := fmt.Sprintf(
-		"%s with this plan (%s). Averages per run: %s duration, %s CPU, %.0f logical reads, %.0f rows.",
+		"%s with this plan in all that Query Store keeps (%s). Averages per run: %s duration, %s CPU, %.0f logical reads, %.0f rows.",
 		formatCount(shape.runs, "run", "runs"), formatPeriod(shape.first, shape.last),
 		formatMilliseconds(shape.duration/runs), formatMilliseconds(shape.cpu/runs), shape.reads/runs, shape.rows/runs,
 	)
@@ -413,7 +413,7 @@ func statementLabel(text planQueryText, database string, runs int64, duration, t
 }
 
 // planOptions returns the choices of the plan selector. As for the query, the displayed plan has the requested ID.
-func planOptions(plans []queryPlanShape, selected int64) []funcapi.ParamOption {
+func planOptions(plans []queryPlanShape, selected int64, now time.Time) []funcapi.ParamOption {
 	total := 0.0
 	for _, plan := range plans {
 		total += plan.duration
@@ -429,7 +429,7 @@ func planOptions(plans []queryPlanShape, selected int64) []funcapi.ParamOption {
 		stored, displayed := plan.displayPlan(selected)
 		options = append(options, funcapi.ParamOption{
 			ID:      strconv.FormatInt(stored.id, 10),
-			Name:    plan.label(total, stored),
+			Name:    plan.label(total, stored, now),
 			Default: displayed,
 		})
 	}

@@ -23,6 +23,7 @@ import (
 type sessionReader struct {
 	db     Queryer
 	server ServerInfo
+	jobs   agentJobNames // optional, for a reader that is used again and again
 }
 
 // DMV datetimes carry no offset. Convert display values on the server, keeping
@@ -424,7 +425,17 @@ func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]
 		sessions[id] = &session
 		return nil
 	}, r.server.sessionQueries().info, ids)
-	return sessions, err
+	if err != nil {
+		return nil, err
+	}
+	r.jobs.apply(ctx, r.db, func(yield func(*string) bool) {
+		for _, session := range sessions {
+			if !yield(&session.application) {
+				return
+			}
+		}
+	})
+	return sessions, nil
 }
 
 // readDetails adds what costs a lookup per row, so call it only with the rows to show.

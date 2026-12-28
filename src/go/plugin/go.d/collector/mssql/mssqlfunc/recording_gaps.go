@@ -135,6 +135,7 @@ func (f *GapFiller) Fill(ctx context.Context, gaps []ReportGap) ([]GapFill, erro
 	if err != nil {
 		return failed(fmt.Errorf("reading database names: %w", err))
 	}
+	agentJobNames(nil).apply(ctx, conn, read.applications)
 	for _, gap := range readable {
 		fill, err := source.fill(ctx, gap, read, names)
 		if err != nil {

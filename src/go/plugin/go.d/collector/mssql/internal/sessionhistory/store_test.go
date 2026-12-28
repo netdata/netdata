@@ -174,12 +174,14 @@ func TestSession_Message(t *testing.T) {
 		"waits for another session": {
 			session: Session{
 				ID:              74,
+				Application:     "Checkout",
+				Host:            "web-1",
 				BlockedBy:       "66",
 				WaitTime:        14350 * time.Millisecond,
 				Root:            root,
 				BlockedSessions: 2,
 			},
-			want: "Session 74 waits 14.35s for 66 (root blocker 54, OrderService) and blocks 2",
+			want: "Session 74 (Checkout, web-1) waits 14.35s for 66 (root blocker 54, OrderService) and blocks 2",
 		},
 		"root blocker without an application": {
 			session: Session{
@@ -195,10 +197,11 @@ func TestSession_Message(t *testing.T) {
 		"no session at the top": {
 			session: Session{
 				ID:        74,
+				Host:      "web-1",
 				BlockedBy: "66",
 				WaitTime:  time.Second,
 			},
-			want: "Session 74 waits 1s for 66",
+			want: "Session 74 (web-1) waits 1s for 66",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -437,13 +437,26 @@ func (s *Session) message() string {
 	}
 	switch {
 	case waits != "" && blocks != "":
-		return fmt.Sprintf("Session %d %s and %s", s.ID, waits, blocks)
+		return s.name() + " " + waits + " and " + blocks
 	case waits != "" || blocks != "":
-		return fmt.Sprintf("Session %d %s", s.ID, waits+blocks)
+		return s.name() + " " + waits + blocks
 	case s.Command != "":
-		return fmt.Sprintf("Session %d runs %s", s.ID, s.Command)
+		return s.name() + " runs " + s.Command
 	default:
-		return fmt.Sprintf("Session %d", s.ID)
+		return s.name()
+	}
+}
+
+// name tells who the session is, such as Session 71 (Checkout, web-1).
+func (s *Session) name() string {
+	name := fmt.Sprintf("Session %d", s.ID)
+	switch {
+	case s.Application == "" && s.Host == "":
+		return name
+	case s.Application == "" || s.Host == "":
+		return name + " (" + s.Application + s.Host + ")"
+	default:
+		return name + " (" + s.Application + ", " + s.Host + ")"
 	}
 }
 
