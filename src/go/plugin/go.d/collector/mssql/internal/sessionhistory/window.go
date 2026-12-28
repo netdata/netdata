@@ -11,10 +11,15 @@ import (
 )
 
 const (
-	// Rounding leaves tiny holes between samples, and one failed sample leaves a hole of some seconds.
+	// Rounding leaves tiny holes between samples. One failed sample leaves up to a second, or 5 seconds in rows of
+	// earlier versions.
 	minHole = 10 * time.Second
-	// The next sample can still be on its way.
-	minHoleAtEnd = 25 * time.Second
+	// Two parts with missing blockers become one across such a hole, but not across a complete sample, which stands for
+	// 8 seconds or more.
+	maxJoinedHole = 6 * time.Second
+	// One sample can have failed, up to 12 seconds after the last good one, and the next can still be on its way. It
+	// comes up to 12 seconds later and takes up to 5 seconds.
+	minHoleAtEnd = 29 * time.Second
 )
 
 // Window is what the history of a job says about a time frame.
@@ -257,7 +262,7 @@ func (w *Window) addLost(found map[string]int) {
 	slices.SortFunc(lost, compareUnsampled)
 	var previous *Unsampled
 	for _, part := range lost {
-		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < minHole {
+		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < maxJoinedHole {
 			previous.To = later(previous.To, part.To)
 			continue
 		}

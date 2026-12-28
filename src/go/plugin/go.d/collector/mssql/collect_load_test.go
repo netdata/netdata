@@ -146,7 +146,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 					}
 				})
 			assert.Equal(t, test.want, got)
-			assert.Equal(t, len(activities), dimensions, "every dimension has a value")
+			assert.Equal(t, len(activityDimensions), dimensions, "every dimension has a value")
 		})
 	}
 }
@@ -304,7 +304,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 			if i == 3 {
 				ending = " = 0\n"
 			}
-			require.Equal(t, len(activities), strings.Count(frames["active_sessions"], ending))
+			require.Equal(t, len(activityDimensions), strings.Count(frames["active_sessions"], ending))
 		}
 	}
 }

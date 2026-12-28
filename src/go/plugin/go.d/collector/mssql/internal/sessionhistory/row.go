@@ -41,6 +41,7 @@ const (
 	FieldWaitCategory     = "MSSQL_WAIT_CATEGORY"
 	FieldWaitTime         = "MSSQL_WAIT_TIME_MS"
 	FieldWaitResource     = "MSSQL_WAIT_RESOURCE"
+	FieldWorkerActivity   = "MSSQL_WORKER_ACTIVITY"
 	FieldBlockedBy        = "MSSQL_BLOCKED_BY"
 	FieldRootSession      = "MSSQL_ROOT_SESSION_ID"
 	FieldRootApplication  = "MSSQL_ROOT_APPLICATION"
@@ -173,6 +174,10 @@ type Session struct {
 	WaitTime     time.Duration
 	WaitResource string
 	BlockedBy    string
+	// WorkerActivity is what the workers of a parallel query do: a wait type, or waitcategory.CPU when they run or are
+	// ready to. The wait above is mostly that of the main thread, which waits for them. It is empty when the sample
+	// found no workers, in samples made from reports, and in rows that earlier versions stored.
+	WorkerActivity string
 
 	// Root is the session at the top of the tree, for the rows below it.
 	Root *Root
@@ -360,6 +365,7 @@ func (s *Session) encode(f *eventjournal.Fields) {
 		addDuration(f, FieldWaitTime, s.WaitTime)
 	}
 	addText(f, FieldBlockedBy, s.BlockedBy)
+	addText(f, FieldWorkerActivity, s.WorkerActivity)
 	if s.BlockedSessions > 0 {
 		f.AddInt(FieldBlockedSessions, int64(s.BlockedSessions))
 	}

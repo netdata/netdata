@@ -95,10 +95,10 @@ modules:
           objects, changes no settings, and leaves the Extended Events sessions it reads untouched. SQL Server lists its
           connections under the application name `Netdata`, unless the DSN sets another one with `app name`.
 
-          With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions every 10
-          seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it could not
-          record, it reads the blocked process reports that SQL Server wrote meanwhile, if an administrator has set them
-          up.
+          With `functions.session_history.enabled`, a job also records the running, blocked and blocking sessions about
+          every 10 seconds, on a connection of its own, and stores them on the disk of the Agent. After a time when it
+          could not record, it reads the blocked process reports that SQL Server wrote meanwhile, if an administrator has
+          set them up.
       default_behavior:
         auto_detection:
           description: ""
@@ -209,10 +209,11 @@ modules:
               `functions.plan_history.limit` changes (500).
             - `running-queries` returns at most 500 rows, including blockers. A row is skipped if its required
               blockers do not fit. See [Running Queries](#running-queries) for how the limit applies to each row.
-            - Session history holds what it found every 10 seconds. A block that ends between two samples is not in it. A
-              sample stores up to 200 rows, prioritizing the heads of blocking trees, other blockers, blocked requests
-              and then running requests. Totals include rows beyond the limit. `blocking-history` warns when some heads
-              are missing and returns at most 500 blockers.
+            - Session history holds what it found about every 10 seconds. The time between two samples varies between 8
+              and 12 seconds, so that they do not stay in step with jobs that run regularly. A block that ends between
+              two samples is not in it. A sample stores up to 200 rows, prioritizing the heads of blocking trees, other
+              blockers, blocked requests and then running requests. Totals include rows beyond the limit.
+              `blocking-history` warns when some heads are missing and returns at most 500 blockers.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
@@ -2780,6 +2781,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Field `MSSQL_WAIT_CATEGORY`: group of the wait type, the same as in the wait charts."
+              - name: Worker Activity
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WORKER_ACTIVITY`: for a parallel query, what its workers do: the wait type, such as PAGEIOLATCH_SH while they read from disk, or `CPU` when they run or wait for a CPU. When they do different things, the choice is the same as in the active sessions chart: one worker on a CPU counts first, and waits for other workers count last. Empty when the sample found no workers, in rows made from SQL Server reports, and in rows stored by earlier versions."
               - name: Wait Time (ms)
                 type: integer
                 unit: "milliseconds"

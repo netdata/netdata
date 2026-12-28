@@ -66,6 +66,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldWaitCategory:         "Wait Category",
 	sessionhistory.FieldWaitTime:             "Wait Time (ms)",
 	sessionhistory.FieldWaitResource:         "Wait Resource",
+	sessionhistory.FieldWorkerActivity:       "Worker Activity",
 	sessionhistory.FieldBlockedBy:            "Blocked By",
 	sessionhistory.FieldRootSession:          "Root Blocker Session",
 	sessionhistory.FieldRootApplication:      "Root Blocker Application",
