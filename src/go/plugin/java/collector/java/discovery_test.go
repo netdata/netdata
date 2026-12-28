@@ -171,6 +171,13 @@ func (d *discoveringPlugin) requireUntouched(offset int, job string) {
 	require.NotRegexp(d.t, `CHART 'java_`+regexp.QuoteMeta(job)+`\.[^\n]*obsolete`, since)
 }
 
+// requireStaysDisabled waits for a job that returns, and for the Agent's answer.
+func (d *discoveringPlugin) requireStaysDisabled(offset int, job string) {
+	d.t.Helper()
+	d.wait(offset, regexp.QuoteMeta("CONFIG "+testTemplateID+":"+job+" status disabled"))
+	require.NotContains(d.t, d.out.from(offset), "CONFIG "+testTemplateID+":"+job+" status running")
+}
+
 func (d *discoveringPlugin) options(job string) map[string]string {
 	d.t.Helper()
 	code, body := d.call("config "+testTemplateID+":"+job+" get", "")
@@ -399,16 +406,16 @@ func TestJobsWithoutDiscovery(t *testing.T) {
 	d.advance(10 * time.Minute)
 	d.wait(offset, regexp.QuoteMeta("CONFIG "+testTemplateID+":disabled@disabled delete"))
 	d.addJVM(disabled, time.Hour)
-	d.passes()
-	require.Equal(t, "disabled", d.jobs()["disabled@disabled"])
+	d.requireStaysDisabled(offset, "disabled@disabled")
 	d.requireUntouched(offset, "checkout@checkout")
 
 	d.command(pipelineID+" disable", "")
 	d.waitForJobs(map[string]string{"file@file": "running", "added@added": "running"})
 	require.Contains(t, d.row("checkout").detail, "the service discovery jvm is off")
+	offset = d.mark()
 	d.command(pipelineID+" enable", "")
-	d.wait(d.mark(), regexp.QuoteMeta("CONFIG "+testTemplateID+":checkout@checkout status running"))
-	require.Equal(t, "disabled", d.jobs()["disabled@disabled"])
+	d.wait(offset, regexp.QuoteMeta("CONFIG "+testTemplateID+":checkout@checkout status running"))
+	d.requireStaysDisabled(offset, "disabled@disabled")
 }
 
 func TestDiscoveryDisabledInItsFile(t *testing.T) {
