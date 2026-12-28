@@ -2666,7 +2666,7 @@ modules:
                 unit: ""
                 description: "SQL Server login that the sessions run as."
           performance: |
-            Reads only the history on the disk of the Agent. One hour takes about half a second. 24 hours take about 1 second with 12 active sessions and 6 seconds with 100, and longer when the files are not in memory. The recording itself is described under Performance Impact.
+            Reads only the history on the disk of the Agent. One hour takes up to about 1 second. 24 hours take about 1 second with 12 active sessions and 6 to 13 seconds with 100, depending on how many different queries they run. It takes longer when the files are not in memory. The recording itself is described under Performance Impact.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values, and rows name logins, applications and clients. The history keeps them on disk after the session has ended. Restrict access to authorized people, and to the log directory of Netdata.
           prerequisites:
