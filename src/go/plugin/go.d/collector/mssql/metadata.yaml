@@ -2427,9 +2427,10 @@ modules:
             Use it when SQL Server was slow and you do not know which query to look at. Turn it on with
             `functions.session_history.enabled`.
 
-            Each bar is the average number of sessions that ran or waited at a time. Its colors are the queries, or what you
-            select in `View By`. The table has the same time in numbers. To see what a single query waited for, use the
-            Waits of This Query action of its row.
+            Each bar of the chart is the average number of sessions that ran or waited at a time. Its colors are the
+            queries, or what you select in `View By`. The table has the same time in numbers, added up for all sessions, so
+            it can be longer than the timeframe. To see what a single query waited for, use the Waits of This Query action
+            of its row.
 
             Times are estimates. Netdata samples every 10 seconds, and a request counts for the whole time between two
             samples:
@@ -2462,7 +2463,7 @@ modules:
             - id: view
               name: View By
               type: select
-              description: What the bars and the rows stand for.
+              description: What the rows and the bars of the chart stand for.
               required: false
               default: query
               options:

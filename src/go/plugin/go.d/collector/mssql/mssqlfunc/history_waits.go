@@ -23,7 +23,8 @@ const (
 	queryWaitsMethodID = "query-waits"
 	queryWaitsFunction = "mssql:" + queryWaitsMethodID
 	queryWaitsHelp     = "Which queries the sessions ran, what they waited for, and when. " +
-		"The bars show the average number of sessions that ran or waited, and Total Time adds up the time of all sessions. " +
+		"The bars of the chart show the average number of sessions that ran or waited. " +
+		"Total Time adds up the time of all sessions, so it can be longer than the timeframe. " +
 		"Both are estimates from retained 10-second samples: a request counts for the whole time between two samples, so " +
 		"a query that few samples contain can have had much more or less time. " +
 		"A request without a wait counts as CPU: it runs, or waits for a CPU. Idle sessions and WAITFOR do not count. " +
@@ -175,7 +176,7 @@ func queryWaitsParams(queries, applications []funcapi.ParamOption) []funcapi.Par
 		{
 			ID:         paramQueryWaitsView,
 			Name:       "View By",
-			Help:       "What the bars and the rows stand for.",
+			Help:       "What the rows and the bars of the chart stand for.",
 			Options:    views,
 			UniqueView: true,
 		},
