@@ -81,7 +81,7 @@ func (w *worker) load(create bool) error {
 		return err
 	}
 	if !exists {
-		w.absent = true
+		w.absent, w.storageFailed = true, false
 		return nil
 	}
 	locker := filelock.New(dir)
@@ -109,7 +109,10 @@ func (w *worker) load(create bool) error {
 }
 
 func (w *worker) failedStorage() {
+	w.receipt.Uncertain += w.pending
+	w.pending = 0
 	w.storageFailed = true
+	w.store.queryFiles.Store(nil)
 	w.writeFault = w.run.recording()
 	w.retryAt = w.store.now().Add(retryInterval)
 	w.retained = nil
@@ -121,15 +124,17 @@ func (w *worker) writerFailed() {
 	w.closeWriter()
 }
 
-func (w *worker) closeWriter() {
-	if w.writer != nil {
-		if err := w.writer.Close(); err != nil {
-			w.failedStorage()
-		}
-		w.writer = nil
-		w.wrote = 0
-		w.retentionBaseline = false
+func (w *worker) closeWriter() error {
+	if w.writer == nil {
+		return nil
 	}
+	err := w.writer.Close()
+	if err != nil {
+		w.failedStorage()
+	}
+	w.writer = nil
+	w.retentionBaseline = false
+	return err
 }
 
 func prepareStreamDir(dir string, create bool, syncDir func(string) error) (bool, error) {

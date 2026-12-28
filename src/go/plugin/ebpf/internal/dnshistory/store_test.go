@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -188,14 +189,19 @@ func TestStoreRecordsTiedEventsAndQuietCoverageAcrossStopAndRestart(t *testing.T
 	for _, f := range inventory.Files {
 		info, err := os.Stat(f.Path)
 		require.NoError(t, err)
-		assert.Zero(t, info.Mode().Perm()&0o037)
+		// On Windows, Go synthesizes permission bits from the read-only attribute.
+		if runtime.GOOS != "windows" {
+			assert.Zero(t, info.Mode().Perm()&0o037)
+		}
 		if f.Entries > 0 {
 			checkRows(t, f.Path)
 		}
 	}
 	info, err := os.Stat(filepath.Join(dir, stateName))
 	require.NoError(t, err)
-	assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	}
 }
 
 func checkRows(t *testing.T, path string) {

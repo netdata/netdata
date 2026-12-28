@@ -226,7 +226,7 @@ func TestHistoryTimeoutAfterCaptureAttachment(t *testing.T) {
 
 func startupHistory(t *testing.T, store *dnshistory.Store, after, before int64) (dnshistory.Coverage, any) {
 	t.Helper()
-	handler := HistoryProvider(store).NewHandler().(funcapi.RawMethodHandler)
+	handler := newHistoryHandler(store)
 	response := handler.HandleRaw(t.Context(), funcapi.RawMethodRequest{
 		Method: historyMethod, Permissions: "0x0013", Timeout: 3 * time.Second,
 		Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, after, before)),
