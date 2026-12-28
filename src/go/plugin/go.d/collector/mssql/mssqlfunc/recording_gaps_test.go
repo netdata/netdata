@@ -517,6 +517,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 			BlockedBy:     "51",
 			TransactionID: 5200,
 			Query:         "query of 52",
+			RootBlocker:   "Session 51 (transaction 5100)",
 			Root: &sessionhistory.Root{
 				Session:     51,
 				Application: "app51",

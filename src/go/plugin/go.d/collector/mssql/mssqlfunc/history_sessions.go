@@ -69,6 +69,7 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldWaitResource:         "Wait Resource",
 	sessionhistory.FieldWorkerActivity:       "Worker Activity",
 	sessionhistory.FieldBlockedBy:            "Blocked By",
+	sessionhistory.FieldRootBlocker:          "Root Blocker",
 	sessionhistory.FieldRootSession:          "Root Blocker Session",
 	sessionhistory.FieldRootApplication:      "Root Blocker Application",
 	sessionhistory.FieldRootHost:             "Root Blocker Host",

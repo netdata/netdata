@@ -43,6 +43,7 @@ const (
 	FieldWaitResource     = "MSSQL_WAIT_RESOURCE"
 	FieldWorkerActivity   = "MSSQL_WORKER_ACTIVITY"
 	FieldBlockedBy        = "MSSQL_BLOCKED_BY"
+	FieldRootBlocker      = "MSSQL_ROOT_BLOCKER"
 	FieldRootSession      = "MSSQL_ROOT_SESSION_ID"
 	FieldRootApplication  = "MSSQL_ROOT_APPLICATION"
 	FieldRootHost         = "MSSQL_ROOT_HOST"
@@ -119,6 +120,9 @@ const (
 	HeadCircle      Head = "circle" // sessions that wait for each other
 )
 
+// RootBlockerSelf is the value of FieldRootBlocker for a session that is at the top of a blocking tree itself.
+const RootBlockerSelf = "this session"
+
 var heads = []Head{HeadSession, HeadTransaction, HeadRecovery, HeadLatch, HeadUnknown, HeadCircle}
 
 // Server is an instance of SQL Server from its start to its end. Session, transaction and report numbers are
@@ -183,6 +187,9 @@ type Session struct {
 	// found no workers, in samples made from reports, and in rows that earlier versions stored.
 	WorkerActivity string
 
+	// RootBlocker is the BlockerID of the tree that the row waits in, or RootBlockerSelf. It is empty outside of trees
+	// and in rows that earlier versions stored.
+	RootBlocker string
 	// Root is the session at the top of the tree, for the rows below it.
 	Root *Root
 	// BlockedSessions counts the sessions below this one in the tree. For the top row of a tree whose top is not a
@@ -204,6 +211,26 @@ type Session struct {
 	IsolationLevel   string
 	Query            string
 	QueryHash        string
+}
+
+// BlockerID identifies the blocker of the tree that has the row at its top. All rows that wait for the blocker store it,
+// so Blocking History can link to them. Users see it in both Functions.
+func (s *Session) BlockerID() string {
+	if s.Head != HeadSession {
+		return string(s.Head)
+	}
+	id := fmt.Sprintf("Session %d", s.ID)
+	// A connection pool logs in again whenever it hands out a connection. Inside a .NET TransactionScope the transaction
+	// stays open then. So a transaction older than the login identifies the blocker, and the login does not.
+	reset := !s.TransactionStart.IsZero() && s.TransactionStart.Before(s.LoginTime)
+	switch {
+	case !s.LoginTime.IsZero() && !reset:
+		return fmt.Sprintf("%s (login %s UTC)", id, s.LoginTime.UTC().Format(displayLayout+".000"))
+	case s.TransactionID != 0:
+		return fmt.Sprintf("%s (transaction %d)", id, s.TransactionID)
+	default:
+		return id
+	}
 }
 
 // Root names the session at the top of a blocking tree.
@@ -373,6 +400,7 @@ func (s *Session) encode(f *eventjournal.Fields) {
 	if s.BlockedSessions > 0 {
 		f.AddInt(FieldBlockedSessions, int64(s.BlockedSessions))
 	}
+	addText(f, FieldRootBlocker, s.RootBlocker)
 	if root := s.Root; root != nil {
 		f.AddInt(FieldRootSession, int64(root.Session))
 		addText(f, FieldRootApplication, root.Application)

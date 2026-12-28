@@ -283,6 +283,8 @@ func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 		r.TransactionID = p.int64(value)
 	case FieldTransactionStart:
 		r.TransactionStart = p.time(value)
+	case FieldRootBlocker:
+		r.RootBlocker = string(value)
 	case FieldQuery:
 		r.Query = string(value)
 	default:

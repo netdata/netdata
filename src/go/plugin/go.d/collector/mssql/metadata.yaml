@@ -2443,10 +2443,13 @@ modules:
             and a threshold or filter change that was reversed during an outage can go undetected.
 
             To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
-            row. It opens [Session History](#session-history), which is also in the Logs tab. The action filters by the session
-            number, application and host of the blocker, so it includes an earlier session that had the same three. If the
-            name of the application changed during the block, it filters by the other two. For a blocker without a session, it
-            lists only the sessions directly behind it, not those that wait for them.
+            row. It opens [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for
+            this blocker, directly or through another session. A sample stores at most 200 rows, so a very large block can have
+            more waiting sessions than the list. The list leaves out what versions of Netdata before this action recorded, and
+            `Note` says so.
+
+            A row is one login of a session. An application with a connection pool logs in again each time it takes a connection
+            from the pool, so it can have many rows with the same session number.
           parameters:
             - id: server
               name: Server
@@ -2523,7 +2526,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "What is known about a time without samples."
+                description: "What is known about a time without samples. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded."
               - name: Status
                 type: string
                 unit: ""
@@ -2558,7 +2561,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Server instance and session, or the time without samples."
+                description: "The blocker, as Session History names it under Root Blocker, or the time without samples."
           performance: |
             Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
           security: |
@@ -2622,7 +2625,7 @@ modules:
 
             To see who waited for a blocker that you found in [Blocking History](#blocking-history), use the Blocked Sessions
             action of its row there. Or select the same server and timeframe here, and filter by the application, host, login or
-            session of the blocker under `Root Blocker`.
+            session of the root blocker.
 
             The histogram groups rows by role by default. A custom histogram can show up to 1,000 distinct
             values. If the selection exceeds that limit, shorten the timeframe or filter the rows first.
@@ -2637,7 +2640,8 @@ modules:
             - A live sample can include several requests from the same session. Idle sessions appear only when
               they block others. Compare `Sessions` with `Stored Sessions` to see whether the 200-row limit applied.
             - Rows with the source `report` come from [reports of SQL Server](#record-blocked-processes-while-netdata-is-down)
-              during gaps in sampling. They lack request counters and login times. Reporting is best effort.
+              during gaps in sampling. They lack request counters, and login times except for blockers that a live sample found
+              too. Reporting is best effort.
               A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
               above the rows for missing history after retention.
             - Query text is cut at 4096 UTF-8 bytes, without the parameter list at its start, such as `(@id int)`. For an
@@ -2829,6 +2833,11 @@ modules:
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Field `MSSQL_LONGEST_WAIT_MS`: for the first row of a blocking chain, the longest wait in it."
+              - name: Root Blocker
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_ROOT_BLOCKER`: for a blocked session, the blocker at the top of the chain, the same as `Row ID` in Blocking History. For example, `Session 63 (login 2026-12-01 08:55:28.863 UTC)`, `Session 63 (transaction 4711)` when the login time is not known or a connection pool changed it during the transaction, or `circle` for sessions that wait for each other. For the blocker itself, `this session`. Empty in rows stored by earlier versions."
               - name: Root Blocker Host
                 type: string
                 unit: ""

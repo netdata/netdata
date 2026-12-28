@@ -289,6 +289,7 @@ type sampledSession struct {
 	row          *sessionRow
 	role         string
 	head         sessionhistory.Head
+	rootBlocker  string        // of the tree that the row is in
 	root         *sessionRow   // the session at the top of the tree, for a row below it
 	longestWait  time.Duration // in the tree, for its top row
 	groupBlocked int           // distinct sessions waiting on this unnamed type
@@ -329,8 +330,15 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 			row:  row,
 			head: tree.head(row),
 		}
-		if top := tops[row]; top != row && tree.head(top) == sessionhistory.HeadSession {
-			s.root = top
+		top := tops[row]
+		switch head := tree.head(top); {
+		case head == "":
+		case head == sessionhistory.HeadSession && top == row:
+			s.rootBlocker = sessionhistory.RootBlockerSelf
+		case head == sessionhistory.HeadSession:
+			s.rootBlocker, s.root = top.blockerID(), top
+		default:
+			s.rootBlocker = string(head)
 		}
 		if s.head != "" {
 			heads++
@@ -358,6 +366,18 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 		)
 	})
 	return sampled, heads
+}
+
+// blockerID identifies a session at the top of a tree.
+func (r *sessionRow) blockerID() string {
+	top := sessionhistory.Session{
+		ID:               r.sessionID,
+		LoginTime:        r.session.loginTime,
+		Head:             sessionhistory.HeadSession,
+		TransactionID:    r.transactionID,
+		TransactionStart: r.transactionStart,
+	}
+	return top.BlockerID()
 }
 
 // topOfTree follows the parents of a row and remembers the result for all rows on the way.
@@ -442,6 +462,7 @@ func (s *sampledSession) session() sessionhistory.Session {
 		WaitResource:         row.wait.resource,
 		BlockedBy:            row.blockedBy(),
 		WorkerActivity:       row.workers,
+		RootBlocker:          s.rootBlocker,
 		BlockedSessions:      row.blockedSessions,
 		GroupBlockedSessions: s.groupBlocked,
 		LongestWait:          s.longestWait,

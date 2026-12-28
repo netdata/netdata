@@ -29,6 +29,7 @@ func TestStream_Rows(t *testing.T) {
 		LoginTime:        time.Date(2026, 12, 1, 11, 0, 0, 3e6, time.UTC),
 		Role:             RoleRootBlocker,
 		Head:             HeadSession,
+		RootBlocker:      RootBlockerSelf,
 		Application:      "app",
 		Host:             "client",
 		Login:            "login",
@@ -152,6 +153,53 @@ func TestStream_Rows(t *testing.T) {
 	}
 	assert.Equal(t, gap, gaps[0])
 	assert.Empty(t, collect(t, recorder.Gaps(ctx, gap.To)))
+}
+
+func TestSession_BlockerID(t *testing.T) {
+	login := time.Date(2026, 12, 1, 11, 0, 0, 456666700, time.UTC)
+	for name, tc := range map[string]struct {
+		top  Session
+		want string
+	}{
+		"a session": {
+			top: Session{
+				ID:               51,
+				Head:             HeadSession,
+				LoginTime:        login.In(time.FixedZone("", 3600)),
+				TransactionID:    7,
+				TransactionStart: login,
+			},
+			want: "Session 51 (login 2026-12-01 11:00:00.456 UTC)",
+		},
+		"a session that holds a lock without a transaction": {
+			top:  Session{ID: 51, Head: HeadSession, LoginTime: login},
+			want: "Session 51 (login 2026-12-01 11:00:00.456 UTC)",
+		},
+		"a connection pool logged in again and kept the transaction": {
+			top: Session{
+				ID:               51,
+				Head:             HeadSession,
+				LoginTime:        login,
+				TransactionID:    7,
+				TransactionStart: login.Add(-time.Second),
+			},
+			want: "Session 51 (transaction 7)",
+		},
+		"a report has no login time": {
+			top:  Session{ID: 51, Head: HeadSession, TransactionID: 7},
+			want: "Session 51 (transaction 7)",
+		},
+		"only the number is known": {
+			top:  Session{ID: 51, Head: HeadSession},
+			want: "Session 51",
+		},
+		"not a session": {
+			top:  Session{ID: 51, Head: HeadCircle, LoginTime: login},
+			want: "circle",
+		},
+	} {
+		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, tc.top.BlockerID()) })
+	}
 }
 
 func TestSession_Message(t *testing.T) {
