@@ -128,6 +128,7 @@ type sessionStream interface {
 	OpenGaps(ctx context.Context, from time.Time) ([]sessionhistory.Gap, error)
 	Failures(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.Failure, error]
 	Reported(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.StoredSession, error]
+	Heads(ctx context.Context, from time.Time) iter.Seq2[sessionhistory.StoredSession, error]
 }
 
 // sessionRecorder takes samples, notes the times without them and fills these with what SQL Server reported.
@@ -166,7 +167,7 @@ type gapFillResult struct {
 	gaps  []mssqlfunc.ReportGap // of the attempt
 	fills []mssqlfunc.GapFill
 	err   error
-	// storageErr is a problem with the journal. SQL Server was not asked then.
+	// storageErr is a problem with the journal. The gaps stay open, also when SQL Server has answered.
 	storageErr error
 }
 
@@ -384,6 +385,8 @@ func (r *sessionRecorder) startFill(ctx context.Context) {
 	}
 	filling := make(chan gapFillResult, 1)
 	r.filling, r.outdated = filling, false
+	// Both read the journal when the fill needs them. The samples after a gap can name its blockers, too.
+	reported, tops := r.stream.Reported(ctx, gaps[0].From), r.stream.Heads(ctx, gaps[0].From)
 	go func() {
 		result := gapFillResult{
 			err: errors.New("internal error"),
@@ -398,9 +401,11 @@ func (r *sessionRecorder) startFill(ctx context.Context) {
 			filling <- result
 		}()
 		// Reports from an interrupted fill can predate a later version of the same gap.
-		result.gaps, result.storageErr = mssqlfunc.ReportGaps(gaps, r.stream.Reported(ctx, gaps[0].From))
+		result.gaps, result.storageErr = mssqlfunc.ReportGaps(gaps, reported)
 		if result.storageErr == nil && ctx.Err() == nil {
-			result.fills, result.err = r.fill(ctx, result.gaps)
+			fills, err := r.fill(ctx, result.gaps)
+			result.storageErr = mssqlfunc.IdentifyBlockers(fills, tops)
+			result.fills, result.err = fills, err
 		}
 	}()
 }

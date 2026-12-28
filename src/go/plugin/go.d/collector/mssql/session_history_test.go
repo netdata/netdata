@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,6 +259,18 @@ func TestSessionRecorder_WindowUntilNow(t *testing.T) {
 }
 
 func TestSessionRecorder_FillsGaps(t *testing.T) {
+	// The samples and the reports find the same blocker.
+	login := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	blocker := sessionhistory.Session{
+		ID:              51,
+		Role:            sessionhistory.RoleRootBlocker,
+		Head:            sessionhistory.HeadSession,
+		RootBlocker:     sessionhistory.RootBlockerSelf,
+		TransactionID:   7,
+		BlockedSessions: 1,
+	}
+	sampledBlocker := blocker
+	sampledBlocker.LoginTime = login
 	type fill = func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error)
 	reports := func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 		fills := make([]mssqlfunc.GapFill, len(gaps))
@@ -272,6 +285,10 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					Time:       at,
 					ServerTime: at,
 					Interval:   7 * time.Second,
+					Server:     gap.Server,
+				},
+				Sessions: []sessionhistory.Session{
+					blocker,
 				},
 			}}
 		}
@@ -384,7 +401,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					Interval:   sampleEvery,
 					Server:     server,
 					ServerTime: ago(3600),
-				}, nil))
+				}, []sessionhistory.Session{sampledBlocker}))
 				require.NoError(t, stream.Flush(t.Context()))
 
 				var began []time.Duration
@@ -429,6 +446,10 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					assert.Equal(t, test.want, got)
 				}
 				assert.Equal(t, test.wantAt, began)
+				for top, err := range stream.Heads(t.Context(), ago(4500)) {
+					require.NoError(t, err)
+					assert.Equal(t, sampledBlocker.BlockerID(), top.BlockerID())
+				}
 				open, err := stream.OpenGaps(t.Context(), time.Time{})
 				require.NoError(t, err)
 				assert.Len(t, open, map[bool]int{true: 2}[test.want == nil])
@@ -793,6 +814,52 @@ func TestSessionRecorder_FillNotStored(t *testing.T) {
 		assert.Equal(t, []time.Duration{
 			time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute, 15 * time.Minute,
 		}, waits)
+	})
+}
+
+type unreadableHeads struct{ sessionStream }
+
+func (unreadableHeads) Heads(context.Context, time.Time) iter.Seq2[sessionhistory.StoredSession, error] {
+	return func(yield func(sessionhistory.StoredSession, error) bool) {
+		yield(sessionhistory.StoredSession{}, errors.New("input/output error"))
+	}
+}
+
+// Without the blockers of the samples, the reports would show them as others. So the gap waits for the next read.
+func TestSessionRecorder_BlockersNotRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := recordHistory(t)
+		from := time.Now().Add(-10 * time.Minute)
+		gap := sessionhistory.Gap{
+			From:       from,
+			To:         from.Add(time.Minute),
+			ServerFrom: from,
+			ServerTo:   from.Add(time.Minute),
+			Time:       from.Add(time.Minute),
+			Result:     sessionhistory.GapOpen,
+		}
+		require.NoError(t, stream.AddGap(t.Context(), gap))
+		r := sessionRecorder{
+			Logger:  logger.New(),
+			stream:  unreadableHeads{stream},
+			maxAge:  time.Hour,
+			resumed: true,
+			last: &sessionhistory.Sample{
+				Time: time.Now(),
+			},
+			gaps: []sessionhistory.Gap{gap},
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				fill := gaps[0].NotFilled("test")
+				fill.Samples = make([]mssqlfunc.ReportSample, 1)
+				return []mssqlfunc.GapFill{fill}, nil
+			},
+		}
+		require.NoError(t, stream.Flush(t.Context()))
+		r.startFill(t.Context())
+		require.NotNil(t, r.filling)
+		r.finishFill(t.Context(), <-r.filling)
+		assert.Len(t, r.gaps, 1)
+		assert.Equal(t, time.Minute, time.Until(r.nextFill))
 	})
 }
 
