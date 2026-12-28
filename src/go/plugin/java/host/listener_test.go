@@ -181,9 +181,9 @@ func TestFunctionExplainsMissingConnections(t *testing.T) {
 	f.Load(f.JVM.ID)
 	h.refresh(t.Context())
 	detail := func() string { return applications(t, h)[0].Detail }
-	require.Empty(t, detail())
+	require.Equal(t, detailNoData, detail())
 	h.noteRefusedConnection(fakehost.Account + 1)
-	require.Empty(t, detail())
+	require.Equal(t, detailNoData, detail())
 	h.noteRefusedConnection(fakehost.Account)
 	require.Equal(t, detailCrowded, detail())
 
@@ -193,7 +193,7 @@ func TestFunctionExplainsMissingConnections(t *testing.T) {
 	now = now.Add(h.sys.Interval)
 	require.Equal(t, detailCrowded, detail())
 	now = now.Add(1)
-	require.Empty(t, detail())
+	require.Equal(t, detailNoFreshData, detail())
 	h.noteRefusedConnection(fakehost.Account)
 	require.Len(t, h.crowded, 1)
 }

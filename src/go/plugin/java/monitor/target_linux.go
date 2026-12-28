@@ -45,7 +45,7 @@ func inspectTarget(procRoot string, req protocol.Request) (*jvm.Process, error) 
 	p, err := jvm.Inspect(procRoot, req.PID)
 	if err != nil || p == nil || p.ID != req.ID() ||
 		p.UID != req.UID || p.GID != req.GID || p.JAR != req.JAR {
-		return nil, errors.New("Process identity changed")
+		return nil, errors.New("Process identity changed" + tryAgain)
 	}
 	if !p.Eligible {
 		return nil, errors.New(p.Reason)
@@ -56,7 +56,7 @@ func inspectTarget(procRoot string, req protocol.Request) (*jvm.Process, error) 
 func checkExecutable(procRoot string, pid int) error {
 	exe, err := os.Readlink(procfs.Path(procRoot, pid, "exe"))
 	if err != nil {
-		return errors.New("Cannot inspect Java executable")
+		return errors.New("Cannot inspect Java executable" + tryAgain)
 	}
 	path, deleted := strings.CutSuffix(exe, deletedSuffix)
 	switch {
@@ -79,11 +79,11 @@ func checkIsolation(procRoot string, pid int) error {
 	} {
 		host, err := os.Stat(filepath.Join(procRoot, "self", entry))
 		if err != nil {
-			return errors.New("Cannot inspect host " + name)
+			return errors.New("Cannot inspect host " + name + tryAgain)
 		}
 		target, err := os.Stat(filepath.Join(procRoot, strconv.Itoa(pid), entry))
 		if err != nil {
-			return errors.New("Cannot inspect process " + name)
+			return errors.New("Cannot inspect process " + name + tryAgain)
 		}
 		if !os.SameFile(host, target) {
 			return errors.New("Different " + name + " is unsupported. Run the application without this isolation.")

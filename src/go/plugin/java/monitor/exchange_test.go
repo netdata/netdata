@@ -31,14 +31,14 @@ func TestExchange(t *testing.T) {
 		loading   = "CONTACT\nLOAD\n"
 	)
 	var (
-		stopped       = result(protocol.Blocked, "Worker stopped before loading")
+		stopped       = result(protocol.Blocked, "Worker stopped before loading"+tryAgain)
 		unavailable   = result(protocol.Blocked, protocol.RefusalDetail(""))
 		stackRefused  = result(protocol.Blocked, protocol.RefusalDetail("stack"))
 		configRefused = result(protocol.Blocked, protocol.RefusalDetail("config"))
 		jvmRefused    = result(protocol.Blocked, protocol.RefusalDetail("jdk"))
 		withdrawn     = result(protocol.Blocked, "withdrawn")
-		interrupted   = result(protocol.Unknown, "Load handoff interrupted, no automatic retry")
-		unknown       = result(protocol.Unknown, "Agent load outcome unknown, no automatic retry")
+		interrupted   = result(protocol.Unknown, "Load handoff interrupted"+noRetry)
+		unknown       = result(protocol.Unknown, "Agent load outcome unknown"+noRetry)
 		loaded        = result(protocol.Attached, "Agent load acknowledged")
 	)
 	tests := map[string]struct {

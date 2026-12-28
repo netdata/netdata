@@ -26,14 +26,14 @@ func attach(ctx context.Context, req protocol.Request) protocol.Result {
 	if err := checkUnloaded(procfs.Root, marker.Dir, req.ID()); err != nil {
 		return result(protocol.Unknown, err.Error())
 	}
-	outcome := result(protocol.Blocked, "Worker failed before attachment")
+	outcome := result(protocol.Blocked, "Worker failed before attachment"+tryAgain)
 	err := superviseWorker(ctx, attachWorkerOperation, req, func(input io.Writer, output io.Reader) {
 		outcome = exchange(input, output, func(stage string) error {
 			return grantStage(ctx, req, stage)
 		})
 	})
 	if err != nil && outcome.Status == protocol.Attached {
-		return result(protocol.Unknown, "Acknowledgement interrupted after load")
+		return result(protocol.Unknown, "Acknowledgement interrupted after load"+noRetry)
 	}
 	return outcome
 }
@@ -52,7 +52,7 @@ func grantStage(ctx context.Context, req protocol.Request, stage string) error {
 		return err
 	}
 	if marker.Create(marker.Dir, req.ID()) != nil {
-		return errors.New("Unable to reserve this JVM for loading")
+		return errors.New("Unable to reserve this JVM for loading" + tryAgain)
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func checkAdmission(ctx context.Context, req protocol.Request) error {
 			"Free memory or raise the memory limit, then restart the job.")
 	}
 	if withdrawn(ctx) {
-		return errors.New("Activation cancelled")
+		return errors.New("Activation cancelled" + tryAgain)
 	}
 	return nil
 }

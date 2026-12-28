@@ -18,14 +18,15 @@ var errPriorLoad = errors.New("Previous load possible, restart the application t
 // cannot read rules out a load.
 func prepareHistory(procRoot, dir string) error {
 	if err := os.Mkdir(dir, 0755); err != nil && !os.IsExist(err) || checkTrusted(dir) != nil {
-		return errors.New("Cannot verify same-boot load history")
+		return errors.New("Cannot verify same-boot load history" + tryAgain)
 	}
 	const readable = 0005
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&readable != readable {
-		return errors.New("The Netdata account cannot read the load history in " + dir)
+		return errors.New("The Netdata account cannot read the load history in " + dir +
+			". Give this directory the mode 0755, then restart the job.")
 	}
 	if marker.RemoveExited(procRoot, dir) != nil {
-		return errors.New("Cannot verify same-boot load history")
+		return errors.New("Cannot verify same-boot load history" + tryAgain)
 	}
 	return nil
 }

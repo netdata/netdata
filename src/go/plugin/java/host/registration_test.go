@@ -31,12 +31,28 @@ import (
 func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 	for outcome, test := range map[string]struct {
 		first  string
+		detail string
 		second string
 		loads  int
 	}{
-		protocol.Attached: {first: statusWaitingForData, second: statusWaitingForData, loads: 1},
-		protocol.Unknown:  {first: protocol.Unknown, second: statusWaitingForData, loads: 1},
-		protocol.Blocked:  {first: protocol.Blocked, second: protocol.Blocked, loads: 2},
+		protocol.Attached: {
+			first:  statusWaitingForData,
+			detail: detailNoData,
+			second: statusWaitingForData,
+			loads:  1,
+		},
+		protocol.Unknown: {
+			first:  protocol.Unknown,
+			detail: "detail of the helper",
+			second: statusWaitingForData,
+			loads:  1,
+		},
+		protocol.Blocked: {
+			first:  protocol.Blocked,
+			detail: "detail of the helper",
+			second: protocol.Blocked,
+			loads:  2,
+		},
 	} {
 		t.Run(outcome, func(t *testing.T) {
 			f, h := newHost(t)
@@ -56,7 +72,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 				Pools:      "Not observed",
 				LastSample: "Never",
 				Restart:    outcome != protocol.Blocked,
-				Detail:     "detail of the helper",
+				Detail:     test.detail,
 			}
 			assert.Equal(t, want, row)
 			withdraw()

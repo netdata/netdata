@@ -164,6 +164,8 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 // A job ends or changes while the agent is being loaded for another one.
 func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
 	f, h := newHost(t)
+	// Without the result of the helper, the row would show a running agent.
+	f.Outcome = protocol.Unknown
 	started, finish := make(chan struct{}), make(chan struct{})
 	h.sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
 		close(started)
@@ -188,7 +190,7 @@ func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
 	register(t, h, orders, LoadRuntime)
 	require.Equal(t, []string{statusAttaching}, statuses(applications(t, h)))
 	close(finish)
-	row := waitForStatus(t, h, statusWaitingForData)
+	row := waitForStatus(t, h, protocol.Unknown)
 	require.Equal(t, "detail of the helper", row.Detail)
 }
 

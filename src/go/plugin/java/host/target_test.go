@@ -62,7 +62,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"loaded before the restart": {
 			load: LoadRuntime, marked: true, agent: true,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"marker without agent": {
 			load: LoadRuntime, marked: true,
@@ -70,11 +70,11 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"agent without marker": {
 			load: LoadRuntime, agent: true,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"agent in a young JVM": {
 			load: LoadRuntime, agent: true, change: young,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"refused by the launcher": {
 			load: LoadRuntime, refusal: "options",
@@ -90,15 +90,15 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"attachment disabled after a launch option": {
 			load: LoadRuntime, agent: true, change: attachOff,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"loaded in this run": {
 			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Attached),
-			status: statusWaitingForData, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"marker removed after a load": {
 			load: LoadRuntime, agent: true, attempt: outcome(protocol.Attached),
-			status: statusWaitingForData, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"marker and agent thread gone after a load": {
 			load: LoadRuntime, attempt: outcome(protocol.Attached),
@@ -122,11 +122,11 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"loaded by another installation after a refusal": {
 			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Blocked),
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"launch option after a refusal": {
 			load: LoadRuntime, agent: true, attempt: outcome(protocol.Blocked),
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"refused by the list": {
 			load: LoadRuntime, change: rootOwned,
@@ -199,19 +199,19 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"startup with the option": {
 			load: LoadStartup, agent: true,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"startup with the option in a young JVM": {
 			load: LoadStartup, agent: true, change: young,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"startup and the agent is later than the check": {
 			load: LoadStartup, agent: true, attempt: outcome(protocol.Unknown),
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"startup after a load": {
 			load: LoadStartup, marked: true, agent: true,
-			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"startup after an unconfirmed load": {
 			load: LoadStartup, marked: true,

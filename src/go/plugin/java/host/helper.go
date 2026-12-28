@@ -21,7 +21,8 @@ const maxResponseSize = 4096
 
 func attachWithHelper(ctx context.Context, req protocol.Request) protocol.Result {
 	return askHelper(ctx, protocol.AttachCommand, req,
-		"Attachment could not be acknowledged; no automatic retry for this process")
+		"Attachment could not be acknowledged; no automatic retry for this process. "+
+			"If no data comes, restart the application.")
 }
 
 func checkWithHelper(ctx context.Context, req protocol.Request) protocol.Result {

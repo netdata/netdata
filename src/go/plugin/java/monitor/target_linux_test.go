@@ -33,7 +33,7 @@ func newTarget(t *testing.T) fakeproc.Root {
 
 func TestCheckTarget(t *testing.T) {
 	const (
-		changed  = "Process identity changed"
+		changed  = "Process identity changed" + tryAgain
 		isolated = " is unsupported. Run the application without this isolation."
 	)
 	req := testRequest()
@@ -77,12 +77,15 @@ func TestCheckTarget(t *testing.T) {
 			},
 			wantErr: protocol.RefusalDetail(protocol.RefusedConfig),
 		},
-		"exited":          {process: func(r fakeproc.Root) { r.WriteOf(req.PID, "stat", "") }, wantErr: changed},
-		"reused PID":      {request: func(r *protocol.Request) { r.StartTime++ }, wantErr: changed},
-		"other user":      {request: func(r *protocol.Request) { r.UID++ }, wantErr: changed},
-		"other group":     {request: func(r *protocol.Request) { r.GID++ }, wantErr: changed},
-		"other program":   {request: func(r *protocol.Request) { r.JAR = "billing.jar" }, wantErr: changed},
-		"no such process": {request: func(r *protocol.Request) { r.PID++ }, wantErr: "Cannot inspect Java executable"},
+		"exited":        {process: func(r fakeproc.Root) { r.WriteOf(req.PID, "stat", "") }, wantErr: changed},
+		"reused PID":    {request: func(r *protocol.Request) { r.StartTime++ }, wantErr: changed},
+		"other user":    {request: func(r *protocol.Request) { r.UID++ }, wantErr: changed},
+		"other group":   {request: func(r *protocol.Request) { r.GID++ }, wantErr: changed},
+		"other program": {request: func(r *protocol.Request) { r.JAR = "billing.jar" }, wantErr: changed},
+		"no such process": {
+			request: func(r *protocol.Request) { r.PID++ },
+			wantErr: "Cannot inspect Java executable" + tryAgain,
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

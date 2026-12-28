@@ -63,14 +63,21 @@ const (
 		"To monitor the application, set load to startup or runtime in the job."
 	detailNeverLoaded = detailNever + " The loaded agent stays until the application restarts. " +
 		"If the application has the launch option of Netdata, remove it before."
-	detailDeferred    = "Host monitoring limit reached"
 	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
 	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
-	detailMissing     = "Process missing from the list of Java processes"
-	detailChecking    = "Netdata checks whether the application can start with the launch option."
-	detailAttachOff   = "The Java options of the application disallow a load into the running JVM. " +
+	detailMissing     = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
+		"If this stays, restart the application."
+	detailChecking  = "Netdata checks whether the application can start with the launch option."
+	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
 		"Set load to startup in the job to load the agent with the next start."
+	detailNoData = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
+		"If not, allow the application to connect to 127.0.0.1 on port 338 and restart it."
+	detailNoFreshData = "The last data is older than 5 seconds. " +
+		"Check that the application responds and that the host has free CPU time."
 )
+
+var detailDeferred = fmt.Sprintf("Host monitoring limit reached. Netdata loads the agent into up to %d running JVMs. "+
+	"Set load to startup in the job to load the agent with the next start instead.", maxProducers)
 
 // detailCrowded explains missing data when the receiver has refused connections.
 var detailCrowded = fmt.Sprintf("Netdata has no free connection for this JVM. "+
@@ -161,14 +168,15 @@ func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.Result, bus
 // withExport replaces the outcome of an attachment with what the JVM has
 // exported since.
 func (a assessment) withExport(app ingest.Application) assessment {
-	loaded := a.status == protocol.Attached || a.status == protocol.Unknown
 	switch {
 	case app.Fresh:
 		a.status = statusCollecting
-	case loaded && !app.LastSeen.IsZero():
-		a.status = statusNoFreshData
+	case a.status == protocol.Attached && app.LastSeen.IsZero():
+		a.status, a.detail = statusWaitingForData, detailNoData
 	case a.status == protocol.Attached:
-		a.status = statusWaitingForData
+		a.status, a.detail = statusNoFreshData, detailNoFreshData
+	case a.status == protocol.Unknown && !app.LastSeen.IsZero():
+		a.status = statusNoFreshData
 	}
 	return a
 }
