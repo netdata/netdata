@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
@@ -33,9 +32,6 @@ import (
 
 func init() {
 	executable.Name = "dem"
-	if v := os.Getenv("TZ"); strings.HasPrefix(v, ":") {
-		_ = os.Unsetenv("TZ")
-	}
 }
 
 func main() {
