@@ -787,6 +787,18 @@ static RRD_ALERT_PROTOTYPE *health_dyncfg_prototype_parse(BUFFER *payload, BUFFE
     return nap;
 }
 
+static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, BUFFER *payload, const char *source, const char *alert_name, bool replay);
+
+// The user can enable or disable the template while the new rules are being added. DynCfg saves the state of the
+// template before it sends the command to the alerts, so a check after the rules are in place cannot miss it.
+static void dyncfg_health_prototype_recheck_disabled(const char *alert_name, const char *id, bool was_disabled) {
+    bool disabled = dyncfg_job_is_user_disabled(id);
+    if(disabled != was_disabled) {
+        CLEAN_BUFFER *wb = buffer_create(0, NULL);
+        dyncfg_health_prototype_job_action(wb, disabled ? DYNCFG_CMD_DISABLE : DYNCFG_CMD_ENABLE, NULL, NULL, alert_name, false);
+    }
+}
+
 static int dyncfg_health_prototype_template_action(BUFFER *result, DYNCFG_CMDS cmd, const char *add_name, BUFFER *payload, const char *source __maybe_unused, bool replay) {
     int code = HTTP_RESP_INTERNAL_SERVER_ERROR;
     switch(cmd) {
@@ -800,7 +812,8 @@ static int dyncfg_health_prototype_template_action(BUFFER *result, DYNCFG_CMDS c
 
                 nap->config.source_type = DYNCFG_SOURCE_TYPE_DYNCFG;
                 CLEAN_CHAR_P *id = health_dyncfg_alert_prototype_id_strdupz(add_name);
-                bool added = health_prototype_add(nap, dyncfg_job_is_user_disabled(id), &msg); // this swaps ap <-> nap
+                bool keep_disabled = dyncfg_job_is_user_disabled(id);
+                bool added = health_prototype_add(nap, keep_disabled, &msg); // this swaps ap <-> nap
 
                 if(!added) {
                     health_prototype_free(nap);
@@ -818,6 +831,7 @@ static int dyncfg_health_prototype_template_action(BUFFER *result, DYNCFG_CMDS c
 
                 dyncfg_health_prototype_reapply(ap);
                 health_dyncfg_register_prototype(ap);
+                dyncfg_health_prototype_recheck_disabled(add_name, id, keep_disabled);
                 code = ap->_internal.enabled ? DYNCFG_RESP_ACCEPTED : DYNCFG_RESP_ACCEPTED_DISABLED;
                 dictionary_acquired_item_release(health_globals.prototypes.dict, item);
 
@@ -938,6 +952,7 @@ static int dyncfg_health_prototype_job_action(BUFFER *result, DYNCFG_CMDS cmd, B
                         freez(nap);
 
                     dyncfg_health_prototype_reapply(ap);
+                    dyncfg_health_prototype_recheck_disabled(alert_name, alert_name_dyncfg, keep_disabled);
                     code = ap->_internal.enabled ? DYNCFG_RESP_ACCEPTED : DYNCFG_RESP_ACCEPTED_DISABLED;
                     code = dyncfg_default_response(result, code, "updated");
                 }
