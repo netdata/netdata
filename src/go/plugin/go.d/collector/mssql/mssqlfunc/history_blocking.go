@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -291,18 +290,8 @@ func blockingHistory(ctx context.Context, req historyRequest) *funcapi.FunctionR
 	ctx, cancel := context.WithTimeout(ctx, blockingHistoryTimeout)
 	defer cancel()
 	lines, err := readBlockerLines(ctx, req.stream, after, before)
-	switch {
-	case err == nil:
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return funcapi.ErrorResponse(
-			504,
-			"reading the history took longer than %s. Select a shorter timeframe.",
-			blockingHistoryTimeout,
-		)
-	case ctx.Err() != nil:
-		return funcapi.ErrorResponse(499, "query canceled")
-	default:
-		return funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
+	if err != nil {
+		return historyReadError(ctx, err, blockingHistoryTimeout)
 	}
 
 	// Without a default sort column the dashboard keeps this order. It would put the times without samples, which

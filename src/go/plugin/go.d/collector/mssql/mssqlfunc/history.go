@@ -5,7 +5,9 @@ package mssqlfunc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
@@ -133,4 +135,16 @@ func (h *historyHandler) selectStream(
 		return nil, selector, funcapi.ErrorResponse(404, "there is no session history for %q", job)
 	}
 	return streams[i], selector, nil
+}
+
+// historyReadError answers a request whose history could not be read. The context has the timeout.
+func historyReadError(ctx context.Context, err error, timeout time.Duration) *funcapi.FunctionResponse {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return funcapi.ErrorResponse(504, "reading the history took longer than %s. Select a shorter timeframe.", timeout)
+	case ctx.Err() != nil:
+		return funcapi.ErrorResponse(499, "query canceled")
+	default:
+		return funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
+	}
 }
