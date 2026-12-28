@@ -27,12 +27,15 @@ public final class NetdataAttach {
     private static final String PRESENT = "PRESENT";
     /** With the launch option, the application would not start on this runtime. */
     private static final String INSTRUMENT = "INSTRUMENT";
-    /** With the launch option, the JVM would not start or could not use its class data archive. */
+    /**
+     * The JVM writes a class data archive. With the launch option it would not start. After a load, the
+     * archive can contain changed classes, which break the next start without the agent.
+     */
     private static final String ARCHIVE = "ARCHIVE";
     private static final String BLOCKED = "BLOCKED";
 
-    // A JVM ends at once when it has any agent and is to write an archive. The last two name files
-    // that can contain such options. Options of newer versions and -Xshare:on are refused without a test.
+    // The last two name files that can contain such options. Options of newer versions and -Xshare:on are
+    // refused without a test.
     private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
             + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
             + "|Flags|VMOptionsFile).*");
@@ -131,13 +134,23 @@ public final class NetdataAttach {
                 && (vendor == null || Eligibility.supportedVendor(vendor.replace("\"", ""), version));
     }
 
+    /** Returns the options in front of -jar. */
+    private static List<String> launchOptions(Path proc) throws IOException {
+        List<String> arguments = commandLine(proc);
+        return arguments.subList(1, arguments.indexOf("-jar"));
+    }
+
+    private static boolean writesArchive(List<String> options) {
+        return options.stream().anyMatch(ARCHIVE_OPTION.asMatchPredicate());
+    }
+
     /** Returns why the application cannot have the launch option in its environment, or null. */
     static String refuseLaunch(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
         String refusal = Eligibility.refuseVariables(environment, launcher);
         if (refusal != null) return refusal;
+        if (writesArchive(options)) return ARCHIVE;
         Properties system = new Properties();
         for (String option : options) {
-            if (ARCHIVE_OPTION.matcher(option).matches()) return ARCHIVE;
             if (option.startsWith("-D")) {
                 String[] property = option.substring(2).split("=", 2);
                 system.setProperty(property[0], property.length == 2 ? property[1] : "");
@@ -165,8 +178,7 @@ public final class NetdataAttach {
         if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
         if (supportedApplication(proc) == null) return Eligibility.STACK;
-        List<String> options = commandLine(proc);
-        options = options.subList(1, options.indexOf("-jar"));
+        List<String> options = launchOptions(proc);
         var environment = environment(proc);
         String refusal = refuseLaunch(options, environment, launcher);
         if (refusal != null) return refusal;
@@ -189,6 +201,7 @@ public final class NetdataAttach {
             Path proc = Path.of("/proc", pid);
             String launch = supportedApplication(proc);
             if (launch == null) return Eligibility.STACK;
+            if (writesArchive(launchOptions(proc))) return ARCHIVE;
             if (!compatibleProcess(proc, new Properties())) return Eligibility.CONFIG;
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
             requestGrant(in, "CONTACT");

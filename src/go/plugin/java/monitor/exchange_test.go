@@ -33,9 +33,9 @@ func TestExchange(t *testing.T) {
 	var (
 		stopped       = result(protocol.Blocked, "Worker stopped before loading")
 		unavailable   = result(protocol.Blocked, "JVM or instrumentation unavailable")
-		stackRefused  = result(protocol.Blocked, "Unsupported Spring Boot, Tomcat or HikariCP application")
-		configRefused = result(protocol.Blocked, "Existing instrumentation or conflicting telemetry configuration")
-		jvmRefused    = result(protocol.Blocked, "Unsupported JVM version or vendor")
+		stackRefused  = result(protocol.Blocked, protocol.RefusalDetail("stack"))
+		configRefused = result(protocol.Blocked, protocol.RefusalDetail("config"))
+		jvmRefused    = result(protocol.Blocked, protocol.RefusalDetail("jdk"))
 		withdrawn     = result(protocol.Blocked, "withdrawn")
 		interrupted   = result(protocol.Unknown, "Load handoff interrupted, no automatic retry")
 		unknown       = result(protocol.Unknown, "Agent load outcome unknown, no automatic retry")

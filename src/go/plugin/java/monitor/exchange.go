@@ -12,16 +12,12 @@ import (
 
 // Words shared with the Attach client, src/collectors/java.plugin/NetdataAttach.java.
 // It announces each stage and continues only when the supervisor repeats the word.
-// It ends with an acknowledgement or the reason for refusing the application.
+// It ends with an acknowledgement or a reason that protocol.RefusalDetail explains.
 const (
 	contactStage = "CONTACT"
 	loadStage    = "LOAD"
 
 	loadAcknowledged = "ACK"
-
-	unsupportedStack     = "STACK"
-	conflictingTelemetry = "CONFIG"
-	unsupportedJVM       = "JDK"
 )
 
 const maxWorkerOutput = 256
@@ -35,7 +31,7 @@ func exchange(input io.Writer, output io.Reader, grant func(stage string) error)
 			return result(protocol.Blocked, "Worker stopped before loading")
 		}
 		if words.Text() != stage {
-			return result(protocol.Blocked, refusalDetail(words.Text()))
+			return result(protocol.Blocked, protocol.RefusalDetail(words.Text()))
 		}
 		if err := grant(stage); err != nil {
 			return result(protocol.Blocked, err.Error())
@@ -51,19 +47,6 @@ func exchange(input io.Writer, output io.Reader, grant func(stage string) error)
 		return result(protocol.Attached, "Agent load acknowledged")
 	}
 	return result(protocol.Unknown, "Agent load outcome unknown, no automatic retry")
-}
-
-func refusalDetail(word string) string {
-	switch word {
-	case unsupportedStack:
-		return "Unsupported Spring Boot, Tomcat or HikariCP application"
-	case conflictingTelemetry:
-		return "Existing instrumentation or conflicting telemetry configuration"
-	case unsupportedJVM:
-		return "Unsupported JVM version or vendor"
-	default:
-		return "JVM or instrumentation unavailable"
-	}
 }
 
 func result(status, detail string) protocol.AttachResult {
