@@ -76,6 +76,37 @@ func TestConfigCheck(t *testing.T) {
 			},
 			wantErr: "either service or account",
 		},
+		"file name as application": {
+			config: Config{
+				Name:        "orders-1_4_jar@shop",
+				Application: "orders-1.4.jar",
+				Service:     "shop",
+			},
+			wantErr: `application must be the JAR file name without ".jar" and version`,
+		},
+		"unit file as service": {
+			config: Config{
+				Name:        "orders@shop_service",
+				Application: "orders",
+				Service:     "shop.service",
+			},
+			wantErr: `service must be the name without ".service" and instance`,
+		},
+		"instance as service": {
+			config: Config{
+				Name:        "orders@shop_2",
+				Application: "orders",
+				Service:     "shop@2",
+			},
+			wantErr: `service must be the name without ".service" and instance`,
+		},
+		"number that is part of the application": {
+			config: Config{
+				Name:        "orders-1@shop",
+				Application: "orders-1",
+				Service:     "shop",
+			},
+		},
 		"unknown load": {
 			config: Config{
 				Name:        "orders@shop",

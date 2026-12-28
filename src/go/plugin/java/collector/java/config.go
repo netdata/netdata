@@ -5,6 +5,7 @@ package java
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
@@ -50,6 +51,14 @@ func (c Config) validate() error {
 		return errors.New("service is required, or account for an application outside a systemd service")
 	case c.Service != "" && c.Account != "":
 		return errors.New("set either service or account, not both")
+	// A job with these values would run without ever finding a JVM. A version is no
+	// reason to refuse, because the name of orders-1-2.0.jar is orders-1.
+	case strings.HasSuffix(c.Application, ".jar"):
+		return errors.New(`application must be the JAR file name without ".jar" and version, ` +
+			`such as "orders" for "orders-1.4.jar"`)
+	case strings.HasSuffix(c.Service, ".service") || strings.Contains(c.Service, "@"):
+		return errors.New(`service must be the name without ".service" and instance, ` +
+			`such as "shop" for "shop@2.service"`)
 	case c.UpdateEvery != 0 && c.UpdateEvery != 1:
 		return fmt.Errorf(
 			"update_every must be 1, because applications send metrics every second, got %d",

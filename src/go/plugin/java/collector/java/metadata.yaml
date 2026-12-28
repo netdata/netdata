@@ -279,6 +279,14 @@ modules:
             fix: |
               Set `service` or `account`. The **Service** and **Account** columns of **Java applications** in Live
               show the right one.
+          - error: 'application must be the JAR file name without ".jar" and version, such as "orders" for "orders-1.4.jar"'
+            when: A job does not start, or its test fails.
+            cause: The job names the JAR file instead of the application.
+            fix: Copy the value of the **Application** column of **Java applications** in Live.
+          - error: 'service must be the name without ".service" and instance, such as "shop" for "shop@2.service"'
+            when: A job does not start, or its test fails.
+            cause: The job names a unit or one of its instances. A job covers all instances of a service.
+            fix: Copy the value of the **Service** column of **Java applications** in Live.
           - error: "update_every must be 1, because applications send metrics every second, got `number`"
             when: A job does not start, or its test fails.
             cause: The configuration file sets a longer collection interval.
