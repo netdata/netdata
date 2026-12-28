@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -208,11 +207,9 @@ func TestDaemonDiscoversByDefault(t *testing.T) {
 	require.Contains(t, form, `\"load\" \"never\"`)
 	status, answer := d.call(t, "test", "config "+pipelineID+" test", form)
 	if status != "200" {
-		require.Equal(t, "422", status)
-		_, list := d.call(t, "list", "java:applications")
-		var unavailable struct{ ErrorMessage string }
-		require.NoError(t, json.Unmarshal([]byte(list), &unavailable))
-		require.Contains(t, answer, unavailable.ErrorMessage, "Test and Function give the same reason")
+		// It depends on the host whether its JVMs can be listed.
+		require.Equal(t, "422", status, answer)
+		require.Contains(t, answer, "service discovery operational test failed")
 	}
 }
 

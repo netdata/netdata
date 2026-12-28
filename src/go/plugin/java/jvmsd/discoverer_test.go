@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
@@ -108,15 +110,22 @@ func TestTestReportsWhyNothingIsListed(t *testing.T) {
 	run := func(d model.Discoverer, ctx context.Context) error { return d.(dyncfg.Testable).Test(ctx) }
 	require.NoError(t, run(probe(nil), t.Context()))
 
-	cause := fmt.Errorf("list: %w", jvm.ErrHidden)
-	err := run(probe(cause), t.Context())
-	require.ErrorIs(t, err, cause)
-	message, ok := dyncfg.PublicMessage(err)
-	require.True(t, ok)
-	require.Equal(t, cause.Error(), message)
+	for _, public := range []error{host.ErrStopped, jvm.ErrHidden, jvm.ErrTooMany} {
+		cause := fmt.Errorf("list: %w", public)
+		err := run(probe(cause), t.Context())
+		require.ErrorIs(t, err, cause)
+		message, ok := dyncfg.PublicMessage(err)
+		require.True(t, ok)
+		require.Equal(t, public.Error(), message)
+	}
+	private := &fs.PathError{Op: "open", Path: "/run/private", Err: fs.ErrPermission}
+	err := run(probe(private), t.Context())
+	require.ErrorIs(t, err, private)
+	_, ok := dyncfg.PublicMessage(err)
+	require.False(t, ok, "the text contains a path")
 
 	ctx, cancel := context.WithCancelCause(t.Context())
-	cause = errors.New("the user has closed the form")
+	cause := errors.New("the user has closed the form")
 	cancel(cause)
 	require.Equal(t, cause, run(probe(ctx.Err()), ctx))
 }

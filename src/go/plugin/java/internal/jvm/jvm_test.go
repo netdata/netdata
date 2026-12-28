@@ -258,6 +258,20 @@ func TestListHiddenProcesses(t *testing.T) {
 	require.ErrorIs(t, err, jvm.ErrHidden)
 }
 
+func TestListLimit(t *testing.T) {
+	r := fakeproc.New(t)
+	for i := range 2048 {
+		r.Add(fakeproc.JVM(fakeproc.PID+i, 1001, "orders.jar"))
+	}
+	got, err := jvm.List(t.Context(), r.Dir)
+	require.NoError(t, err)
+	require.Len(t, got, 2048)
+
+	r.Add(fakeproc.JVM(fakeproc.PID+2048, 1001, "orders.jar"))
+	_, err = jvm.List(t.Context(), r.Dir)
+	require.ErrorIs(t, err, jvm.ErrTooMany)
+}
+
 func TestHasAgentThread(t *testing.T) {
 	orders := fakeproc.JVM(fakeproc.PID, 1001, "orders.jar")
 	r := fakeproc.New(t)

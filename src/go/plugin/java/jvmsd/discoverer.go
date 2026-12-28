@@ -6,11 +6,14 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
 const (
@@ -76,6 +79,9 @@ func (d *discoverer) Discover(ctx context.Context, out chan<- []model.TargetGrou
 	}
 }
 
+// publicErrors have a fixed text. Other errors can contain paths of the host.
+var publicErrors = []error{host.ErrStopped, jvm.ErrHidden, jvm.ErrTooMany}
+
 // Test reports why no application can be found.
 func (d *discoverer) Test(ctx context.Context) error {
 	err := d.probe(ctx)
@@ -85,6 +91,10 @@ func (d *discoverer) Test(ctx context.Context) error {
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
 	}
-	// The Java applications table shows the same reason.
-	return dyncfg.NewPublicError(err.Error(), err)
+	for _, public := range publicErrors {
+		if errors.Is(err, public) {
+			return dyncfg.NewPublicError(public.Error(), err)
+		}
+	}
+	return err
 }
