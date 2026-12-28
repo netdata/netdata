@@ -579,6 +579,16 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 			reports: []serverReport{waits(-800, 62, 51, 12), waits(-800, 63, 62, 12)},
 			want:    []string{"Session 51 at -900: 61 62 63 64"},
 		},
+		// The sampler keeps the first login time of a blocker, but not of a session that waits itself.
+		"the blocker waits itself in the last sample before the gap": {
+			samples: []sample{
+				{at: -950, rows: []*sessionRow{blocking(), waiting(61, 51)}},
+				{at: -900, rows: []*sessionRow{client(blockedRow(51, 0, 99), nextLogin), waiting(62, 51)}},
+				{at: -100, rows: []*sessionRow{blocking(nextLogin), waiting(64, 51)}},
+			},
+			reports: []serverReport{waits(-800, 63, 51, 12)},
+			want:    []string{"Session 51 at -950: 61 63 64", "Unknown sessions at -900: 51 62"},
+		},
 		"the first sample after the gap is slow": {
 			samples: []sample{
 				{at: -900, rows: []*sessionRow{blocking(), waiting(61, 51), waiting(62, 51)}},

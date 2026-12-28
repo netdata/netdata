@@ -155,7 +155,8 @@ func IdentifyBlockers(fills []GapFill, tops iter.Seq2[sessionhistory.StoredSessi
 			return err
 		}
 		key := transaction{top.Server, top.Session.ID, top.TransactionID}
-		if logins[key].IsZero() {
+		// A session that waits itself can have a later login time than the one that identifies it as a blocker.
+		if top.Head == sessionhistory.HeadSession && logins[key].IsZero() {
 			logins[key] = top.LoginTime
 		}
 	}
