@@ -145,8 +145,8 @@ type Sample struct {
 	Threshold       Threshold
 }
 
-// EarliestBefore returns the earliest time that the sample before this one can have. The interval is not measured with
-// the clock that gives the time, so it does not end exactly at that sample.
+// EarliestBefore returns the earliest time that the sample before this one can have. The interval is stored in whole
+// milliseconds and is not measured with the clock that gives the time, so it does not begin exactly at that sample.
 func (s *Sample) EarliestBefore() time.Time { return s.Time.Add(-s.Interval - time.Second) }
 
 // Threshold is how long a session must wait for a lock before SQL Server reports it. The zero value means that it is

@@ -15,6 +15,8 @@ const (
 	minHole = 10 * time.Second
 	// The next sample can still be on its way.
 	minHoleAtEnd = 25 * time.Second
+	// Agent samples stand for less time than this: a longer time without samples is a gap.
+	maxInterval = 25 * time.Second
 )
 
 // Window is what the history of a job says about a time frame.
@@ -25,8 +27,8 @@ type Window struct {
 	Unsampled []Unsampled
 
 	expected map[string]expectedHeads
-	// sampleBefore is the earliest time that the sample before the first one can have.
-	sampleBefore time.Time
+	// before contains the IDs of the sample markers in the last seconds before the selection.
+	before map[string]bool
 }
 
 type expectedHeads struct {
@@ -55,9 +57,9 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		return nil, err
 	}
 	w := &Window{
-		Committed:    make(map[string]bool),
-		expected:     make(map[string]expectedHeads),
-		sampleBefore: from,
+		Committed: make(map[string]bool),
+		expected:  make(map[string]expectedHeads),
+		before:    make(map[string]bool),
 	}
 	samples, endCoverageStart, sampledAfter, err := w.readSamples(ctx, s, gaps, from, to)
 	if err != nil {
@@ -67,10 +69,6 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		// A report exactly at recovery can describe a wait that has already ended.
 		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(b.Source, a.Source))
 	})
-
-	if len(samples) > 0 {
-		w.sampleBefore = samples[0].EarliestBefore()
-	}
 
 	covered := make([]span, 0, len(samples)+len(gaps)+1)
 	last := from
@@ -136,7 +134,8 @@ func compareUnsampled(a, b Unsampled) int {
 func (w *Window) readSamples(
 	ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time,
 ) (samples []Sample, endCoverageStart time.Time, sampledAfter bool, err error) {
-	start := from
+	beforeFrom := from.Add(-maxInterval)
+	start := beforeFrom
 	expected := make(map[string]*Gap)
 	for i := range gaps {
 		gap := &gaps[i]
@@ -162,7 +161,13 @@ func (w *Window) readSamples(
 				found[gap]++
 			}
 		}
-		if sample.Time.Before(from) || w.Committed[sample.ID] {
+		if sample.Time.Before(from) {
+			if !sample.Time.Before(beforeFrom) {
+				w.before[sample.ID] = true
+			}
+			continue
+		}
+		if w.Committed[sample.ID] {
 			continue
 		}
 		if sample.Time.After(to) {
@@ -189,8 +194,8 @@ func reportPrefix(id string) string {
 // CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
 // used for coverage. A file can disappear between scans, leaving only part of a sample behind.
 //
-// The duration is the time of the window that a sample stands for. It is zero for the sample before the first one. That
-// sample tells what the blockers did when the first interval began.
+// The duration is the time of the window that a sample stands for. It is zero for a sample at the start of the window and
+// for the samples in the seconds before, which tell what the blockers did when the first interval began.
 func (w *Window) CheckHeads(
 	ctx context.Context,
 	stream *Stream,
@@ -208,17 +213,17 @@ func (w *Window) CheckHeads(
 	}
 	reported := make(map[reportHead]bool)
 	found := make(map[string]int, len(w.expected))
-	for row, err := range stream.Heads(ctx, earlier(from, w.sampleBefore)) {
+	for row, err := range stream.Heads(ctx, from.Add(-maxInterval)) {
 		if err != nil {
 			return err
 		}
-		if row.Time.Before(from) {
+		id := row.Sample.ID
+		if w.before[id] {
 			if visit != nil {
 				visit(&row, 0)
 			}
 			continue
 		}
-		id := row.Sample.ID
 		want, ok := w.expected[id]
 		if !ok {
 			continue

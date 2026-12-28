@@ -379,7 +379,10 @@ func readBlockerLines(
 	if err != nil {
 		return nil, err
 	}
-	// Agent samples identify the sessions in reports.
+	// Agent samples identify the sessions in reports. The rows of a report that was written twice must be together.
+	slices.SortStableFunc(reported, func(a, b reportedHead) int {
+		return cmp.Or(a.Time.Compare(b.Time), strings.Compare(a.Sample.ID, b.Sample.ID))
+	})
 	for _, row := range reported {
 		blockers.add(row.StoredSession, row.selected)
 	}

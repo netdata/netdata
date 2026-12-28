@@ -678,6 +678,48 @@ func TestBlockingHistory_GroupCountBeforeLimit(t *testing.T) {
 	}
 }
 
+// A stored interval is up to a millisecond shorter than the real one and comes from another clock than the times.
+func TestBlockerLines_WaitOfTheSampleBefore(t *testing.T) {
+	tests := map[string]struct {
+		distance time.Duration
+		want     time.Duration
+	}{
+		"the interval was rounded": {distance: 10*time.Second + 900*time.Microsecond, want: 10 * time.Second},
+		"a sample is missing":      {distance: 14 * time.Second, want: 2 * time.Second},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now().Add(-time.Hour)
+			blockers := &blockerLines{
+				lines:         make(map[string]*blockerLine),
+				byTransaction: make(map[string]*blockerLine),
+			}
+			add := func(at, wait, selected time.Duration) {
+				blockers.add(&sessionhistory.StoredSession{
+					Sample: sessionhistory.Sample{
+						ID:       at.String(),
+						Time:     start.Add(at),
+						Interval: 10 * time.Second,
+					},
+					Session: sessionhistory.Session{
+						ID:              51,
+						LoginTime:       start,
+						Head:            sessionhistory.HeadSession,
+						BlockedSessions: 1,
+						LongestWait:     wait,
+					},
+				}, selected)
+			}
+			add(0, 25*time.Second, 0)
+			add(test.distance, 2*time.Second, 10*time.Second)
+
+			lines := blockers.ranked()
+			require.Len(t, lines, 1)
+			assert.Equal(t, test.want, lines[0].blockingTime)
+		})
+	}
+}
+
 func TestBlockingHistory_Limits(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
 	var parts []sessionhistory.Unsampled
