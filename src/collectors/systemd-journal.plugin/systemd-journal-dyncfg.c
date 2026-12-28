@@ -17,6 +17,9 @@ static bool is_directory(const char *dir)
 
 static const char *is_valid_dir(const char *dir)
 {
+    if (strlen(dir) >= PATH_MAX)
+        return "directory path is too long";
+
     if (strcmp(dir, "/") == 0)
         return "/ is not acceptable";
 
