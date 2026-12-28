@@ -33,7 +33,7 @@ static char *context_database_path(const char *filename, int memory) {
 
     size_t size = strlen(netdata_configured_cache_dir) + 1 + strlen(filename) + 1;
     char *path = mallocz(size);
-    snprintfz(path, size - 1, "%s/%s", netdata_configured_cache_dir, filename);
+    snprintfz(path, size, "%s/%s", netdata_configured_cache_dir, filename);
 
 #if defined(OS_WINDOWS)
     char *native = os_translate_msys_to_windows_path(path);
@@ -1287,8 +1287,33 @@ static int ctx_instance_uuid_unittest(void) {
     return errors ? 1 : 0;
 }
 
+// the rest of ctx_unittest() runs in memory, so it never sees the on-disk names
+static int ctx_database_path_unittest(void) {
+    static const char *names[] = { "context-meta.db", "netdata-meta.db" };
+    int errors = 0;
+
+    for (size_t i = 0; i < _countof(names); i++) {
+        CLEAN_CHAR_P *path = context_database_path(names[i], 0);
+        if (!path || !strendswith(path, names[i])) {
+            fprintf(stderr, "CTX: database path '%s' does not end with '%s'\n", path ? path : "(null)", names[i]);
+            errors++;
+        }
+    }
+
+    CLEAN_CHAR_P *memory = context_database_path(names[0], 1);
+    if (strcmp(memory, ":memory:") != 0) {
+        fprintf(stderr, "CTX: in-memory database path is '%s'\n", memory);
+        errors++;
+    }
+
+    return errors;
+}
+
 int ctx_unittest(void)
 {
+    if (ctx_database_path_unittest())
+        return 1;
+
     nd_uuid_t host_uuid;
     uuid_generate(host_uuid);
 
