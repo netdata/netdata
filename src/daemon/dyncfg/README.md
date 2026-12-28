@@ -274,6 +274,10 @@ int your_dyncfg_callback(
             
         case DYNCFG_CMD_UPDATE:
             // Process configuration update
+            // If the user disabled this configuration or its template, save the new configuration
+            // but do not start it. For jobs, dyncfg_job_is_user_disabled(id) tells you.
+            // return DYNCFG_RESP_ACCEPTED_DISABLED;
+
             // If update successful
             return DYNCFG_RESP_RUNNING; // or DYNCFG_RESP_ACCEPTED if not running yet
             
