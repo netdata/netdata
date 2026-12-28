@@ -56,10 +56,11 @@ func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
 		f, h := newHost(t)
 		bubble(t, h)
 		defer start(t, h)()
+		synctest.Wait()
 		_, withdraw := register(t, h, everything)
 		defer withdraw()
 		synctest.Wait()
-		require.Len(t, f.Attached(), 1)
+		require.Len(t, f.Attached(), 1, "a new job needs no more time")
 
 		init := fakeproc.Stat("systemd", "S", 1)
 		for minute, change := range []func(){

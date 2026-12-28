@@ -3,6 +3,8 @@
 package host
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -200,6 +202,34 @@ func TestReusedPIDStartsAnew(t *testing.T) {
 	require.Equal(t, []jvm.Process{next}, reg.pending)
 	require.Len(t, h.targets, 1)
 	require.Empty(t, reg.ingress.Instances())
+}
+
+// The job ends after its list has read the host and before the result is used.
+func TestListOfAnEndedJobChangesNothing(t *testing.T) {
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	reg := enroll(h, everything)
+	reg.cancel = func() {}
+	h.refresh(&interruptedContext{
+		Context:   t.Context(),
+		interrupt: sync.OnceFunc(reg.Withdraw),
+	})
+	require.Empty(t, h.targets)
+	require.Empty(t, reg.ingress.Instances())
+
+	h.refresh(t.Context())
+	require.Equal(t, statusNotMonitored, h.targets[f.JVM.ID].Status)
+}
+
+// interruptedContext runs a function when a list checks whether it may go on.
+type interruptedContext struct {
+	context.Context
+	interrupt func()
+}
+
+func (c *interruptedContext) Err() error {
+	c.interrupt()
+	return c.Context.Err()
 }
 
 func TestLoadedPIDs(t *testing.T) {
