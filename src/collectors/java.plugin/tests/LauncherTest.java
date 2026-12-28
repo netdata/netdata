@@ -256,7 +256,10 @@ public final class LauncherTest {
         add("other libraries", refused("stack"), JAVA, "-jar", other);
         add("other processor", refused("jdk"), JAVA, "-Dos.arch=aarch64", "-jar", app);
         add("OpenTelemetry property", refused("config"), JAVA, "-Dotel.service.name=x", "-jar", app);
-        add("security manager", refused("config"), JAVA, "-Djava.security.manager=allow", "-jar", app);
+        // Later versions do not start with a security manager.
+        if (Runtime.version().feature() < 24) {
+            add("security manager", refused("config"), JAVA, "-Djava.security.manager=allow", "-jar", app);
+        }
         add("debugger", refused("config"), JAVA,
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0", "-jar", app);
         for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name", "_JAVA_OPTIONS",
