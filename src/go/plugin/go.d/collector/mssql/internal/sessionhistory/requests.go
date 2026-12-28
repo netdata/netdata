@@ -54,11 +54,7 @@ func (s *Stream) SampledTime(ctx context.Context, from, to time.Time) (*SampledT
 	}
 	t.countOnce(from, to)
 
-	covered := make([]span, len(t.Samples))
-	for i, part := range t.Samples {
-		covered[i] = span{part.From, part.To}
-	}
-	holes := holesOf(covered, from, to, sampledAfter)
+	holes := t.holes(from, to, sampledAfter)
 	if len(holes) == 0 {
 		return t, nil
 	}
@@ -67,21 +63,32 @@ func (s *Stream) SampledTime(ctx context.Context, from, to time.Time) (*SampledT
 		return nil, err
 	}
 	for _, hole := range holes {
-		t.Unsampled = append(t.Unsampled, Unsampled{
+		part := Unsampled{
 			From: hole.from,
 			To:   hole.to,
 			Text: reasons(hole),
 			Reported: slices.ContainsFunc(gaps, func(g Gap) bool {
 				return g.Samples > 0 && g.From.Before(hole.to) && g.To.After(hole.from)
 			}),
-		})
+		}
+		if part.Reported && part.Text == nothingStored {
+			part.Text = "The sessions were not sampled"
+		}
+		t.Unsampled = append(t.Unsampled, part)
 	}
 	return t, nil
 }
 
+func (t *SampledTime) holes(from, to time.Time, sampledAfter bool) []span {
+	covered := make([]span, len(t.Samples))
+	for i, part := range t.Samples {
+		covered[i] = span{part.From, part.To}
+	}
+	return holesOf(covered, from, to, sampledAfter)
+}
+
 // readMarkers reads the samples whose time overlaps the time frame, and whether there are later ones.
 func (t *SampledTime) readMarkers(ctx context.Context, from, to time.Time) (sampledAfter bool, err error) {
-	sampledTo := from
 	for marker, err := range t.stream.agentMarkers(ctx, from) {
 		if err != nil {
 			return false, err
@@ -91,15 +98,14 @@ func (t *SampledTime) readMarkers(ctx context.Context, from, to time.Time) (samp
 		}
 		start := marker.Time.Add(-marker.Interval)
 		if !start.Before(to) {
-			sampledAfter = true
 			// The next samples are later still. Only when the clock was wrong and then set back, they can be earlier. That
-			// matters when the end of the time frame has no samples yet.
-			if to.Sub(sampledTo) < maxInterval {
-				break
+			// matters when a part of the time frame has no samples yet.
+			if !sampledAfter && len(t.holes(from, to, true)) == 0 {
+				return true, nil
 			}
+			sampledAfter = true
 			continue
 		}
-		sampledTo = later(sampledTo, marker.Time)
 		t.index[marker.ID] = len(t.Samples)
 		t.Samples = append(t.Samples, SampledPart{
 			From:     start,

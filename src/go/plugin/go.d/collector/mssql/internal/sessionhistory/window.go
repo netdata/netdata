@@ -322,6 +322,8 @@ func holesOf(covered []span, from, to time.Time, sampledAfter bool) []span {
 	return holes
 }
 
+const nothingStored = "Nothing is stored for this time"
+
 // reasons returns a function that says why a hole has no samples and no gap. That is mostly the time since the last
 // sample, because a gap is noted only when sampling works again.
 func (s *Stream) reasons(ctx context.Context, from time.Time) (func(span) string, error) {
@@ -350,7 +352,7 @@ func (s *Stream) reasons(ctx context.Context, from time.Time) (func(span) string
 				return failure.message()
 			}
 		}
-		return "Nothing is stored for this time"
+		return nothingStored
 	}, nil
 }
 

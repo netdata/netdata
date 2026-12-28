@@ -93,7 +93,7 @@ func TestStream_SampledTime(t *testing.T) {
 			gaps:    []Gap{filled},
 			to:      80,
 			want:    []string{"s10 0-10", "s20 10-20", "s70 60-70", "s80 70-80"},
-			holes:   []string{"20-60 " + unknown + " (reported)"},
+			holes:   []string{"20-60 The sessions were not sampled (reported)"},
 		},
 		"a gap without reports": {
 			samples: join(samples(0, 20), samples(60, 80)),
@@ -111,6 +111,14 @@ func TestStream_SampledTime(t *testing.T) {
 			samples: join(samples(0, 10), []Sample{sample("ahead", 7200, 10)}, samples(10, 40)),
 			to:      40,
 			want:    []string{"s10 0-10", "s20 10-20", "s30 20-30", "s40 30-40"},
+		},
+		"the clock was a minute ahead, and the time frame ends in that minute": {
+			samples: join(samples(0, 20), []Sample{sample("ahead1", 90, 10), sample("ahead2", 100, 10), sample("ahead3", 110, 10)},
+				samples(50, 120)),
+			from:  0,
+			to:    95,
+			want:  []string{"s10 0-10", "s20 10-20", "s60 50-60", "s70 60-70", "s80 70-80", "ahead1 80-90", "ahead2 90-95"},
+			holes: []string{"20-50 " + unknown},
 		},
 		"the same sample twice": {
 			samples: join(samples(0, 20), samples(10, 20)),
