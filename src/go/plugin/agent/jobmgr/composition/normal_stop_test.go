@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/containment"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/secrets/secretstore"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/stretchr/testify/require"
@@ -58,11 +59,13 @@ func TestProcessNormalStopLogsNoErrors(t *testing.T) {
 				p := startStoppableProcess(t, discovery, 3, func(context.Context) {})
 				p.output.waitContains(t, "CONFIG go.d:sd:fixture:pipeline status running")
 				waitProcessStarted(t, p.input)
+				synctest.Wait()
 				events, output := len(p.diagnostics.snapshot()), p.output.Len()
 
 				stop(t, p.controls, p.input)
 
 				require.NoError(t, <-p.done)
+				synctest.Wait()
 				released := 0
 				for _, event := range p.diagnostics.snapshot()[events:] {
 					require.Equalf(t, jobmgr.DiagnosticInfo, event.Level, "%+v", event)
@@ -118,6 +121,68 @@ func TestProcessStopReportsStuckJob(t *testing.T) {
 		require.NoError(t, <-p.done)
 		require.Equal(t, reported, problems())
 	})
+}
+
+// A secret store that is still being acquired ends with its run. It did not fail.
+func TestProcessStopDuringStoreAcquisitionIsNoFailure(t *testing.T) {
+	for name, end := range map[string]func(processControls){
+		"stop":   func(controls processControls) { controls.sendTerminate(testProcessControl()) },
+		"reload": func(controls processControls) { controls.sendRestart(testProcessControl()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gate := newProcessBlockingStoreGate()
+				creators, err := secretstore.NewCreatorCatalog([]secretstore.Creator{{
+					Kind:   secretstore.KindVault,
+					Schema: `{}`,
+					Create: func() secretstore.Store { return &processBlockingSecretStore{gate: gate} },
+				}})
+				require.NoError(t, err)
+				secrets := testRunSecrets(t)
+				secrets.Providers.Creators = creators
+				reader, writer := io.Pipe()
+				defer reader.Close()
+				defer writer.Close()
+				output, diagnostics := newProcessSynchronizedBuffer(), &recordingCompositionDiagnosticObserver{}
+				process, err := newProcessCore(processCoreConfig{
+					Secrets:         secrets,
+					Input:           reader,
+					Output:          output,
+					ShutdownTimeout: 10 * time.Second,
+					Modules:         collectorapi.Registry{},
+					Jobs:            testRunJobServices(t),
+					Discovery:       testRunDiscoveryServices(t),
+					Diagnostics:     diagnostics,
+				})
+				require.NoError(t, err)
+				controls, done := newTestProcessControls(1), make(chan error, 1)
+				go func() { done <- process.run(context.Background(), controls) }()
+				output.waitContains(t, "CONFIG go.d:secretstore:vault create accepted template")
+				_, err = io.WriteString(writer, "FUNCTION_PAYLOAD add 30 \"config go.d:secretstore:vault add main\" "+
+					"0xFFFF \"user=test\" application/json\n{\"value\":\"blocked\"}\nFUNCTION_PAYLOAD_END\n")
+				require.NoError(t, err)
+				<-gate.entered
+				output.waitContains(t, "FUNCTION_RESULT_BEGIN add 202 application/json")
+				synctest.Wait()
+				events, offset := len(diagnostics.snapshot()), output.Len()
+
+				end(controls)
+				synctest.Wait()
+				gate.release()
+				synctest.Wait()
+				if name == "reload" {
+					controls.sendTerminate(testProcessControl())
+				}
+
+				require.NoError(t, <-done)
+				synctest.Wait()
+				for _, event := range diagnostics.snapshot()[events:] {
+					require.Equalf(t, jobmgr.DiagnosticInfo, event.Level, "%+v", event)
+				}
+				require.NotContains(t, output.From(offset), "status failed")
+			})
+		})
+	}
 }
 
 type stoppableProcess struct {

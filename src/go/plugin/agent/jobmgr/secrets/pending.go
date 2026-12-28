@@ -126,7 +126,8 @@ func (c *Controller) pendingLoop(key string, state *pendingStoreState) {
 			}
 		}
 		if err := c.retryPending(key, state); err != nil {
-			if state.ctx.Err() == nil {
+			if state.ctx.Err() == nil && !lifecycle.ContainsOnlyCurrentStoppingRejections(err, c.epoch) &&
+				!runEnded(err) {
 				jobmgr.ObserveDiagnostic(c.diagnostics, jobmgr.DiagnosticEvent{
 					Level:      jobmgr.DiagnosticError,
 					Name:       "secret Store pending retry failed",
@@ -138,6 +139,11 @@ func (c *Controller) pendingLoop(key string, state *pendingStoreState) {
 			return
 		}
 	}
+}
+
+// runEnded reports whether work was cut or refused only because its run retires or the process stops.
+func runEnded(err error) bool {
+	return jobmgr.ContainsOnlyErrorLeaves(err, jobmgr.ErrProcessAttemptRetired, jobmgr.ErrProcessAttemptStopped)
 }
 
 func (c *Controller) retryPending(key string, state *pendingStoreState) error {
@@ -181,6 +187,10 @@ func (c *Controller) retryPending(key string, state *pendingStoreState) error {
 	if state.ctx.Err() != nil {
 		stage.Cancel(context.Cause(state.ctx))
 		return context.Cause(state.ctx)
+	}
+	if err := stage.failure(); runEnded(err) {
+		// The Store did not fail, so its status stays as it is.
+		return err
 	}
 	resourceID := secretResourceID(key)
 	// Completion may remove/cancel this owner in Apply. Its command lifetime

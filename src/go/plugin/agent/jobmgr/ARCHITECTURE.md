@@ -1851,8 +1851,9 @@ restart result. The Agent removes that marker when the only other error is the r
 exits with status 0 whichever result arrives first. A separate failure, such as a service finalizer error, still
 produces exit status 1.
 
-**Termination** (SIGINT/SIGTERM, `QUIT` or the end of stdin) has no successor. It begins the process-authority shutdown,
-which cuts every attempt, then retires the run as above and waits for the workers that still run:
+**Termination** (SIGINT/SIGTERM or `QUIT`) has no successor. The end of stdin without a `QUIT` takes the same path, but it
+is an error and the plugin exits with status 1. Termination begins the process-authority shutdown, which cuts every
+attempt, then retires the run as above and waits for the workers that still run:
 
 - **One budget, not two.** The host spends a single 10-second budget on both the `Terminate` acknowledgement and the
   wait for the run loop; it never starts a second 10-second wait.
