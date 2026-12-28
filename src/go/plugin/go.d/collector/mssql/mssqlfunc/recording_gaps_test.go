@@ -173,6 +173,7 @@ type reportServer struct {
 	lastRead    reportRead // the last statement that is sent
 	// afterRead changes the server when the reports were read.
 	afterRead func(*reportServer)
+	jobNames  func(sqlmock.Sqlmock) // the last read, when a report has a job of SQL Server Agent
 }
 
 // reportRead is one of the reads of a fill, which can end after any of them.
@@ -294,6 +295,9 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	}
 	for _, expect := range reads {
 		expect()
+	}
+	if s.jobNames != nil {
+		s.jobNames(mock)
 	}
 
 	filler := NewGapFiller(db, "blocked")

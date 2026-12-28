@@ -153,8 +153,28 @@ func (r *deadlockReader) read(ctx context.Context, view string) (*deadlockHistor
 	if history.repeats != nil {
 		history.trim()
 	}
+	agentJobNames(nil).apply(ctx, r.db, history.applications)
 	history.gaps = coverageGaps(r.after, r.before, deadlockEvents, health, extra)
 	return history, ctx.Err()
+}
+
+func (h *deadlockHistory) applications(yield func(*string) bool) {
+	for _, d := range h.deadlocks {
+		for i := range d.Sessions {
+			if !yield(&d.Sessions[i].Application) {
+				return
+			}
+		}
+	}
+	for _, p := range h.patterns {
+		for _, list := range []*nameList{&p.applications, &p.victimApplications} {
+			for i := range list.names {
+				if !yield(&list.names[i]) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func (r *deadlockReader) noteReadError(history *deadlockHistory, name string, err error) {

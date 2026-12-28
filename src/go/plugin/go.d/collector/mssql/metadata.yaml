@@ -256,7 +256,7 @@ modules:
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
           | `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
           | `SELECT` on `msdb.dbo.backupset` and `msdb.dbo.restorehistory` | Time without a backup chart. Every login has it by default, unless an administrator took it away from `public` or closed `msdb` for `guest`. |
-          | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
+          | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart, and the names of jobs in the Functions, which show an ID without it |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
           | `CONNECT ANY DATABASE`, or a database user for the login in each user database with Query Store on | `query-history`, `query-plan` and `plan-history` show results for readable databases and warn about access failures. `top-queries` does the same, and reads the plan cache when it can read none of them. |
@@ -1529,11 +1529,11 @@ modules:
               - name: Lock Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Recorded time spent waiting for locks across executions. Available from SQL Server 2017."
+                description: "Recorded time spent waiting for locks across executions. Every thread of a parallel query counts, so it can exceed the total time. Available from SQL Server 2017."
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Recorded wait time across executions, including locks, disk and memory. Available from SQL Server 2017."
+                description: "Recorded wait time across executions, including locks, disk and memory. Every thread of a parallel query counts, so it can exceed the total time. Available from SQL Server 2017."
               - name: Total Reads
                 type: integer
                 unit: ""
@@ -1921,7 +1921,7 @@ modules:
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the plan with the most total time, or the Query Store ID of one of the plans of the query. The list shows the share of each plan in the time of the query, its average duration, its number of runs and when it was used."
+              description: "`auto` for the plan with the most total time, or the Query Store ID of one of the plans of the query. The list shows the share of each plan in the time of the query, its average duration, its number of runs and its last run. The numbers cover everything that Query Store keeps."
               type: select
               required: true
               default: auto
@@ -1946,6 +1946,10 @@ modules:
                 type: float
                 unit: "%"
                 description: "Share of this operator alone in the estimated cost of the query. The estimates of SQL Server do not always add up, so all rows together can differ from 100%. Empty for a row that only groups operators."
+              - name: Warnings
+                type: string
+                unit: ""
+                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row. The column is shown when the plan has a warning."
               - name: Object
                 type: string
                 unit: ""
@@ -1962,10 +1966,6 @@ modules:
                 type: float
                 unit: ""
                 description: "Rows that SQL Server expected from this operator in all its executions together."
-              - name: Warnings
-                type: string
-                unit: ""
-                description: "What SQL Server warns about, such as a missing join condition or a data type conversion that can prevent an index seek. Index suggestions appear on the statement row or, for a cursor, on the relevant open or fetch row."
               - name: Est. Executions
                 type: float
                 unit: ""
@@ -2431,6 +2431,8 @@ modules:
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
             - Times are estimates. Netdata samples every 10 seconds and can miss blocks that end between samples.
+              A sample counts at most the longest wait that it or the sample before it found, so a short block does not count
+              as 10 seconds.
               Each interval counts only within the selection. Where reports and samples overlap, the time counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
@@ -2438,8 +2440,13 @@ modules:
 
             Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
             A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
-            and a threshold or filter change that was reversed during an outage can go undetected. To see the blocked
-            requests, open [Session History](#session-history) for the same server and timeframe.
+            and a threshold or filter change that was reversed during an outage can go undetected.
+
+            To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
+            row. It opens [Session History](#session-history), which is also in the Logs tab. The action filters by the session
+            number, application and host of the blocker, so it includes an earlier session that had the same three. If the
+            name of the application changed during the block, it filters by the other two. For a blocker without a session, it
+            lists only the sessions directly behind it, not those that wait for them.
           parameters:
             - id: server
               name: Server
@@ -2472,7 +2479,7 @@ modules:
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. The rows are in this order."
+                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate from 10-second samples. The rows are in this order."
               - name: Most Blocked
                 type: integer
                 unit: ""
@@ -2613,8 +2620,9 @@ modules:
             Turn it on with
             `functions.session_history.enabled`.
 
-            To see who waited for a blocker that you found in [Blocking History](#blocking-history), select the same server and
-            timeframe, and filter by its application, host, login or session under `Root Blocker`.
+            To see who waited for a blocker that you found in [Blocking History](#blocking-history), use the Blocked Sessions
+            action of its row there. Or select the same server and timeframe here, and filter by the application, host, login or
+            session of the blocker under `Root Blocker`.
 
             The histogram groups rows by role by default. A custom histogram can show up to 1,000 distinct
             values. If the selection exceeds that limit, shorten the timeframe or filter the rows first.
@@ -2649,7 +2657,7 @@ modules:
               - name: Message
                 type: string
                 unit: ""
-                description: "Field `MESSAGE`: the row in one line, such as `Session 71 waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. Rows stored by earlier versions do not name it."
+                description: "Field `MESSAGE`: the row in one line, such as `Session 71 (Checkout, web-1) waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. Rows stored by earlier versions have fewer names."
               - name: Role
                 type: string
                 unit: ""

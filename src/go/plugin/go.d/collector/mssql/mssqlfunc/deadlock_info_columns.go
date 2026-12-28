@@ -35,13 +35,8 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			return value(r)
 		}
 	}
-	wrapped := func(meta funcapi.ColumnMeta) funcapi.ColumnMeta {
-		meta.Wrap = true
-		return meta
-	}
-
-	name := wrapped(textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list"))
-	name.Sticky = true
+	name := textColumnMeta("Deadlock", "A deadlock with its sessions, or a notice about the list")
+	name.Sticky, name.Wrap = true, true
 	name.TreeParent = deadlockColParent
 	role := textColumnMeta(
 		"Role",
@@ -95,11 +90,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value: session(func(s *deadlock.Session) any { return optional(statementName(s.Statement)) }),
 		},
 		{
-			ColumnMeta: wrapped(queryColumnMeta(
+			ColumnMeta: queryColumnMeta(
 				"Query",
 				"The waiting statement. If the stack or batch cannot identify it, only the captured Batch is shown. "+
 					"SQL Server does not identify which earlier statement took a lock.",
-			)),
+			),
 			value: func(r *deadlockRow) any {
 				if r.session == nil {
 					return optional(r.notice)
@@ -108,11 +103,11 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			},
 		},
 		{
-			ColumnMeta: wrapped(textColumnMeta("Held", "Locks that the session held and others waited for")),
+			ColumnMeta: textColumnMeta("Held", "Locks that the session held and others waited for"),
 			value:      session(func(s *deadlock.Session) any { return optional(lockNames(s.Held)) }),
 		},
 		{
-			ColumnMeta: wrapped(textColumnMeta("Waited For", "Locks that the session waited for")),
+			ColumnMeta: textColumnMeta("Waited For", "Locks that the session waited for"),
 			value:      session(func(s *deadlock.Session) any { return optional(lockNames(s.Waited)) }),
 		},
 		{
@@ -153,8 +148,9 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 	return append(
 		visible,
 		column{
-			ColumnMeta: wrapped(
-				queryColumnMeta("Batch", "The last batch that the client sent. SQL Server records only its beginning."),
+			ColumnMeta: queryColumnMeta(
+				"Batch",
+				"The last batch that the client sent. SQL Server records only its beginning.",
 			),
 			value: session(func(s *deadlock.Session) any {
 				return optional(strmutil.TruncateText(s.Batch, maxQueryTextLength))

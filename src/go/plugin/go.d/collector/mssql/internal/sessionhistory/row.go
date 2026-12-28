@@ -146,6 +146,10 @@ type Sample struct {
 	Threshold       Threshold
 }
 
+// EarliestBefore returns the earliest time that the sample before this one can have. The interval is stored in whole
+// milliseconds and is not measured with the clock that gives the time, so it does not begin exactly at that sample.
+func (s *Sample) EarliestBefore() time.Time { return s.Time.Add(-s.Interval - time.Second) }
+
 // Threshold is how long a session must wait for a lock before SQL Server reports it. The zero value means that it is
 // not known. A known zero means that SQL Server writes no reports.
 type Threshold struct {
@@ -443,13 +447,26 @@ func (s *Session) message() string {
 	}
 	switch {
 	case waits != "" && blocks != "":
-		return fmt.Sprintf("Session %d %s and %s", s.ID, waits, blocks)
+		return s.name() + " " + waits + " and " + blocks
 	case waits != "" || blocks != "":
-		return fmt.Sprintf("Session %d %s", s.ID, waits+blocks)
+		return s.name() + " " + waits + blocks
 	case s.Command != "":
-		return fmt.Sprintf("Session %d runs %s", s.ID, s.Command)
+		return s.name() + " runs " + s.Command
 	default:
-		return fmt.Sprintf("Session %d", s.ID)
+		return s.name()
+	}
+}
+
+// name tells who the session is, such as Session 71 (Checkout, web-1).
+func (s *Session) name() string {
+	name := fmt.Sprintf("Session %d", s.ID)
+	switch {
+	case s.Application == "" && s.Host == "":
+		return name
+	case s.Application == "" || s.Host == "":
+		return name + " (" + s.Application + s.Host + ")"
+	default:
+		return name + " (" + s.Application + ", " + s.Host + ")"
 	}
 }
 

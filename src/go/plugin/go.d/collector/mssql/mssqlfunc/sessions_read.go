@@ -426,7 +426,10 @@ func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]
 		sessions[id] = &session
 		return nil
 	}, r.server.sessionQueries().info, ids)
-	return sessions, err
+	if err != nil {
+		return nil, err
+	}
+	return sessions, nil
 }
 
 // readDetails adds what costs a lookup per row, so call it only with the rows to show.
@@ -454,6 +457,17 @@ func (r sessionReader) readDetails(ctx context.Context, rows []*sessionRow) erro
 		}
 	}
 	return r.readTexts(ctx, rows)
+}
+
+// nameAgentJobs shows the names of SQL Server Agent jobs in the application names of rows. Call it after all other reads.
+func (r sessionReader) nameAgentJobs(ctx context.Context, jobs agentJobNames, rows []*sessionRow) {
+	jobs.apply(ctx, r.db, func(yield func(*string) bool) {
+		for _, row := range rows {
+			if !yield(&row.session.application) {
+				return
+			}
+		}
+	})
 }
 
 // queryDatabaseNamesByID retrieves database_id to name mappings. READPAST leaves out a

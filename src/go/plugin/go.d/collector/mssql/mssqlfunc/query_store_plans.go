@@ -204,9 +204,8 @@ func (t planTotals) average(total float64) any {
 	return total / float64(t.runs)
 }
 
-// label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · 2026-12-24 10:00 to
-// 12:30 UTC · plan 14.
-func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
+// label describes a plan in the selector: 64% of time · 8.07 ms mean · 2402 runs · last run 5 min ago · plan 14.
+func (s queryPlanShape) label(allDuration float64, plan storedPlan, now time.Time) string {
 	var parts []string
 	if s.runs == 0 {
 		parts = append(parts, "no recorded runs")
@@ -218,7 +217,7 @@ func (s queryPlanShape) label(allDuration float64, plan storedPlan) string {
 			parts,
 			formatMilliseconds(s.duration/float64(s.runs))+" mean",
 			formatCount(s.runs, "run", "runs"),
-			formatPeriod(s.first, s.last),
+			"last run "+formatAge(now.Sub(s.last)),
 		)
 	}
 	parts = append(parts, fmt.Sprintf("plan %d", plan.id))

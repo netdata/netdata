@@ -95,6 +95,13 @@ func (r *errorReader) read(ctx context.Context) (*errorHistory, error) {
 		return nil, eventsUnavailable("error-info not enabled: " + reason)
 	}
 	history.finish()
+	agentJobNames(nil).apply(ctx, r.db, func(yield func(*string) bool) {
+		for _, e := range history.errors {
+			if !yield(&e.application) {
+				return
+			}
+		}
+	})
 	history.gaps = coverageGaps(r.after, r.before, errorEvents, history.coverage)
 	return history, nil
 }

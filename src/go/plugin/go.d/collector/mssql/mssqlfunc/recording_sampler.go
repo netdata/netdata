@@ -28,14 +28,16 @@ const (
 // SessionSampler reads samples for the session history: what runs, what is blocked, and by whom. It uses the reads and
 // rules of Running Queries, so both agree on who blocks whom.
 type SessionSampler struct {
-	db *sql.DB
+	db   *sql.DB
+	jobs agentJobNames
 }
 
 // NewSessionSampler returns a sampler. The server behind an address can change between two statements when db connects
 // again. So every sample uses one connection and reads the version of its server.
 func NewSessionSampler(db *sql.DB) *SessionSampler {
 	return &SessionSampler{
-		db: db,
+		db:   db,
+		jobs: make(agentJobNames),
 	}
 }
 
@@ -164,6 +166,8 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 	if err := reader.readDetails(ctx, stored); err != nil {
 		return fail(err)
 	}
+	// All rows: the root of a stored row can be one that is not stored.
+	reader.nameAgentJobs(ctx, s.jobs, rows)
 	sessions := make([]sessionhistory.Session, len(sampled))
 	for i := range sampled {
 		sessions[i] = sampled[i].session()
@@ -418,7 +422,7 @@ func (s *sampledSession) blockedFor() time.Duration {
 	return s.row.wait.time
 }
 
-// session returns the row to store. Call it after readDetails.
+// session returns the row to store. Call it after readDetails and nameAgentJobs.
 func (s *sampledSession) session() sessionhistory.Session {
 	row := s.row
 	session := sessionhistory.Session{
