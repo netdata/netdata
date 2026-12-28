@@ -1722,8 +1722,8 @@ void *journalfile_v2_write_data_page(struct journal_v2_header *j2_header, void *
     if (journalfile_verify_space(j2_header, data, sizeof(*data_page)))
         return NULL;
 
-    data_page->delta_start_s = (uint32_t) (page_info->start_time_s - (time_t) (j2_header->start_time_ut) / USEC_PER_SEC);
-    data_page->delta_end_s = (uint32_t) (page_info->end_time_s - (time_t) (j2_header->start_time_ut) / USEC_PER_SEC);
+    data_page->delta_start_s = (uint32_t) (page_info->start_time_s - (time_t)(j2_header->start_time_ut / USEC_PER_SEC));
+    data_page->delta_end_s = (uint32_t) (page_info->end_time_s - (time_t)(j2_header->start_time_ut / USEC_PER_SEC));
     data_page->extent_index = page_info->extent_index;
 
     data_page->update_every_s = page_info->update_every_s;
