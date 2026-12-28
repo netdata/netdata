@@ -74,6 +74,12 @@ func TestCheckTarget(t *testing.T) {
 			},
 			wantErr: "Existing instrumentation or OpenTelemetry configuration",
 		},
+		"attachment disabled": {
+			process: func(r fakeproc.Root) {
+				r.WriteOf(req.PID, "cmdline", "java\x00-XX:+DisableAttachMechanism\x00-jar\x00orders.jar\x00")
+			},
+			wantErr: "JVM launch disallows attachment or agent loading",
+		},
 		"exited":          {process: func(r fakeproc.Root) { r.WriteOf(req.PID, "stat", "") }, wantErr: changed},
 		"reused PID":      {request: func(r *protocol.AttachRequest) { r.StartTime++ }, wantErr: changed},
 		"other user":      {request: func(r *protocol.AttachRequest) { r.UID++ }, wantErr: changed},

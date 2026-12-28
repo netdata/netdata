@@ -10,19 +10,16 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 )
 
-const (
-	maxReceiverConns = 16
-	// maxAccountConns leaves room for others when a monitored account holds idle
-	// connections. It fits all monitored JVMs of one account.
-	maxAccountConns = 8
-)
-
-// accountListener accepts connections of accounts that run a monitored JVM. It
-// closes any other connection before the HTTP server reads from it.
+// accountListener accepts connections of accounts that run a JVM with the agent. It
+// closes any other connection before the HTTP server reads from it, and never one
+// that it has accepted.
 type accountListener struct {
 	net.Listener
-	lookup    peercred.Lookup
-	monitored func(account uint32) bool
+	lookup peercred.Lookup
+	// limit returns how many connections an account can have.
+	limit func(account uint32, wanted int) int
+	// refused takes the account of a connection for which there is no room.
+	refused func(account uint32)
 
 	mu    sync.Mutex
 	open  map[uint32]int
@@ -36,12 +33,18 @@ type accountConn struct {
 	release func()
 }
 
-func newAccountListener(listener net.Listener, lookup peercred.Lookup, monitored func(uint32) bool) *accountListener {
+func newAccountListener(
+	listener net.Listener,
+	lookup peercred.Lookup,
+	limit func(account uint32, wanted int) int,
+	refused func(account uint32),
+) *accountListener {
 	return &accountListener{
-		Listener:  listener,
-		lookup:    lookup,
-		monitored: monitored,
-		open:      make(map[uint32]int),
+		Listener: listener,
+		lookup:   lookup,
+		limit:    limit,
+		refused:  refused,
+		open:     make(map[uint32]int),
 	}
 }
 
@@ -65,21 +68,39 @@ func (l *accountListener) admit(conn net.Conn) net.Conn {
 		return nil
 	}
 	account, err := l.lookup(tcp)
-	if err != nil || !l.monitored(account) {
+	if err != nil {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.total >= maxReceiverConns || l.open[account] >= maxAccountConns {
+	total, open := l.count(account)
+	limit := l.limit(account, open+1)
+	switch {
+	case limit <= open && limit < maxAccountConns:
+		// More connections than the JVMs of the account need.
+		return nil
+	case total >= maxReceiverConns || open >= limit:
+		l.refused(account)
 		return nil
 	}
-	l.total++
-	l.open[account]++
+	l.enter(account)
 	return &accountConn{
 		Conn:    conn,
 		account: account,
 		release: sync.OnceFunc(func() { l.leave(account) }),
 	}
+}
+
+// count returns the open connections. Only Accept adds some.
+func (l *accountListener) count(account uint32) (total, open int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.total, l.open[account]
+}
+
+func (l *accountListener) enter(account uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total++
+	l.open[account]++
 }
 
 func (l *accountListener) leave(account uint32) {

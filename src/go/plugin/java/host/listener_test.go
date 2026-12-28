@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
 func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
@@ -24,7 +26,11 @@ func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
 	var account uint32
 	var refusal error
 	lookup := func(*net.TCPConn) (uint32, error) { return account, refusal }
-	listener := newAccountListener(inner, lookup, func(account uint32) bool { return account < 2000 })
+	limits := map[uint32]int{1001: maxAccountConns, 1002: maxAccountConns, 1003: 3}
+	var crowded []uint32
+	listener := newAccountListener(inner, lookup,
+		func(account uint32, _ int) int { return limits[account] },
+		func(account uint32) { crowded = append(crowded, account) })
 
 	// connect returns the accepted connection, or nil for a refused one.
 	connect := func() net.Conn {
@@ -47,14 +53,21 @@ func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
 		return conns
 	}
 	account = 2000
-	require.Nil(t, connect(), "only accounts with a monitored JVM need the receiver")
+	require.Nil(t, connect(), "only accounts with an exporting JVM need the receiver")
+	account = 1003
+	third := fill(3)
+	require.Nil(t, connect(), "more connections than JVMs")
+	require.Empty(t, crowded, "the receiver has room")
+	require.NoError(t, third[0].Close())
 	account = 1001
 	first := fill(maxAccountConns)
 	require.Nil(t, connect(), "one account must leave room for others")
 	account = 1002
-	fill(maxReceiverConns - maxAccountConns)
+	fill(maxReceiverConns - maxAccountConns - 2)
+	require.Nil(t, connect())
 	account = 1003
 	require.Nil(t, connect())
+	require.Equal(t, []uint32{1001, 1002, 1003}, crowded)
 
 	// Closing twice must release only one place.
 	require.NoError(t, first[0].Close())
@@ -67,23 +80,122 @@ func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
 	assert.Equal(t, maxReceiverConns-1, listener.total)
 }
 
-// Many accounts together must not take the places of the monitored JVMs. No list
-// has run yet.
-func TestReceiverHasRoomOnlyForMonitoredAccounts(t *testing.T) {
+// Many accounts together must not take the places of the exporting JVMs. No list has
+// run yet.
+func TestGateCountsJVMsWithTheAgent(t *testing.T) {
 	f, h := newHost(t)
-	f.Load(f.JVM.ID)
-	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account+1, fakehost.JAR)
-	f.Proc.Add(other)
-	exited := fakeproc.JVM(fakeproc.PID+2, fakehost.Account+2, fakehost.JAR)
-	f.Mark(exited.ID)
-	assert.True(t, h.ownsMarkedJVM(fakehost.Account))
-	assert.False(t, h.ownsMarkedJVM(fakehost.Account+1), "a JVM without marker")
-	assert.False(t, h.ownsMarkedJVM(fakehost.Account+2), "an exited JVM")
+	enroll(h, checkout, LoadRuntime)
+	enroll(h, applicationOf("never.jar"), LoadNever)
+	const (
+		started = fakehost.Account + 1 + iota
+		both
+		neither
+		noJob
+		neverCollects
+		refused
+		exited
+		hidden
+	)
+	add := func(account uint32, jar string, agent func(jvm.Process)) {
+		p := fakeproc.JVM(fakeproc.PID+int(account), account, jar)
+		f.Proc.Add(p)
+		if agent != nil {
+			agent(p)
+		}
+	}
+	threads := func(name string) func(jvm.Process) {
+		return func(p jvm.Process) { f.Proc.StartThread(p.PID, name) }
+	}
+	mark := func(p jvm.Process) { f.Mark(p.ID) }
+	f.Mark(f.JVM.ID)
+	add(started, fakehost.JAR, threads(jvm.AgentThread))
+	add(both, fakehost.JAR, func(p jvm.Process) { f.Load(p.ID) })
+	add(neither, fakehost.JAR, nil)
+	add(noJob, "orders.jar", threads(jvm.AgentThread))
+	add(neverCollects, "never.jar", threads(jvm.AgentThread))
+	add(refused, fakehost.JAR, threads("netdata-options"))
+	add(exited, fakehost.JAR, func(p jvm.Process) { mark(p); f.Proc.Remove(p.PID) })
+	// Still running, but no longer in the list.
+	add(hidden, fakehost.JAR, func(p jvm.Process) { mark(p); f.Proc.WriteOf(p.PID, "comm", "renamed\n") })
+	want := map[uint32]int{fakehost.Account: 1, started: 1, both: 1, hidden: 1}
+	assert.Equal(t, want, h.countAgents())
 
-	f.Mark(other.ID)
-	assert.True(t, h.ownsMarkedJVM(fakehost.Account+1))
+	f.Proc.Remove(1)
+	delete(want, started)
+	assert.Equal(t, want, h.countAgents(), "without a list")
+	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	h.sys.MarkerDir = f.Proc.Dir + "/uptime"
-	assert.False(t, h.ownsMarkedJVM(fakehost.Account), "unreadable markers")
+	assert.Equal(t, map[uint32]int{started: 1, both: 1}, h.countAgents(), "unreadable markers")
+}
+
+func TestGateCountsAgainWhenItMustAndMay(t *testing.T) {
+	f, h := newHost(t)
+	now := exportTime
+	h.sys.Now = func() time.Time { return now }
+	enroll(h, checkout, LoadRuntime)
+	g := &gate{host: h}
+	require.Zero(t, g.limit(fakehost.Account, 1))
+	f.Proc.StartAgent(f.JVM.PID)
+	require.Zero(t, g.limit(fakehost.Account, 1), "strangers must not cause a list per connection")
+	now = now.Add(time.Second)
+	require.Equal(t, 1+spareConns, g.limit(fakehost.Account, 1), "a JVM that has just started")
+
+	// More replicas start.
+	next := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+	f.Proc.Add(next)
+	f.Proc.StartAgent(next.PID)
+	now = now.Add(time.Second)
+	require.Equal(t, 1+spareConns, g.limit(fakehost.Account, 1+spareConns), "still enough")
+	require.Equal(t, 2+spareConns, g.limit(fakehost.Account, 2+spareConns))
+
+	f.Proc.Remove(f.JVM.PID)
+	f.Proc.Remove(next.PID)
+	now = now.Add(h.sys.Interval - time.Second)
+	require.Equal(t, 2+spareConns, g.limit(fakehost.Account, 1))
+	now = now.Add(time.Second)
+	require.Zero(t, g.limit(fakehost.Account, 1), "the count is too old")
+
+	g.jvms = map[uint32]int{fakehost.Account: 1000}
+	require.Equal(t, maxAccountConns, g.limit(fakehost.Account, 1))
+	now = now.Add(time.Second)
+	require.Equal(t, maxAccountConns, g.limit(fakehost.Account, maxAccountConns+1), "a count cannot raise the limit")
+}
+
+func TestSlowWorkOfClientsIsPaused(t *testing.T) {
+	var p pause
+	require.True(t, p.over(exportTime))
+	p.start(exportTime, exportTime.Add(time.Millisecond))
+	require.False(t, p.over(exportTime.Add(time.Second)))
+	require.True(t, p.over(exportTime.Add(time.Second+time.Millisecond)))
+	p.start(exportTime, exportTime.Add(time.Second))
+	require.False(t, p.over(exportTime.Add(10*time.Second-1)))
+	require.True(t, p.over(exportTime.Add(10*time.Second)))
+}
+
+// Without a connection a JVM has no other way to say why its data is missing.
+func TestFunctionExplainsMissingConnections(t *testing.T) {
+	f, h := newHost(t)
+	now := exportTime
+	h.sys.Now = func() time.Time { return now }
+	enroll(h, checkout, LoadRuntime)
+	f.Load(f.JVM.ID)
+	h.refresh(t.Context())
+	detail := func() string { return applications(t, h)[0].Detail }
+	require.Empty(t, detail())
+	h.noteRefusedConnection(fakehost.Account + 1)
+	require.Empty(t, detail())
+	h.noteRefusedConnection(fakehost.Account)
+	require.Equal(t, detailCrowded, detail())
+
+	body := fakehost.EncodeExport(t, readExport(t))
+	require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
+	require.Empty(t, detail(), "the JVM has a connection")
+	now = now.Add(h.sys.Interval)
+	require.Equal(t, detailCrowded, detail())
+	now = now.Add(1)
+	require.Empty(t, detail())
+	h.noteRefusedConnection(fakehost.Account)
+	require.Len(t, h.crowded, 1)
 }
 
 func TestRunClosesConnectionsOfOtherAccounts(t *testing.T) {
@@ -109,7 +221,7 @@ func TestListenerClosesRefusedConnections(t *testing.T) {
 		err := refusals[0]
 		refusals = refusals[1:]
 		return fakehost.Account, err
-	}, func(uint32) bool { return true })
+	}, func(uint32, int) int { return 1 }, func(uint32) {})
 	defer listener.Close()
 	var clients []net.Conn
 	for range refusals {

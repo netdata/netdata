@@ -31,7 +31,7 @@ func (h *Host) refresh(ctx context.Context) {
 		targets = append(targets, &target{
 			Process: p,
 			marked:  slices.Contains(marked, p.ID),
-			agent:   jvm.HasAgentThread(h.sys.ProcDir, p.PID),
+			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
 		})
 	}
 	h.forgetExited()
@@ -96,7 +96,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 			h.pending = append(h.pending, t.Process)
 		}
 		if a.collects && !t.missing {
-			h.loader(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
+			h.collector(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
 		}
 	}
 	for app, reg := range h.registrations {

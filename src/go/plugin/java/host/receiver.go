@@ -3,12 +3,13 @@
 package host
 
 import (
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -23,6 +24,7 @@ import (
 const (
 	contentTypeProtobuf = "application/x-protobuf"
 	maxExportSize       = 384 << 10
+	maxDecoding         = 4
 )
 
 func (h *Host) newReceiverServer() *http.Server {
@@ -48,14 +50,14 @@ func (h *Host) handleExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	export, status, err := decodeExport(w, r)
+	body, status, err := readBody(w, r)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	response, ok := reg.ingestExport(r, id, export)
-	if !ok {
-		http.Error(w, "Java process no longer monitored", http.StatusForbidden)
+	response, status, err := reg.ingestBody(r, id, body)
+	if err != nil {
+		http.Error(w, err.Error(), status)
 		return
 	}
 	data, _ := proto.Marshal(response)
@@ -67,8 +69,7 @@ var errUnrecognized = errors.New("unrecognized Java process")
 
 // recognize returns the JVM that sent the request, and the job that collects from
 // it. The kernel names the account that owns the connection, and procfs confirms
-// that this account runs the reported process. The marker proves that Netdata
-// loaded the agent into it.
+// that this account runs the reported process.
 func (h *Host) recognize(r *http.Request) (*Registration, procfs.ID, error) {
 	id, ok := procfs.ParseID(r.Header.Get(protocol.ProcessHeader))
 	if !ok {
@@ -79,17 +80,14 @@ func (h *Host) recognize(r *http.Request) (*Registration, procfs.ID, error) {
 	if err != nil || status.Mixed || status.UID != account {
 		return nil, procfs.ID{}, errUnrecognized
 	}
-	// Read after the account. The marked process existed before the request, so
+	// Read after the account. The reported process existed before the request, so
 	// the account belongs to it when it still exists now.
 	if start, err := procfs.StartTime(h.sys.ProcDir, id.PID); err != nil || start != id.StartTime {
 		return nil, procfs.ID{}, errUnrecognized
 	}
-	if marked, err := marker.Exists(h.sys.MarkerDir, id); err != nil || !marked {
-		return nil, procfs.ID{}, errUnrecognized
-	}
-	reg := h.collector(id)
+	reg := h.admitted(id)
 	if reg == nil {
-		reg = h.adopt(id)
+		reg = h.adopt(id, account)
 	}
 	if reg == nil {
 		return nil, procfs.ID{}, errUnrecognized
@@ -97,8 +95,8 @@ func (h *Host) recognize(r *http.Request) (*Registration, procfs.ID, error) {
 	return reg, id, nil
 }
 
-// collector returns the job that has admitted the JVM, or nil.
-func (h *Host) collector(id procfs.ID) *Registration {
+// admitted returns the job that has admitted the JVM, or nil.
+func (h *Host) admitted(id procfs.ID) *Registration {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	instance := id.String()
@@ -110,61 +108,99 @@ func (h *Host) collector(id procfs.ID) *Registration {
 	return nil
 }
 
-// ownsMarkedJVM reports whether any export of this account can be accepted. It
-// reads the markers, because clients can connect before the first list.
-func (h *Host) ownsMarkedJVM(account uint32) bool {
-	marked, err := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
-	return err == nil && slices.ContainsFunc(marked, func(id procfs.ID) bool {
-		status, err := procfs.ReadStatus(procfs.Path(h.sys.ProcDir, id.PID, ""))
-		return err == nil && status.UID == account
-	})
-}
-
-// adopt admits a JVM that was loaded before its job started, without waiting for
-// the next list of processes. Procfs, not the export, names its application. It
-// returns nil when no job collects from this application.
-func (h *Host) adopt(id procfs.ID) *Registration {
+// adopt admits a JVM that got the agent before its job started, or that no list
+// contains yet. Procfs, not the export, names its application. It returns nil when
+// no job collects from this application.
+func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
+	begin := h.sys.Now()
 	p, err := jvm.Inspect(h.sys.ProcDir, id.PID)
-	if err != nil || p == nil || p.ID != id || !p.Eligible {
+	if err != nil || p == nil || p.ID != id || !p.Eligible && p.Reason != jvm.ReasonStarting {
 		return nil
 	}
 	h.mu.Lock()
+	reg, waiting := h.collector(p.Application), h.unproven[account]
+	h.mu.Unlock()
+	if reg == nil || !waiting.over(begin) {
+		return nil
+	}
+	proven := h.hasAgent(id)
+	h.mu.Lock()
 	defer h.mu.Unlock()
-	reg := h.loader(p.Application)
-	if reg != nil {
+	if !proven {
+		// The process decides how many threads that has read.
+		maps.DeleteFunc(h.unproven, func(_ uint32, p pause) bool { return p.over(begin) })
+		waiting.start(begin, h.sys.Now())
+		h.unproven[account] = waiting
+		return nil
+	}
+	// The job may have changed meanwhile.
+	if reg = h.collector(p.Application); reg != nil {
 		reg.ingress.Restore(id.String(), p.Application.Name)
 	}
 	return reg
 }
 
-// decodeExport returns the HTTP status to reply with when it refuses the request.
-func decodeExport(w http.ResponseWriter, r *http.Request) (*collectorv1.ExportMetricsServiceRequest, int, error) {
+// hasAgent reports whether a JVM can export. Both ways to load the agent leave its
+// thread. The marker is there first, and also when the thread has a problem.
+func (h *Host) hasAgent(id procfs.ID) bool {
+	marked, _ := marker.Exists(h.sys.MarkerDir, id)
+	return marked || jvm.ReadAgent(h.sys.ProcDir, id.PID).Running
+}
+
+// readBody returns the HTTP status to reply with when it refuses the request.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	if r.Header.Get("Content-Type") != contentTypeProtobuf {
 		return nil, http.StatusUnsupportedMediaType, errors.New("protobuf required")
 	}
-	var body io.Reader = http.MaxBytesReader(w, r.Body, maxExportSize)
-	switch r.Header.Get("Content-Encoding") {
-	case "":
-	case "gzip":
-		gz, err := gzip.NewReader(body)
-		if err != nil {
-			return nil, http.StatusBadRequest, errors.New("invalid gzip")
-		}
-		defer gz.Close()
-		body = gz
-	default:
+	if encoding := r.Header.Get("Content-Encoding"); encoding != "" && encoding != "gzip" {
 		return nil, http.StatusUnsupportedMediaType, errors.New("unsupported encoding")
 	}
-	// Bound both compressed and decompressed exports before protobuf decoding.
-	data, err := io.ReadAll(io.LimitReader(body, maxExportSize+1))
-	if err != nil || len(data) > maxExportSize {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxExportSize))
+	if err != nil {
 		return nil, http.StatusBadRequest, errors.New("invalid or oversized payload")
+	}
+	return body, http.StatusOK, nil
+}
+
+// ingestBody decodes and stores an export, or returns the HTTP status to reply with.
+// An export can take many times its size in memory, so only a few are decoded at the
+// same time. The body is complete, so no sender can hold a place.
+func (reg *Registration) ingestBody(
+	r *http.Request,
+	id procfs.ID,
+	body []byte,
+) (*collectorv1.ExportMetricsServiceResponse, int, error) {
+	reg.host.decoding <- struct{}{}
+	defer func() { <-reg.host.decoding }()
+	export, err := decodeExport(body, r.Header.Get("Content-Encoding") == "gzip")
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	response, ok := reg.ingestExport(r, id, export)
+	if !ok {
+		return nil, http.StatusForbidden, errors.New("Java process no longer monitored")
+	}
+	return response, http.StatusOK, nil
+}
+
+func decodeExport(data []byte, compressed bool) (*collectorv1.ExportMetricsServiceRequest, error) {
+	if compressed {
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, errors.New("invalid gzip")
+		}
+		defer gz.Close()
+		// Bound both compressed and decompressed exports before protobuf decoding.
+		data, err = io.ReadAll(io.LimitReader(gz, maxExportSize+1))
+		if err != nil || len(data) > maxExportSize {
+			return nil, errors.New("invalid or oversized payload")
+		}
 	}
 	export := new(collectorv1.ExportMetricsServiceRequest)
 	if err := proto.Unmarshal(data, export); err != nil {
-		return nil, http.StatusBadRequest, errors.New("invalid protobuf")
+		return nil, errors.New("invalid protobuf")
 	}
-	return export, http.StatusOK, nil
+	return export, nil
 }
 
 // ingestExport stores the export and prepares the reply. It fails when the

@@ -22,6 +22,9 @@ const (
 	LoadRuntime Load = "runtime"
 )
 
+// collects reports whether the job accepts exports. It needs the receiver then.
+func (l Load) collects() bool { return l != LoadNever }
+
 // Registration is the monitoring of one application for one job. Everything that
 // must end with the job belongs to it.
 type Registration struct {
@@ -58,13 +61,13 @@ func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 	}
 }
 
-// Register monitors one application. With LoadRuntime it needs the receiver and
+// Register monitors one application. Except for LoadNever it needs the receiver and
 // fails without any effect when that cannot work.
 func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	if h.failed() {
 		return nil, ErrStopped
 	}
-	if load == LoadRuntime {
+	if load.collects() {
 		if err := h.joinReceiver(); err != nil {
 			return nil, err
 		}
@@ -77,7 +80,7 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	}
 	h.mu.Unlock()
 	if taken {
-		if load == LoadRuntime {
+		if load.collects() {
 			h.leaveReceiver()
 		}
 		return nil, fmt.Errorf("another job already monitors %s", app.JobName())
@@ -150,7 +153,7 @@ func (reg *Registration) Withdraw() {
 	}
 	h.mu.Unlock()
 	reg.attaching.Wait()
-	if reg.load == LoadRuntime {
+	if reg.load.collects() {
 		h.leaveReceiver()
 	}
 }

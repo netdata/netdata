@@ -4,6 +4,8 @@ package ingest
 
 import (
 	"math"
+	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -94,6 +96,20 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	assert.Equal(t, httpTotals{Requests: 2, Unclassified: 2}, got.httpTotals)
 	require.NotNil(t, got.Duration)
 	assert.Equal(t, 2.0, got.Duration.Count)
+}
+
+// The build pins the agent. JVMs with earlier bundles keep running, so an update of
+// the pin adds a version here and keeps the others.
+func TestBundledAgentIsSupported(t *testing.T) {
+	build, err := os.ReadFile("../../../../../../packaging/java/build-bundle.cmake")
+	require.NoError(t, err)
+	pin := regexp.MustCompile(`OpenTelemetry Java agent (\S+)\\n`).FindStringSubmatch(string(build))
+	require.NotNil(t, pin)
+	var versions []string
+	for supported := range supportedInstrumentation {
+		versions = append(versions, supported.version)
+	}
+	assert.Contains(t, versions, pin[1]+"-alpha")
 }
 
 func TestRejectHTTPWithoutAffectingPools(t *testing.T) {

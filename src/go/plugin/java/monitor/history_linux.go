@@ -33,7 +33,7 @@ func prepareHistory(procRoot, dir string) error {
 // checkUnloaded refuses a JVM that has or may have the agent.
 func checkUnloaded(procRoot, dir string, id procfs.ID) error {
 	marked, err := marker.Exists(dir, id)
-	if err != nil || marked || jvm.HasAgentThread(procRoot, id.PID) {
+	if err != nil || marked || jvm.ReadAgent(procRoot, id.PID).Running {
 		return errPriorLoad
 	}
 	return nil

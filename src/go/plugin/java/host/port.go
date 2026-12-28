@@ -77,7 +77,10 @@ func (h *Host) openReceiver() (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open the Java receiver: %w", err)
 	}
-	return newAccountListener(listener, lookup, h.ownsMarkedJVM), nil
+	connections := &gate{
+		host: h,
+	}
+	return newAccountListener(listener, lookup, connections.limit, h.noteRefusedConnection), nil
 }
 
 // receive serves until ctx ends. It opens the receiver again after a failure, so

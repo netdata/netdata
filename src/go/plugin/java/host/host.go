@@ -112,6 +112,13 @@ type Host struct {
 	listErr error
 	// receiverErr is the reason why the open receiver has stopped.
 	receiverErr error
+	// crowded has the time of the last connection of an account that found no room.
+	crowded map[uint32]time.Time
+	// unproven delays accounts whose process has no agent, although it exports.
+	unproven map[uint32]pause
+
+	// decoding has a place for each export that is decoded at the same time.
+	decoding chan struct{}
 }
 
 func New(sys System, discovery Discovery) *Host {
@@ -125,6 +132,9 @@ func New(sys System, discovery Discovery) *Host {
 
 		registrations: make(map[jvm.Application]*Registration),
 		listErr:       errNotListed,
+		crowded:       make(map[uint32]time.Time),
+		unproven:      make(map[uint32]pause),
+		decoding:      make(chan struct{}, maxDecoding),
 	}
 }
 

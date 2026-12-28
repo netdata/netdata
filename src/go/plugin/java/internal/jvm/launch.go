@@ -17,38 +17,49 @@ const (
 	maxJAR = 255
 )
 
-// parseLaunch returns the file name of the application JAR, if the command line
-// tells it for certain, and explains why the launch is refused. It accepts only
-// direct, unambiguous -jar launches. Arguments after the JAR belong to the
-// application, including anything resembling a launcher option.
-func parseLaunch(cmdline []byte) (jar, refusal string) {
+// launch is what the command line of a JVM tells.
+type launch struct {
+	// jar is the file name of the application, or empty when it is not certain.
+	jar string
+	// refusal explains why this launch rules out the agent.
+	refusal string
+	// attachDisabled is set when the agent cannot be loaded later.
+	attachDisabled bool
+}
+
+// parseLaunch accepts only direct, unambiguous -jar launches. Arguments after the
+// JAR belong to the application, including anything resembling a launcher option.
+func parseLaunch(cmdline []byte) launch {
 	if len(cmdline) == 0 || cmdline[len(cmdline)-1] != 0 {
-		return "", "Cannot verify complete Java launch"
+		return launch{refusal: "Cannot verify complete Java launch"}
 	}
+	var l launch
 	args := strings.Split(string(cmdline[:len(cmdline)-1]), "\x00")
 	for i := 1; i < len(args); i++ {
 		option := args[i]
 		if option == "-jar" {
 			if i+1 < len(args) {
-				jar = jarName(args[i+1])
+				l.jar = jarName(args[i+1])
 			}
-			if jar == "" {
-				return "", unsupportedLaunch
+			if l.jar == "" {
+				break
 			}
-			return jar, refusal
+			return l
 		}
-		if refusal == "" {
-			refusal = launcherOptionRefusal(option)
+		if l.refusal == "" {
+			l.refusal = optionRefusal(option)
 		}
 		switch {
+		case option == "-XX:+DisableAttachMechanism", option == "-XX:-EnableDynamicAgentLoading":
+			l.attachDisabled = true
 		case takesValue(option):
 			i++
 		case !strings.HasPrefix(option, "-"), strings.HasPrefix(option, "--module="):
 			// The application starts here, or an argument file has further options.
-			return "", unsupportedLaunch
+			return launch{refusal: unsupportedLaunch}
 		}
 	}
-	return "", unsupportedLaunch
+	return launch{refusal: unsupportedLaunch}
 }
 
 // jarName returns an empty string for a path that is not a usable JAR.
@@ -66,16 +77,16 @@ func ValidJAR(name string) bool {
 		utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
-func launcherOptionRefusal(option string) string {
+func optionRefusal(option string) string {
 	switch {
+	case option == "-javaagent:"+BundledLauncher():
+		return ""
 	case strings.HasPrefix(option, "-javaagent:"),
 		strings.HasPrefix(option, "-agentlib:"),
 		strings.HasPrefix(option, "-agentpath:"),
 		strings.HasPrefix(option, "-Xrun"),
 		strings.HasPrefix(strings.ToLower(option), "-dotel."):
 		return "Existing instrumentation or OpenTelemetry configuration"
-	case option == "-XX:+DisableAttachMechanism", option == "-XX:-EnableDynamicAgentLoading":
-		return "JVM launch disallows attachment or agent loading"
 	case strings.HasPrefix(option, "-D"), strings.HasPrefix(option, "-X"),
 		option == "-server", option == "-ea", option == "-da":
 		return ""

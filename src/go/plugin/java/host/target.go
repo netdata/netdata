@@ -3,6 +3,8 @@
 package host
 
 import (
+	"fmt"
+
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
@@ -13,8 +15,7 @@ type target struct {
 	jvm.Process
 	// marked is set when the agent may have been loaded.
 	marked bool
-	// agent is set when the JVM runs the thread of the Netdata extension.
-	agent bool
+	agent  jvm.Agent
 	// missing is set for a marked process that the list does not contain.
 	missing bool
 }
@@ -62,33 +63,43 @@ const (
 	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
 	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing     = "Process missing from the list of Java processes"
+	detailAttachOff   = "The Java options of the application disallow a load into the running JVM."
 )
+
+// detailCrowded explains missing data when the receiver has refused connections.
+var detailCrowded = fmt.Sprintf("Netdata has no free connection for this JVM. "+
+	"It receives data from up to %d JVMs of one account and %d of the host.", maxAccountConns, maxReceiverConns)
 
 // assess decides what to show for a JVM and what may happen to it. The caller
 // holds mu.
 func (h *Host) assess(t *target) assessment {
 	a := assessment{
-		mayBeLoaded: t.marked || t.agent || t.ID == h.loading,
+		mayBeLoaded: t.marked || t.agent.Running || t.agent.Refusal == protocol.RefusedFailed || t.ID == h.loading,
 	}
-	reg, loader := h.registrations[t.Application], h.loader(t.Application)
+	reg, collector := h.registrations[t.Application], h.collector(t.Application)
 	starting := t.Reason == jvm.ReasonStarting
 	switch {
 	case t.missing:
 		a.status, a.detail = statusUnverified, detailMissing
-		a.collects = loader != nil
+		a.collects = collector != nil
 	case !t.Eligible && !starting:
 		a.status, a.detail = statusUnsupported, t.Reason
 	case reg == nil:
 		a.status = statusNotMonitored
-	case loader == nil:
+	case collector == nil:
 		a.status, a.detail = statusNotMonitored, detailNever
 		if a.mayBeLoaded {
 			a.detail = detailNeverLoaded
 		}
-	case starting:
+	case t.agent.Refusal != "" && !t.marked:
+		// A load into the running JVM would find the same reason.
+		a.status, a.detail = protocol.Blocked, protocol.RefusalDetail(t.agent.Refusal)
+	case starting && !a.mayBeLoaded:
 		a.status, a.detail = statusQueued, t.Reason
+	case t.AttachDisabled && !a.mayBeLoaded:
+		a.status, a.detail = statusUnsupported, detailAttachOff
 	default:
-		h.assessLoad(&a, t, loader.tried[t.ID])
+		h.assessLoad(&a, t, collector.tried[t.ID])
 		a.collects = a.mayBeLoaded
 	}
 	return a
@@ -96,19 +107,19 @@ func (h *Host) assess(t *target) assessment {
 
 // assessLoad describes the progress of a load that the job wants.
 func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.AttachResult) {
-	if t.marked && attempt.Status == protocol.Blocked {
-		// Another installation has loaded the agent since the refusal.
+	if (t.marked || t.agent.Running) && attempt.Status == protocol.Blocked {
+		// Something else has loaded the agent since the refusal.
 		attempt = protocol.AttachResult{}
 	}
 	switch {
 	case t.ID == h.loading:
 		a.status, a.detail = statusAttaching, detailUnconfirmed
-	case !t.marked && (t.agent || attempt.Status == protocol.Attached):
-		// Somebody removed the marker, and the receiver accepts only marked JVMs.
+	case attempt.Status == protocol.Attached && !a.mayBeLoaded:
+		// Somebody removed the marker, and the agent has no thread.
 		a.status, a.detail, a.mayBeLoaded = protocol.Unknown, detailPriorLoad, true
 	case attempt.Status != "":
 		a.status, a.detail = attempt.Status, attempt.Detail
-	case t.agent:
+	case t.agent.Running:
 		a.status = protocol.Attached
 	case t.marked:
 		// An earlier version loaded the agent, or the load never finished.
@@ -156,7 +167,7 @@ func (j *JVMs) count(a assessment, load Load) {
 		j.Collecting++
 	case loads && (a.status == statusQueued || a.status == statusDeferred || a.status == statusAttaching):
 		j.Waiting++
-	case loads && (a.status == statusUnsupported || !a.mayBeLoaded):
+	case loads && (a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded):
 		j.Refused++
 	case a.mayBeLoaded:
 		j.NoData++

@@ -19,11 +19,16 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// AgentThread is the idle thread that the Netdata extension starts, so that any
-// account can see the agent in a JVM.
-const AgentThread = "netdata-agent"
+// Idle threads of a JVM that any account can see. The Netdata extension starts the
+// first one. A launcher that has refused the application leaves its reason behind
+// the prefix.
+const (
+	threadPrefix = "netdata-"
+	AgentThread  = threadPrefix + "agent"
+)
 
 // ReasonStarting is the only Reason that ends without a restart of the JVM.
 const ReasonStarting = "Waiting for JVM startup"
@@ -58,6 +63,9 @@ type Process struct {
 	// JAR is the file name of the application, or empty when it is not known.
 	JAR         string
 	Application Application
+	// Unit is the systemd unit file of the service. All instances of a template share
+	// it. It is empty outside a service.
+	Unit string
 	// Age is how long the process has been running. It is 0 when that is not known.
 	Age time.Duration
 	// Monitorable is set when Netdata could monitor the application, now or after a
@@ -66,10 +74,18 @@ type Process struct {
 	// Eligible is unset with a Reason when the agent must not be loaded.
 	Eligible bool
 	Reason   string
+	// AttachDisabled is set when only a launch option can load the agent.
+	AttachDisabled bool
 }
 
 // BundledJava is the runtime that runs only the Attach client.
 func BundledJava() string { return filepath.Join(buildinfo.StockDataDir, "java/runtime/bin/java") }
+
+// BundledLauncher is the JAR that the launch option of Netdata names. It loads the
+// agent when the JVM starts.
+func BundledLauncher() string {
+	return filepath.Join(buildinfo.StockDataDir, "java/netdata-java-start.jar")
+}
 
 // List describes every JVM. It skips processes that cannot be inspected, because
 // they may have exited meanwhile.
@@ -152,8 +168,12 @@ func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (
 		pid:  status.PIDNamespaces,
 		user: userNamespace(procfs.Path(procRoot, pid, "")),
 	}
-	jar, launchRefusal := parseLaunch(cmdline)
-	application, err := identify(procRoot, pid, status.UID, jar, accounts)
+	launch := parseLaunch(cmdline)
+	unit, err := readUnit(procRoot, pid)
+	if err != nil {
+		return nil, err
+	}
+	application, err := identify(status.UID, launch.jar, unit, accounts)
 	if err != nil {
 		return nil, err
 	}
@@ -170,18 +190,20 @@ func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (
 			PID:       pid,
 			StartTime: start,
 		},
-		UID:         status.UID,
-		GID:         status.GID,
-		JAR:         jar,
-		Application: application,
-		Age:         age(procRoot, start),
-		Monitorable: ownerRefusal == "" && application.Name != "",
+		UID:            status.UID,
+		GID:            status.GID,
+		JAR:            launch.jar,
+		Application:    application,
+		Unit:           unit,
+		Age:            age(procRoot, start),
+		Monitorable:    ownerRefusal == "" && application.Name != "",
+		AttachDisabled: launch.attachDisabled,
 	}
 	switch {
 	case ownerRefusal != "":
 		p.Reason = ownerRefusal
-	case launchRefusal != "":
-		p.Reason = launchRefusal
+	case launch.refusal != "":
+		p.Reason = launch.refusal
 	case p.Age < startupAge:
 		p.Reason = ReasonStarting
 	default:
@@ -237,14 +259,12 @@ func refuseOwner(status procfs.Status, process, own namespaces) string {
 	}
 }
 
-func identify(procRoot string, pid int, uid uint32, jar string, accounts *accountNames) (Application, error) {
+func identify(uid uint32, jar, unit string, accounts *accountNames) (Application, error) {
 	app := Application{
-		Name: applicationName(jar),
+		Name:    applicationName(jar),
+		Service: serviceName(unit),
 	}
 	var err error
-	if app.Service, err = readService(procRoot, pid); err != nil {
-		return Application{}, err
-	}
 	if app.Service == "" {
 		app.Account, err = accounts.name(uid)
 	}
@@ -266,26 +286,41 @@ func age(procRoot string, start uint64) time.Duration {
 	return max(0, time.Duration(math.Round(seconds*100))-time.Duration(start)) * tick
 }
 
-// HasAgentThread reports whether the JVM runs the Netdata extension. An
-// application can use the name itself, which only prevents its own monitoring.
-// It reads the threads in batches and checks all of them, because a missed agent
-// could lead to a second load.
-func HasAgentThread(procRoot string, pid int) bool {
+// Agent is what the threads of a JVM tell about the agent.
+type Agent struct {
+	// Running is set when the JVM runs the Netdata extension.
+	Running bool
+	// Refusal is the word of the launcher for why it has not loaded the agent.
+	Refusal string
+}
+
+// ReadAgent looks for the threads of Netdata. An application can use their names
+// itself, which only prevents its own monitoring. It reads the threads in batches
+// and checks all of them, because a missed agent could lead to a second load.
+func ReadAgent(procRoot string, pid int) Agent {
 	tasks := procfs.Path(procRoot, pid, "task")
 	dir, err := os.Open(tasks)
 	if err != nil {
-		return false
+		return Agent{}
 	}
 	defer dir.Close()
+	var agent Agent
 	for {
 		threads, err := dir.ReadDir(procfsBatch)
 		if err != nil {
-			return false
+			return agent
 		}
 		for _, thread := range threads {
-			name, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "comm"))
-			if err == nil && strings.TrimSpace(string(name)) == AgentThread {
-				return true
+			comm, err := os.ReadFile(filepath.Join(tasks, thread.Name(), "comm"))
+			if err != nil {
+				continue
+			}
+			name := strings.TrimSpace(string(comm))
+			if name == AgentThread {
+				return Agent{Running: true}
+			}
+			if word, ok := strings.CutPrefix(name, threadPrefix); ok && protocol.IsLauncherRefusal(word) {
+				agent.Refusal = word
 			}
 		}
 	}

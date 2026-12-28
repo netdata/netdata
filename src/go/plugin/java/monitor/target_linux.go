@@ -35,6 +35,9 @@ func checkTarget(procRoot string, req protocol.AttachRequest) error {
 	if !p.Eligible {
 		return errors.New(p.Reason)
 	}
+	if p.AttachDisabled {
+		return errors.New("JVM launch disallows attachment or agent loading")
+	}
 	return nil
 }
 

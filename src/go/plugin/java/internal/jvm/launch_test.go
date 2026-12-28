@@ -13,12 +13,13 @@ func TestParseLaunch(t *testing.T) {
 	const (
 		incomplete   = "Cannot verify complete Java launch"
 		instrumented = "Existing instrumentation or OpenTelemetry configuration"
-		disallowed   = "JVM launch disallows attachment or agent loading"
 	)
+	launcher := BundledLauncher()
 	tests := map[string]struct {
-		cmdline string
-		jar     string
-		refusal string
+		cmdline        string
+		jar            string
+		refusal        string
+		attachDisabled bool
 	}{
 		"JAR basename": {
 			cmdline: "java\x00-jar\x00/private/orders.jar\x00--password=hidden\x00",
@@ -29,15 +30,20 @@ func TestParseLaunch(t *testing.T) {
 			jar:     "pay ment.jar",
 		},
 
+		"launch option":       {cmdline: "java\x00-javaagent:" + launcher + "\x00-jar\x00orders.jar\x00", jar: "orders.jar"},
+		"attachment disabled": {cmdline: "java\x00-XX:+DisableAttachMechanism\x00-jar\x00orders.jar\x00", jar: "orders.jar", attachDisabled: true},
+		"loading disabled":    {cmdline: "java\x00-XX:-EnableDynamicAgentLoading\x00-jar\x00orders.jar\x00", jar: "orders.jar", attachDisabled: true},
+
 		// The JAR is certain, although the launch is refused.
-		"attachment disabled": {cmdline: "java\x00-XX:+DisableAttachMechanism\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: disallowed},
-		"loading disabled":    {cmdline: "java\x00-XX:-EnableDynamicAgentLoading\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: disallowed},
-		"existing agent":      {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"existing SDK":        {cmdline: "java\x00-Dotel.service.name=other\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"first refusal":       {cmdline: "java\x00-javaagent:custom.jar\x00--enable-preview\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"unknown option":      {cmdline: "java\x00--add-opens=java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"option with a value": {cmdline: "java\x00--add-opens\x00java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"unused class path":   {cmdline: "java\x00-cp\x00/x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"launcher with options":   {cmdline: "java\x00-javaagent:" + launcher + "=x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"launcher and an agent":   {cmdline: "java\x00-javaagent:" + launcher + "\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"launcher somewhere else": {cmdline: "java\x00-javaagent:/tmp" + launcher + "\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"existing agent":          {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"existing SDK":            {cmdline: "java\x00-Dotel.service.name=other\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"first refusal":           {cmdline: "java\x00-javaagent:custom.jar\x00--enable-preview\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"unknown option":          {cmdline: "java\x00--add-opens=java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"option with a value":     {cmdline: "java\x00--add-opens\x00java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"unused class path":       {cmdline: "java\x00-cp\x00/x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
 
 		// Another argument than the application names the JAR.
 		"class path":            {cmdline: "java\x00-cp\x00/x\x00org.example.Main\x00-jar\x00fake.jar\x00", refusal: unsupportedLaunch},
@@ -56,8 +62,11 @@ func TestParseLaunch(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			jar, refusal := parseLaunch([]byte(test.cmdline))
-			require.Equal(t, [2]string{test.jar, test.refusal}, [2]string{jar, refusal})
+			require.Equal(t, launch{
+				jar:            test.jar,
+				refusal:        test.refusal,
+				attachDisabled: test.attachDisabled,
+			}, parseLaunch([]byte(test.cmdline)))
 		})
 	}
 }

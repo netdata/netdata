@@ -79,7 +79,7 @@ func (h *Host) settle(l *load, outcome protocol.AttachResult, interrupted bool) 
 	id := l.process.ID
 	// Without mu, because the target decides how many threads this reads.
 	marked, err := marker.Exists(h.sys.MarkerDir, id)
-	agent := jvm.HasAgentThread(h.sys.ProcDir, id.PID)
+	agent := jvm.ReadAgent(h.sys.ProcDir, id.PID)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.loading = procfs.ID{}
@@ -95,10 +95,19 @@ func (h *Host) settle(l *load, outcome protocol.AttachResult, interrupted bool) 
 	}
 }
 
-// loader returns the job that loads the agent into this application and accepts
-// its exports, or nil. The caller holds mu.
+// loader returns the job that loads the agent into this application, or nil. The
+// caller holds mu.
 func (h *Host) loader(app jvm.Application) *Registration {
 	if reg := h.registrations[app]; reg != nil && reg.load == LoadRuntime {
+		return reg
+	}
+	return nil
+}
+
+// collector returns the job that accepts exports of this application, or nil. The
+// caller holds mu.
+func (h *Host) collector(app jvm.Application) *Registration {
+	if reg := h.registrations[app]; reg != nil && reg.load.collects() {
 		return reg
 	}
 	return nil

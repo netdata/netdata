@@ -40,6 +40,9 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 		instance := id.String()
 		app := exports[instance]
 		a := h.assess(t).withExport(app)
+		if (a.status == statusWaitingForData || a.status == statusNoFreshData) && h.isCrowded(t.UID, now) {
+			a.detail = detailCrowded
+		}
 		row := javafunc.Application{
 			Name:       cmp.Or(t.Application.Name, unnamedApplication),
 			Service:    t.Application.Service,

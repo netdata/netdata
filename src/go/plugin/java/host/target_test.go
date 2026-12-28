@@ -32,13 +32,18 @@ func TestStateOfAJVM(t *testing.T) {
 		}
 	}
 	rootOwned := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0)) }
+	attachOff := func(f *fakehost.Host) {
+		f.Proc.WriteOf(f.JVM.PID, "cmdline", "java\x00-XX:+DisableAttachMechanism\x00-jar\x00"+fakehost.JAR+"\x00")
+	}
 	young := func(f *fakehost.Host) { f.Proc.SetAge(0) }
 	renamed := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n") }
 	for name, test := range map[string]struct {
 		// load is empty when the application has no job.
-		load    Load
-		marked  bool
-		agent   bool
+		load   Load
+		marked bool
+		agent  bool
+		// refusal is what the launcher has left in the JVM.
+		refusal string
 		attempt protocol.AttachResult
 		// change comes after the first list.
 		change func(*fakehost.Host)
@@ -65,7 +70,27 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"agent without marker": {
 			load: LoadRuntime, agent: true,
-			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"agent in a young JVM": {
+			load: LoadRuntime, agent: true, change: young,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"refused by the launcher": {
+			load: LoadRuntime, refusal: "options",
+			status: protocol.Blocked, detail: protocol.RefusalDetail("options"), jvms: JVMs{Refused: 1},
+		},
+		"agent did not start": {
+			load: LoadRuntime, refusal: "failed",
+			status: protocol.Blocked, detail: protocol.RefusalDetail("failed"), restart: true, jvms: JVMs{Refused: 1},
+		},
+		"attachment disabled": {
+			load: LoadRuntime, change: attachOff,
+			status: statusUnsupported, detail: detailAttachOff, jvms: JVMs{Refused: 1},
+		},
+		"attachment disabled after a launch option": {
+			load: LoadRuntime, agent: true, change: attachOff,
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"loaded in this run": {
 			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Attached),
@@ -73,7 +98,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"marker removed after a load": {
 			load: LoadRuntime, agent: true, attempt: outcome(protocol.Attached),
-			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: statusWaitingForData, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"marker and agent thread gone after a load": {
 			load: LoadRuntime, attempt: outcome(protocol.Attached),
@@ -81,7 +106,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"marker removed after an unconfirmed load": {
 			load: LoadRuntime, agent: true, attempt: outcome(protocol.Unknown),
-			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: protocol.Unknown, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"unconfirmed": {
 			load: LoadRuntime, marked: true, attempt: outcome(protocol.Unknown),
@@ -97,6 +122,10 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"loaded by another installation after a refusal": {
 			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Blocked),
+			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		},
+		"launch option after a refusal": {
+			load: LoadRuntime, agent: true, attempt: outcome(protocol.Blocked),
 			status: statusWaitingForData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"refused by the list": {
@@ -128,6 +157,10 @@ func TestStateOfAJVM(t *testing.T) {
 			load: LoadNever, agent: true,
 			status: statusNotMonitored, detail: detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
 		},
+		"never and refused by the launcher": {
+			load: LoadNever, refusal: "stack",
+			status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1},
+		},
 		"never and unsupported": {
 			load: LoadNever, change: rootOwned,
 			status: statusUnsupported, detail: root, jvms: JVMs{NotLoaded: 1},
@@ -155,6 +188,9 @@ func TestStateOfAJVM(t *testing.T) {
 			}
 			if test.agent {
 				f.Proc.StartAgent(f.JVM.PID)
+			}
+			if test.refusal != "" {
+				f.Proc.StartThread(f.JVM.PID, "netdata-"+test.refusal)
 			}
 			reg := newRegistration(h, checkout, test.load)
 			if test.load != "" {
