@@ -31,7 +31,7 @@ where
 {
     // Skip IPv6 lookups against IPv4-only databases; maxminddb would otherwise
     // return an InvalidInput error that we would have to detect by message.
-    if address.is_ipv6() && db.metadata.ip_version == 4 {
+    if address.is_ipv6() && db.metadata().ip_version == 4 {
         return None;
     }
 

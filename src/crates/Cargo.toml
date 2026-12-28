@@ -208,13 +208,13 @@ journal-sdk-log-writer = { package = "systemd-journal-sdk-log-writer", version =
 journal-sdk-registry = { package = "systemd-journal-sdk-registry", version = "0.12.1" }
 
 bitvec = "1.0.1"
-etherparse = "0.20.1"
+etherparse = "0.20.5"
 ipnet = "2.11.0"
 ipnet-trie = "0.3.0"
 jaq-core = "3.0.0"
 jaq-json = "2.0.0"
 jaq-std = "3.0.0"
-maxminddb = "0.27.3"
+maxminddb = "0.34.1"
 memchr = "2.7"
 netflow_parser = "1.0.6"
 netgauze-bgp-pkt = "0.11.0"
