@@ -54,7 +54,8 @@ The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file and replaces the whole
 job. The plugin requires an Agent that restores saved choices before starting a job.
 
-Test and configuration preview check settings without contacting JVMs. Enable and Restart reuse the current settings.
+Test checks settings without contacting JVMs. Configuration preview only converts them to YAML, also when a job would
+refuse them. Enable and Restart reuse the current settings.
 
 ## From a running JVM to charts
 

@@ -3,14 +3,10 @@
 package java
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 
-	"gopkg.in/yaml.v2"
-
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
@@ -69,35 +65,4 @@ func (c Config) validate() error {
 		return fmt.Errorf("the name of the job for this application must be %q, got %q", name, c.Name)
 	}
 	return nil
-}
-
-// preview is a configuration that the job manager only converts to YAML. It refuses
-// what a job would refuse. The name can be missing, because it is also a parameter
-// of the request.
-type preview struct {
-	Config `yaml:",inline"`
-}
-
-func (p *preview) UnmarshalYAML(unmarshal func(any) error) error {
-	if err := unmarshal(&p.Config); err != nil {
-		return err
-	}
-	c := p.Config
-	if c.Name == "" {
-		c.Name = c.target().JobName()
-	}
-	return c.validate()
-}
-
-// UnmarshalJSON decodes in two steps, as the job manager does for a job.
-func (p *preview) UnmarshalJSON(data []byte) error {
-	var options confgroup.Config
-	if err := json.Unmarshal(data, &options); err != nil {
-		return err
-	}
-	data, err := yaml.Marshal(options)
-	if err != nil {
-		return err
-	}
-	return yaml.Unmarshal(data, p)
 }

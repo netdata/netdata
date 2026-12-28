@@ -165,6 +165,7 @@ func payload(t *testing.T, job Config) string {
 	require.NoError(t, err)
 	var options map[string]any
 	require.NoError(t, yaml.Unmarshal(data, &options))
+	delete(options, "name")
 	data, err = json.Marshal(options)
 	require.NoError(t, err)
 	return string(data)
@@ -440,10 +441,8 @@ func TestWrongJobIsRefused(t *testing.T) {
 
 			f := fakehost.New(t)
 			p := startPlugin(t, newTestSystem(f), good)
-			for _, command := range []string{"test", "userconfig"} {
-				refused(p, testTemplateID+" "+command+" "+test.job.Name)
-				refused(p, jobID(good)+" "+command)
-			}
+			refused(p, testTemplateID+" test "+test.job.Name)
+			refused(p, jobID(good)+" test")
 			p.job(good, "enable", "running")
 			p.waitForStatus(testApplication, "Waiting for data")
 			offset := p.mark()
@@ -789,15 +788,36 @@ func TestConfigurationRoundTrips(t *testing.T) {
 	code, form := p.call("config "+jobID(job)+" get", "")
 	require.Equal(t, "200", code, form)
 	require.JSONEq(t, `{"application":"shop.orders","service":"shop\\x2dapi","load":"runtime"}`, form)
-	for _, options := range []string{payload(t, job), form} {
-		code, preview := p.call("config "+testTemplateID+" userconfig "+job.Name, options)
-		require.Equal(t, "200", code, preview)
-		var file struct {
-			Jobs []Config `yaml:"jobs"`
-		}
-		require.NoError(t, yaml.Unmarshal([]byte(preview), &file))
-		require.Equal(t, []Config{job}, file.Jobs)
-	}
 	code, body := p.call("config "+jobID(job)+" update", form)
 	require.Contains(t, []string{"200", "202"}, code, body)
+}
+
+// The preview only converts the form to a file. Its name always comes from the request.
+func TestConfigurationPreview(t *testing.T) {
+	job := newConfig(fakehost.JAR, host.LoadRuntime)
+	p := startPlugin(t, newTestSystem(fakehost.New(t)), job)
+	for options, want := range map[string]Config{
+		payload(t, job): job,
+		`{"application":"shop.orders","service":"shop\\x2dapi"}`: {
+			Name:        job.Name,
+			Application: "shop.orders",
+			Service:     `shop\x2dapi`,
+			Load:        "never",
+		},
+		`{"name":"check","application":"checkout"}`: {
+			Name:        job.Name,
+			Application: "checkout",
+			Load:        "never",
+		},
+	} {
+		for _, command := range []string{testTemplateID + " userconfig " + job.Name, jobID(job) + " userconfig"} {
+			code, preview := p.call("config "+command, options)
+			require.Equal(t, "200", code, preview)
+			var file struct {
+				Jobs []Config `yaml:"jobs"`
+			}
+			require.NoError(t, yaml.Unmarshal([]byte(preview), &file))
+			require.Equal(t, []Config{want}, file.Jobs)
+		}
+	}
 }

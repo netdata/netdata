@@ -29,7 +29,7 @@ func Creator(h *host.Host) collectorapi.Creator {
 		StoreFirst:      true,
 		UseTickTime:     true,
 		CreateV2:        func() collectorapi.CollectorV2 { return New(h) },
-		Config:          func() any { return &preview{Config: defaultConfig()} },
+		Config:          func() any { return new(defaultConfig()) },
 		JobConfigSchema: configSchema,
 	}
 }
