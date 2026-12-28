@@ -237,6 +237,7 @@ int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
 int pluginsd_sample_times_unittest(void);
 int websocket_compression_unittest(void);
+int websocket_client_removal_unittest(void);
 int web_client_registry_cookie_unittest(void);
 int web_client_header_parsing_unittest(void);
 int web_client_request_size_unittest(void);
@@ -539,6 +540,7 @@ int netdata_main(int argc, char **argv) {
                             if (mallocz_out_of_memory_unittest()) return 1;
                             if (pluginsd_parser_unittest()) return 1;
                             if (websocket_compression_unittest()) return 1;
+                            if (websocket_client_removal_unittest()) return 1;
                             if (web_client_registry_cookie_unittest()) return 1;
                             if (web_client_header_parsing_unittest()) return 1;
                             if (web_client_request_size_unittest()) return 1;
@@ -909,7 +911,8 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "websockettest") == 0) {
                             unittest_running = true;
-                            return websocket_compression_unittest();
+                            if (websocket_compression_unittest()) return 1;
+                            return websocket_client_removal_unittest();
                         }
                         else if(strcmp(optarg, "stream_compressions_test") == 0) {
                             unittest_running = true;
