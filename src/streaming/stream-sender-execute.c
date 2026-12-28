@@ -4,16 +4,31 @@
 #include "stream-replication-receiver.h"
 #include "stream-replication-sender.h"
 
+struct stream_function_replies *stream_function_replies_create(struct sender_state *s) {
+    struct stream_function_replies *fr = callocz(1, sizeof(*fr));
+    nrpc_lifetime_init(&fr->lifetime);
+    fr->sender = s;
+    return fr;
+}
+
+static void stream_function_replies_release(struct stream_function_replies *fr) {
+    if(nrpc_lifetime_entry_release(&fr->lifetime))
+        freez(fr);
+}
+
+void stream_function_replies_retire(struct stream_function_replies *fr) {
+    nrpc_lifetime_retire(&fr->lifetime);
+    fr->sender = NULL;
+    stream_function_replies_release(fr);
+}
+
 struct inflight_stream_function {
-    struct sender_state *sender;
+    struct stream_function_replies *replies; // entry ref, released when the call completes
     STRING *transaction;
     usec_t received_ut;
 };
 
-static void stream_execute_function_callback(BUFFER *func_wb, int code, void *data) {
-    struct inflight_stream_function *tmp = data;
-    struct sender_state *s = tmp->sender;
-
+static void stream_send_function_result(struct sender_state *s, struct inflight_stream_function *tmp, BUFFER *func_wb, int code) {
     if(rrdhost_can_stream_metadata_to_parent(s->host)) {
         // for functions we use a new buffer, to avoid keeping a big buffer in memory
         CLEAN_BUFFER *wb = buffer_create(0, NULL);
@@ -33,7 +48,17 @@ static void stream_execute_function_callback(BUFFER *func_wb, int code, void *da
                        buffer_strlen(func_wb),
                        now_realtime_usec() - tmp->received_ut);
     }
+}
 
+static void stream_execute_function_callback(BUFFER *func_wb, int code, void *data) {
+    struct inflight_stream_function *tmp = data;
+
+    if(nrpc_lifetime_dispatcher_acquire(&tmp->replies->lifetime)) {
+        stream_send_function_result(tmp->replies->sender, tmp, func_wb, code);
+        nrpc_lifetime_dispatcher_release(&tmp->replies->lifetime);
+    }
+
+    stream_function_replies_release(tmp->replies);
     string_freez(tmp->transaction);
     buffer_free(func_wb);
     freez(tmp);
@@ -41,7 +66,11 @@ static void stream_execute_function_callback(BUFFER *func_wb, int code, void *da
 
 static void stream_execute_function_progress_callback(nd_uuid_t *transaction, void *data, size_t done, size_t all) {
     struct inflight_stream_function *tmp = data;
-    struct sender_state *s = tmp->sender;
+
+    if(!nrpc_lifetime_dispatcher_acquire(&tmp->replies->lifetime))
+        return;
+
+    struct sender_state *s = tmp->replies->sender;
 
     if(rrdhost_can_stream_metadata_to_parent(s->host)) {
         CLEAN_BUFFER *wb = buffer_create(0, NULL);
@@ -54,6 +83,8 @@ static void stream_execute_function_progress_callback(nd_uuid_t *transaction, vo
 
         sender_commit_clean_buffer(s, wb, STREAM_TRAFFIC_TYPE_FUNCTIONS);
     }
+
+    nrpc_lifetime_dispatcher_release(&tmp->replies->lifetime);
 }
 
 static void execute_commands_function(struct sender_state *s, const char *command, const char *transaction, const char *timeout_s, const char *function, BUFFER *payload, const char *access, const char *source) {
@@ -74,7 +105,8 @@ static void execute_commands_function(struct sender_state *s, const char *comman
 
         struct inflight_stream_function *tmp = callocz(1, sizeof(struct inflight_stream_function));
         tmp->received_ut = now_realtime_usec();
-        tmp->sender = s;
+        tmp->replies = s->function_replies;
+        nrpc_lifetime_entry_acquire(&tmp->replies->lifetime);
         tmp->transaction = string_strdupz(transaction);
         BUFFER *wb = buffer_create(1024, &nrpc_buffers_functions);
 
