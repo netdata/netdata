@@ -154,6 +154,21 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	assert.Empty(t, reg.ingress.Instances())
 }
 
+func TestFunctionRecoversFromFailedList(t *testing.T) {
+	f, h := newHost(t)
+	log := recordLog(h)
+	for range 2 {
+		f.Proc.Remove(1)
+		h.refresh(t.Context())
+		_, err := h.Applications()
+		require.ErrorIs(t, err, jvm.ErrHidden)
+		f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+		h.refresh(t.Context())
+		require.Len(t, applications(t, h), 1)
+	}
+	require.Equal(t, 2, log.count("Java applications are not listed"), "a cause that returns is logged again")
+}
+
 func TestMarkedProcessThatWasNeverListed(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)

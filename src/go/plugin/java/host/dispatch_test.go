@@ -93,3 +93,25 @@ func TestUnreadableMarkersStopQueuedLoads(t *testing.T) {
 	require.Empty(t, reg.pending)
 	require.Empty(t, reg.tried)
 }
+
+// The list fails while the first of two loads is running.
+func TestFailedListStopsQueuedLoads(t *testing.T) {
+	f, h := newHost(t)
+	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.Application))
+	reg := enroll(h, everything)
+	h.refresh(t.Context())
+	first := reg.dispatch()
+	require.NotNil(t, first)
+
+	f.Proc.Remove(1)
+	h.refresh(t.Context())
+	reg.settle(first.ID(), f.Attach(t.Context(), *first))
+	require.Nil(t, reg.dispatch())
+
+	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+	h.refresh(t.Context())
+	require.Equal(t, []string{statusWaitingForData, statusQueued}, statuses(applications(t, h)))
+	second := reg.dispatch()
+	require.NotNil(t, second)
+	require.Equal(t, fakeproc.PID+1, second.PID)
+}
