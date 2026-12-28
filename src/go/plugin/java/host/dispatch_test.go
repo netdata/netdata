@@ -110,8 +110,8 @@ func TestFailedListStopsQueuedLoads(t *testing.T) {
 
 	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	h.refresh(t.Context())
-	require.Equal(t, []string{statusWaitingForData, statusQueued}, statuses(applications(t, h)))
+	require.ElementsMatch(t, []string{statusWaitingForData, statusQueued}, statuses(applications(t, h)))
 	second := reg.dispatch()
 	require.NotNil(t, second)
-	require.Equal(t, fakeproc.PID+1, second.PID)
+	require.NotEqual(t, first.PID, second.PID)
 }

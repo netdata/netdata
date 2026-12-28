@@ -387,18 +387,18 @@ func TestReceiverFailureDoesNotEndTheJob(t *testing.T) {
 		Timeout: 3 * time.Second,
 	}
 	defer client.CloseIdleConnections()
+	// Like a JVM, repeat the export. One that waits too long for its collection is dropped.
 	require.Eventually(t, func() bool {
 		fakehost.StampExport(export, time.Now())
 		reply, err := client.Do(
 			fakehost.NewExportRequest(t, f.Address(), testInstance, fakehost.EncodeExport(t, export)),
 		)
-		if err != nil {
+		if err != nil || reply.Body.Close() != nil || reply.StatusCode != http.StatusOK {
 			return false
 		}
-		return reply.Body.Close() == nil && reply.StatusCode == http.StatusOK
-	}, 5*time.Second, 5*time.Millisecond)
+		return strings.Contains(p.out.from(offset), "CHART 'java.")
+	}, 10*time.Second, 200*time.Millisecond)
 	p.waitForStatus("Collecting")
-	p.wait(offset, "CHART 'java\\.")
 	require.NotContains(t, p.out.from(offset), "CONFIG "+testJobID, "the job keeps its status")
 	require.Len(t, f.Attached(), 1)
 }
