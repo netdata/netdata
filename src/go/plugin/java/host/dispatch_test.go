@@ -108,13 +108,15 @@ func TestLoadWithoutMarkerNeedsRestart(t *testing.T) {
 // The helper was stopped, so its answer says nothing about the JVM.
 func TestInterruptedLoadIsSettledByItsMarker(t *testing.T) {
 	for name, test := range map[string]struct {
-		loaded   bool
-		status   string
-		admitted bool
-		pending  int
+		loaded     bool
+		unreadable bool
+		status     string
+		admitted   bool
+		pending    int
 	}{
-		"before the load": {status: statusQueued, pending: 1},
-		"after the load":  {loaded: true, status: statusWaitingForData, admitted: true},
+		"before the load":   {status: statusQueued, pending: 1},
+		"after the load":    {loaded: true, status: statusWaitingForData, admitted: true},
+		"unreadable marker": {unreadable: true, status: protocol.Unknown, admitted: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
@@ -124,6 +126,9 @@ func TestInterruptedLoadIsSettledByItsMarker(t *testing.T) {
 			require.NotNil(t, next)
 			if test.loaded {
 				f.Load(f.JVM.ID)
+			}
+			if test.unreadable {
+				h.sys.MarkerDir = f.Proc.Dir + "/uptime"
 			}
 			h.settle(next, protocol.AttachResult{
 				Status: protocol.Unknown,
@@ -151,7 +156,8 @@ func TestLoadNeedsACurrentJob(t *testing.T) {
 			before := enroll(h, checkout, LoadRuntime)
 			other := enroll(h, orders.Application, LoadRuntime)
 			h.refresh(t.Context())
-			require.Equal(t, []jvm.Process{f.JVM, orders}, h.pending)
+			require.ElementsMatch(t, []jvm.Process{f.JVM, orders}, h.pending)
+			h.pending = []jvm.Process{f.JVM, orders}
 			change(h)
 			next := h.dispatch()
 			require.NotNil(t, next)

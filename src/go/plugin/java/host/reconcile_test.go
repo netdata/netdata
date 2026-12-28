@@ -48,6 +48,21 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	assert.Empty(t, reg.ingress.Instances())
 }
 
+// What was known about a process does not prove what it is now.
+func TestMissingJVMIsNotAdmittedForTheNextJob(t *testing.T) {
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	enroll(h, checkout, LoadRuntime)
+	h.refresh(t.Context())
+	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")
+	next := enroll(h, checkout, LoadRuntime)
+	h.refresh(t.Context())
+	require.Empty(t, next.ingress.Instances())
+	f.Proc.Add(f.JVM)
+	h.refresh(t.Context())
+	require.True(t, next.ingress.Admitted(fakehost.Instance))
+}
+
 func TestFunctionRecoversFromFailedList(t *testing.T) {
 	f, h := newHost(t)
 	log := recordLog(h)

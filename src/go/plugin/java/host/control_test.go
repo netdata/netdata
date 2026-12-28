@@ -321,8 +321,10 @@ func TestReceiverIsOpenedAgainUntilItWorks(t *testing.T) {
 		began := time.Now()
 		withdraw()
 		require.Zero(t, time.Since(began))
-		// The next job does not inherit the failure.
+		// The next jobs do not inherit the failure.
 		_, withdraw = register(t, h, checkout, LoadRuntime)
+		_, withdrawOther = register(t, h, orders, LoadRuntime)
+		withdrawOther()
 		withdraw()
 		require.Len(t, opened, 1)
 	})

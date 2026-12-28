@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,8 +17,42 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
+
+// A list reads the markers before a load and ends after it.
+func TestListDuringTheEndOfALoad(t *testing.T) {
+	f, h := newHost(t)
+	enroll(h, checkout, LoadRuntime)
+	h.refresh(t.Context())
+	next := h.dispatch()
+	require.NotNil(t, next)
+
+	// The list waits until somebody writes the name of this thread.
+	slow := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "slow.jar")
+	f.Proc.Add(slow)
+	thread := procfs.Path(f.Proc.Dir, slow.PID, "task/1/comm")
+	require.NoError(t, os.Remove(thread))
+	require.NoError(t, syscall.Mkfifo(thread, 0o600))
+	listed := make(chan struct{})
+	go func() { defer close(listed); h.refresh(context.Background()) }()
+	name, err := os.OpenFile(thread, os.O_WRONLY, 0)
+	require.NoError(t, err)
+
+	outcome := f.Attach(t.Context(), next.request())
+	settled := make(chan struct{})
+	go func() { defer close(settled); h.settle(next, outcome, false) }()
+	select {
+	case <-settled:
+	case <-time.After(100 * time.Millisecond):
+	}
+	require.NoError(t, name.Close())
+	<-listed
+	<-settled
+	require.Equal(t, []string{statusWaitingForData, statusNotMonitored}, statuses(applications(t, h)))
+}
 
 func TestMain(m *testing.M) {
 	// Stand in for ndsudo without privileges. The parent cannot signal this

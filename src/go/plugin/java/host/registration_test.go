@@ -162,7 +162,7 @@ func TestSlowReceiverDelaysOnlyJobsThatNeedIt(t *testing.T) {
 			reg *Registration
 			err error
 		}
-		results := make(chan result)
+		results := make(chan result, 3)
 		join := func(jar string) {
 			go func() {
 				reg, err := h.Register(applicationOf(jar), LoadRuntime)
@@ -200,13 +200,16 @@ func TestSlowReceiverDelaysOnlyJobsThatNeedIt(t *testing.T) {
 		answer <- outcome
 		var regs []*Registration
 		for range 3 {
-			got := <-results
-			require.ErrorIs(t, got.err, outcome)
-			if got.reg != nil {
-				regs = append(regs, got.reg)
+			select {
+			case got := <-results:
+				require.ErrorIs(t, got.err, outcome)
+				if got.reg != nil {
+					regs = append(regs, got.reg)
+				}
+			case <-asked:
+				require.Fail(t, "jobs that start together must share one attempt")
 			}
 		}
-		require.Empty(t, asked, "jobs that start together share one attempt")
 		for _, reg := range regs {
 			reg.Withdraw()
 		}

@@ -65,6 +65,9 @@ func TestReceiverRecognizesJVM(t *testing.T) {
 			enroll(h, jvm.Application{Name: "other", Service: "checkout"}, LoadRuntime)
 		}},
 		"unsupported": {process: fakehost.Instance, account: fakehost.Account, change: func(f *fakehost.Host, _ *Host) {
+			f.Proc.WriteOf(f.JVM.PID, "cmdline", "java\x00-javaagent:/x.jar\x00-jar\x00/srv/"+fakehost.JAR+"\x00")
+		}},
+		"unknown JAR": {process: fakehost.Instance, account: fakehost.Account, change: func(f *fakehost.Host, _ *Host) {
 			f.Proc.WriteOf(f.JVM.PID, "cmdline", "java\x00-cp\x00/x\x00Main\x00")
 		}},
 	} {
@@ -222,6 +225,7 @@ func TestExportsReachTheirOwnJob(t *testing.T) {
 			require.LessOrEqual(t, len(reg.ingress.Instances()), 1)
 		}
 	}
+	require.Equal(t, []string{statusCollecting, statusCollecting, statusNotMonitored}, statuses(applications(t, h)))
 }
 
 // countingReader is an empty request body.

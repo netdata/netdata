@@ -188,6 +188,7 @@ func TestStateOfAJVM(t *testing.T) {
 			}
 			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
 			assert.Equal(t, test.admitted, reg.ingress.Admitted(fakehost.Instance))
+			assert.Equal(t, test.admitted, h.assess(h.targets[f.JVM.ID]).collects)
 			var pending []jvm.Process
 			if test.pending {
 				pending = append(pending, f.JVM)
