@@ -182,10 +182,12 @@ static int obsolete_dim_being_deleted(bool with_slots) {
     PRD_ARRAY *arr = prd_array_get_unsafe(&st->pluginsd.prd_array);
     bool cached = arr && arr->size && (arr->entries[0].rda || arr->entries[0].rd || arr->entries[0].id);
 
+    size_t referenced = dictionary_referenced_items(st->rrddim_root_index);
+
     int errors = 0;
-    if(!failed || cached || p.parser->user.st) {
-        fprintf(stderr, "OBSOLETE DIMENSION unittest '%s': SET2 failed %d, still cached %d, scope open %d\n",
-                id, failed, cached, p.parser->user.st ? 1 : 0);
+    if(!failed || cached || referenced || p.parser->user.st) {
+        fprintf(stderr, "OBSOLETE DIMENSION unittest '%s': SET2 failed %d, still cached %d, referenced %zu, "
+                        "scope open %d\n", id, failed, cached, referenced, p.parser->user.st ? 1 : 0);
         errors++;
     }
     obsolete_dim_plugin_stop(&p);
