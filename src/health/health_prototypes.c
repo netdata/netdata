@@ -435,7 +435,8 @@ static const char *health_prototype_rule_validate(RRD_ALERT_PROTOTYPE *t) {
     return NULL;
 }
 
-bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
+// keep_disabled: the user disabled this alert, so it stays off even when its rules are enabled
+bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, bool keep_disabled, const char **msg) {
     size_t rule = 0;
     for(RRD_ALERT_PROTOTYPE *t = ap; t; t = t->_internal.next, rule++) {
         const char *reason = health_prototype_rule_validate(t);
@@ -486,7 +487,7 @@ bool health_prototype_add(RRD_ALERT_PROTOTYPE *ap, const char **msg) {
         t->_internal.prev = prev;
         t->_internal.next = next;
     }
-    ap->_internal.enabled = enabled;
+    ap->_internal.enabled = enabled && !keep_disabled;
 
     // add it to the prototypes
     dictionary_set_advanced(health_globals.prototypes.dict,

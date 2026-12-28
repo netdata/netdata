@@ -2,6 +2,7 @@
 
 #include "dyncfg-internals.h"
 #include "dyncfg.h"
+#include "health/health_internals.h"
 #include "web/mcp/mcp-tools-execute-function.h"
 #include "web/mcp/mcp-tools-execute-function-registry.h"
 
@@ -1194,6 +1195,109 @@ static void dyncfg_save_unittest(void) {
     dyncfg_cleanup(&df);
 }
 
+// ----------------------------------------------------------------------------
+// health alerts that the user disabled
+
+#define HEALTH_TEST_ID "health:alert:prototype"
+#define HEALTH_TEST_JOB HEALTH_TEST_ID ":unittest-disabled"
+
+static const char *health_test_rules(char *dst, size_t size, bool enabled) {
+    snprintfz(dst, size,
+              "{\"format_version\":1,\"rules\":[{\"enabled\":%s,\"type\":\"instance\",\"config\":{"
+              "\"match\":{\"on\":\"chart\",\"host_labels\":\"*\",\"instance_labels\":\"*\"},"
+              "\"value\":{\"update_every\":1,\"calculation\":\"1\",\"database_lookup\":{\"after\":0,\"before\":0,"
+              "\"time_group\":\"average\",\"time_group_condition\":\"equal\",\"time_group_value\":0,"
+              "\"dims_group\":\"sum\",\"data_source\":\"samples\",\"options\":[],\"dimensions\":\"*\"}}}}]}",
+              enabled ? "true" : "false");
+    return dst;
+}
+
+static int health_test_request(const char *cmd, const char *text) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *payload = NULL;
+    if(text) {
+        payload = buffer_create(0, NULL);
+        buffer_strcat(payload, text);
+        payload->content_type = CT_APPLICATION_JSON;
+    }
+    return nrpc_call(&(struct nrpc_call_spec) {
+        .owner = rrdhost_nrpc_owner(localhost),
+        .result_wb = wb,
+        .cmd = cmd,
+        .payload = payload,
+        .source = LINE_FILE_STR,
+        .user_access = HTTP_ACCESS_ALL,
+        .timeout_s = 10,
+        .wait = true,
+        .allow_restricted = false,
+    });
+}
+
+// The real health handler: an edit does not enable an alert that the user disabled.
+static void dyncfg_health_disabled_unittest(void) {
+    enum { NO_RULES, RULES_OFF, RULES_ON };
+    const char *add = "config " HEALTH_TEST_ID " add unittest-disabled";
+    const char *update = "config " HEALTH_TEST_JOB " update";
+    const char *enable = "config " HEALTH_TEST_JOB " enable";
+    const char *disable = "config " HEALTH_TEST_JOB " disable";
+    const char *remove = "config " HEALTH_TEST_JOB " remove";
+    const char *template_enable = "config " HEALTH_TEST_ID " enable";
+    const char *template_disable = "config " HEALTH_TEST_ID " disable";
+    const struct { const char *cmd; int rules, code; bool enabled, user_disabled; const char *test; } steps[] = {
+        { add,              RULES_ON,  DYNCFG_RESP_ACCEPTED,          true,  false, "Add starts the alert" },
+        { update,           RULES_OFF, DYNCFG_RESP_ACCEPTED_DISABLED, false, false, "Update turns all rules off" },
+        { update,           RULES_ON,  DYNCFG_RESP_ACCEPTED,          true,  false, "Update turns a rule on again" },
+        { disable,          NO_RULES,  HTTP_RESP_OK,                  false, true,  "Disable stops the alert" },
+        { update,           RULES_ON,  DYNCFG_RESP_ACCEPTED_DISABLED, false, true,  "Update keeps a disabled alert off" },
+        { update,           RULES_OFF, DYNCFG_RESP_ACCEPTED_DISABLED, false, true,  "Update turns the rules of a disabled alert off" },
+        { update,           RULES_ON,  DYNCFG_RESP_ACCEPTED_DISABLED, false, true,  "Update turns the rules of a disabled alert on" },
+        { enable,           NO_RULES,  DYNCFG_RESP_ACCEPTED,          true,  false, "Enable starts the updated alert" },
+        { template_disable, NO_RULES,  HTTP_RESP_OK,                  false, false, "the template stops the alert" },
+        { update,           RULES_ON,  DYNCFG_RESP_ACCEPTED_DISABLED, false, false, "Update keeps an alert of a disabled template off" },
+        { template_enable,  NO_RULES,  HTTP_RESP_OK,                  true,  false, "the template starts the alert" },
+    };
+
+    bool initialized_prototypes = !health_globals.prototypes.dict;
+    if(initialized_prototypes)
+        health_init_prototypes();
+    health_dyncfg_register_all_prototypes();
+
+    char rules[1024];
+    for(size_t i = 0; i < _countof(steps); i++) {
+        const char *payload = steps[i].rules == NO_RULES ? NULL :
+            health_test_rules(rules, sizeof(rules), steps[i].rules == RULES_ON);
+        int code = health_test_request(steps[i].cmd, payload);
+
+        const RRD_ALERT_PROTOTYPE *ap = dictionary_get(health_globals.prototypes.dict, "unittest-disabled");
+        const DYNCFG *df = dictionary_get(dyncfg_globals.nodes, HEALTH_TEST_JOB);
+        char msg[256];
+        snprintfz(msg, sizeof(msg), "%s (code %d, alert %s)", steps[i].test, code,
+                  !ap ? "missing" : ap->_internal.enabled ? "enabled" : "disabled");
+        dyncfg_status_unittest_check(code == steps[i].code && ap && ap->_internal.enabled == steps[i].enabled &&
+                                     df && df->dyncfg.user_disabled == steps[i].user_disabled &&
+                                     (df->current.status != DYNCFG_STATUS_DISABLED) == steps[i].enabled,
+                                     steps[i].cmd, msg);
+    }
+
+    // Add under a disabled template
+    health_test_request(remove, NULL);
+    health_test_request(template_disable, NULL);
+    int code = health_test_request(add, health_test_rules(rules, sizeof(rules), true));
+    const RRD_ALERT_PROTOTYPE *ap = dictionary_get(health_globals.prototypes.dict, "unittest-disabled");
+    dyncfg_status_unittest_check(code == DYNCFG_RESP_ACCEPTED_DISABLED && ap && !ap->_internal.enabled, add,
+                                 "Add keeps an alert of a disabled template off");
+    health_test_request(template_enable, NULL);
+    dyncfg_status_unittest_check(ap && ap->_internal.enabled, template_enable, "the template starts the added alert");
+    health_test_request(remove, NULL);
+
+    health_dyncfg_unregister_all_prototypes();
+    if(initialized_prototypes) {
+        dictionary_destroy(health_globals.prototypes.dict);
+        health_globals.prototypes.dict = NULL;
+    }
+    dyncfg_file_unittest_remove(HEALTH_TEST_ID);
+}
+
 int dyncfg_unittest(void) {
     dyncfg_unittest_data.nodes = dictionary_create(DICT_OPTION_NONE);
     dictionary_register_delete_callback(dyncfg_unittest_data.nodes, dyncfg_unittest_delete_cb, NULL);
@@ -1361,6 +1465,11 @@ int dyncfg_unittest(void) {
 
     dyncfg_loaded_access_unittest();
     dyncfg_save_unittest();
+
+    // ------------------------------------------------------------------------
+    // updating a disabled alert
+
+    dyncfg_health_disabled_unittest();
 
     // ------------------------------------------------------------------------
     // disabling template

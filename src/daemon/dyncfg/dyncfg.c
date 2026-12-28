@@ -331,6 +331,15 @@ bool dyncfg_is_user_disabled(const char *id) {
     return ret;
 }
 
+bool dyncfg_job_is_user_disabled(const char *id) {
+    CLEAN_CHAR_P *template = strdupz(id);
+    char *colon = strrchr(template, ':');
+    if(colon)
+        *colon = '\0';
+
+    return dyncfg_is_user_disabled(id) || (colon && dyncfg_is_user_disabled(template));
+}
+
 bool dyncfg_job_has_registered_template(const char *id) {
     CLEAN_CHAR_P *buf = strdupz(id);
     char *colon = strrchr(buf, ':');
