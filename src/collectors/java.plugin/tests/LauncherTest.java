@@ -92,9 +92,13 @@ public final class LauncherTest {
             }
             """.formatted(SETTINGS);
 
+    /** Can pretend to run on another Java version. */
     private static final String OTHER_AGENT = """
             public final class OtherAgent {
-                public static void premain(String options) { System.setProperty("test.other", "true"); }
+                public static void premain(String version) {
+                    System.setProperty("test.other", "true");
+                    if (version != null) System.setProperty("java.specification.version", version);
+                }
             }
             """;
 
@@ -223,6 +227,10 @@ public final class LauncherTest {
         // Launches that Netdata does not know leave no trace.
         String mainClass = "org.springframework.boot.loader.launch.JarLauncher";
         add("class path", IGNORED, JAVA, "-cp", app, mainClass);
+        for (String version : List.of("1.8", "11", "24")) {
+            add("Java " + version, "application started, other agent\n", bundle -> {}, Map.of("JDK_JAVA_OPTIONS", ""),
+                    JAVA, otherAgent + "=" + version, "LAUNCHER", "-jar", app);
+        }
         add("tool of the JDK", "jar " + System.getProperty("java.version") + "\n", bundle -> {},
                 Map.of("JAVA_TOOL_OPTIONS", "LAUNCHER"), Path.of(JAVA).resolveSibling("jar").toString(), "--version");
 
