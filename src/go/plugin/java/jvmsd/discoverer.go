@@ -32,7 +32,7 @@ func Registry(apps *Applications, probe func(context.Context) error) sd.Registry
 		configSchema,
 		func(raw json.RawMessage) (cfg config, err error) { return cfg, json.Unmarshal(raw, &cfg) },
 		func(_ config, info model.PipelineInfo) ([]model.Discoverer, error) {
-			return []model.Discoverer{newDiscoverer(apps, probe, info.Source)}, nil
+			return []model.Discoverer{newDiscoverer(apps, probe, info.Name)}, nil
 		},
 	))
 }
@@ -48,8 +48,9 @@ func newDiscoverer(apps *Applications, probe func(context.Context) error, pipeli
 	return &discoverer{
 		apps:  apps,
 		probe: probe,
-		// Two pipelines with one source would remove each other's jobs.
-		source: fmt.Sprintf("discoverer=%s,host=localhost,%s", discovererType, pipeline),
+		// An edited rule replaces the jobs of the old one at once only when both have
+		// the same source. Of all pipelines with one name, only one runs at a time.
+		source: fmt.Sprintf("discoverer=%s,host=localhost,pipeline=%s", discovererType, pipeline),
 	}
 }
 

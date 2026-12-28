@@ -346,6 +346,7 @@ func TestOptIn(t *testing.T) {
 	loads(map[string]string{"checkout@checkout": "runtime", "orders@orders": "never", "refused@refused": "never"})
 	d.requireUntouched(offset, "checkout@checkout")
 	d.requireUntouched(offset, "refused@refused")
+	d.requireUntouched(offset, "ledger@ledger")
 
 	// The end of the application, its return, and a restart of the job manager.
 	d.remove(f.JVM.PID)

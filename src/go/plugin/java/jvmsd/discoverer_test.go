@@ -25,7 +25,7 @@ func hashes(targets []model.Target) []uint64 {
 	return hashes
 }
 
-func newDiscoverers(t *testing.T, apps *Applications, probe func(context.Context) error, source string) model.Discoverer {
+func newDiscoverers(t *testing.T, apps *Applications, probe func(context.Context) error, pipeline string) model.Discoverer {
 	t.Helper()
 	registry := Registry(apps, probe)
 	require.Equal(t, []string{"jvm"}, registry.Types())
@@ -33,7 +33,8 @@ func newDiscoverers(t *testing.T, apps *Applications, probe func(context.Context
 	cfg, err := desc.ParseJSONConfig([]byte(`{}`))
 	require.NoError(t, err)
 	discoverers, err := desc.NewDiscoverers(cfg, model.PipelineInfo{
-		Source: source,
+		Name:   pipeline,
+		Source: "user=test",
 	})
 	require.NoError(t, err)
 	require.Len(t, discoverers, 1)
@@ -44,8 +45,8 @@ func TestDiscover(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, c := newTestApplications()
 		ctx, cancel := context.WithCancel(t.Context())
-		start := func(source string) (<-chan []model.TargetGroup, <-chan struct{}) {
-			d := newDiscoverers(t, a, nil, source)
+		start := func(pipeline string) (<-chan []model.TargetGroup, <-chan struct{}) {
+			d := newDiscoverers(t, a, nil, pipeline)
 			groups, done := make(chan []model.TargetGroup), make(chan struct{})
 			go func() { defer close(done); d.Discover(ctx, groups) }()
 			synctest.Wait()
@@ -65,13 +66,13 @@ func TestDiscover(t *testing.T) {
 			}
 		}
 
-		first, firstDone := start("file=/etc/jvm.conf")
+		first, firstDone := start("jvm")
 		require.Nil(t, receive(first), "an empty group would remove all jobs")
 		orders := []jvm.Process{java(alice, "orders", time.Hour)}
 		a.Listed(orders)
 		group := receive(first)
 		require.Len(t, group.Targets(), 1)
-		require.Equal(t, "discoverer=jvm,host=localhost,file=/etc/jvm.conf", group.Source())
+		require.Equal(t, "discoverer=jvm,host=localhost,pipeline=jvm", group.Source())
 		a.Listed(orders)
 		require.Nil(t, receive(first), "nothing has changed")
 
@@ -79,7 +80,7 @@ func TestDiscover(t *testing.T) {
 		// also with those that have no JVM at the moment.
 		a.Listed(nil)
 		c.advance(expiry - 1)
-		second, secondDone := start("dyncfg=user")
+		second, secondDone := start("other")
 		later := receive(second)
 		require.Equal(t, hashes(group.Targets()), hashes(later.Targets()))
 		require.NotSame(t, group.Targets()[0], later.Targets()[0])

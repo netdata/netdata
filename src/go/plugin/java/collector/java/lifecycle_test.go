@@ -255,13 +255,16 @@ func (p *plugin) wait(offset int, pattern string) []string {
 
 func (p *plugin) call(command, payload string) (status, body string) {
 	p.t.Helper()
-	id := fmt.Sprintf("call%d", p.calls.Add(1))
+	n := p.calls.Add(1)
+	id := fmt.Sprintf("call%d", n)
+	// The address of a user can change with every call, for example behind a proxy.
+	source := fmt.Sprintf("user=test,ip=192.0.2.%d", n%256)
 	var err error
 	if payload == "" {
-		_, err = fmt.Fprintf(p.in, "FUNCTION %s 5 %q 0xFFFF \"user=test\"\n", id, command)
+		_, err = fmt.Fprintf(p.in, "FUNCTION %s 5 %q 0xFFFF %q\n", id, command, source)
 	} else {
-		_, err = fmt.Fprintf(p.in, "FUNCTION_PAYLOAD %s 5 %q 0xFFFF \"user=test\" application/json\n%s\nFUNCTION_PAYLOAD_END\n",
-			id, command, payload)
+		_, err = fmt.Fprintf(p.in, "FUNCTION_PAYLOAD %s 5 %q 0xFFFF %q application/json\n%s\nFUNCTION_PAYLOAD_END\n",
+			id, command, source, payload)
 	}
 	require.NoError(p.t, err)
 	reply := p.wait(0, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
