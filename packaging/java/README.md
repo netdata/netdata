@@ -19,7 +19,7 @@ The private bundle lives under `usr/share/netdata/java`.
 The source installer must run as root to set up privileges. It grants `java.plugin` the file capability
 `cap_net_bind_service=p`, which needs `setcap` from the `libcap` tools. The plugin receives the exports on the reserved
 port 338 of `127.0.0.1`, so that no ordinary account can open it while Netdata is stopped. Without the capability, the
-plugin starts and lists JVMs, but a job with live instrumentation on fails.
+plugin starts and lists JVMs, but jobs with `load: runtime` fail.
 
 Use a root-owned installation prefix. The helper and every directory above it must be free of symlinks and group or other
 write access.
@@ -27,11 +27,11 @@ write access.
 Two stock configuration files install under `usr/lib/netdata/conf.d`.
 
 - [`java.conf`](../../src/go/plugin/java/config/java.conf) enables the plugin and its module.
-- [`java/java.conf`](../../src/go/plugin/java/config/java/java.conf) holds the Java job.
+- [`java/java.conf`](../../src/go/plugin/java/config/java/java.conf) contains only commented example jobs.
 
-The stock job leaves live instrumentation off, so building or installing this plugin does not instrument applications on
-a fresh install. Use the matching Agent build for saved configuration restore. Review
-[configuration and permissions](../../src/go/plugin/java/README.md) before opting in through the UI or the user
+Without a job, Netdata loads no agent, so building or installing this plugin does not instrument applications on a fresh
+install. Use the matching Agent build for saved configuration restore. Review
+[configuration and permissions](../../src/go/plugin/java/README.md) before adding a job in the UI or the user
 configuration file.
 
 ## Rebuilding the private bundle
