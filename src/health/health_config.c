@@ -588,7 +588,7 @@ static void lookup_data_source_from_rrdr_options(RRD_ALERT_PROTOTYPE *ap) {
 static void health_add_file_prototype(RRD_ALERT_PROTOTYPE *ap) {
     // Static rules are independent members of a same-name chain. health_prototype_add() logs and rejects an
     // invalid member before it can be appended, preserving valid OS- or label-specific members of the chain.
-    if(!health_prototype_add(ap, NULL))
+    if(!health_prototype_add(ap, false, NULL))
         health_prototype_cleanup(ap);
 }
 

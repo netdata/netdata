@@ -148,6 +148,9 @@ holds the requested configuration. A completed plugin rejection MUST preserve th
 intent. Report the health of an adopted configuration, such as a job that failed to start, through its status, not the
 response code.
 
+An `update` MUST NOT start a configuration that the user disabled, itself or through its template. Save the new
+configuration and keep it disabled. Health alerts then answer `298`.
+
 Timeouts, lost replies, crashes, and structural failures after a transition can leave the outcome indeterminate.
 An error on those paths does not prove rejection. The daemon persists the successful reply it observes; a plugin
 `get` result is not evidence of daemon persistence. See [the plugin protocol](../../plugins.d/DYNCFG.md#3-process-commands-and-respond)
@@ -271,6 +274,10 @@ int your_dyncfg_callback(
             
         case DYNCFG_CMD_UPDATE:
             // Process configuration update
+            // If the user disabled this configuration or its template, save the new configuration
+            // but do not start it. For jobs, dyncfg_job_is_user_disabled(id) tells you.
+            // return DYNCFG_RESP_ACCEPTED_DISABLED;
+
             // If update successful
             return DYNCFG_RESP_RUNNING; // or DYNCFG_RESP_ACCEPTED if not running yet
             
