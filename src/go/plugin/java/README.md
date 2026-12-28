@@ -57,7 +57,8 @@ opens no port and loads nothing.
   A list that fails changes nothing.
 - Netdata creates jobs for at most 100 applications of one account, because any account can start processes that look
   like Java applications. Those that have a job keep it. The log names the ID of an account that reaches the limit.
-- JVMs of root or the root group, in another PID namespace, with mixed credentials or without a known JAR get no job.
+- JVMs of root or the root group, in another PID or user namespace, with mixed credentials or without a known JAR get
+  no job.
 - An application whose launch rules out the agent gets one, because a restart can change that.
 
 The rule belongs to a pipeline named `jvm`. The [tracker](jvmsd/applications.go) that decides about ages, ends and
@@ -164,8 +165,8 @@ later load removes the markers of processes that have certainly exited. A marked
 restart of the plugin, marked JVMs continue to export and the plugin tries refused JVMs once more. The extension also
 starts an idle thread named `netdata-agent`, which shows the agent in a JVM whose marker is missing.
 
-The list shows JVMs in another PID namespace as unsupported. Only the helper can detect other isolation, such as a
-private network or root directory. It refuses the load, and the table shows its reason.
+The list shows JVMs in another PID or user namespace as unsupported. Only the helper can detect other isolation, such
+as a private network or root directory. It refuses the load, and the table shows its reason.
 
 The host part loads the agent only for a registration that allows it and enforces the limits of the host. Treat the
 Netdata service account and callers allowed to invoke this `ndsudo` operation as trusted. They can invoke the helper

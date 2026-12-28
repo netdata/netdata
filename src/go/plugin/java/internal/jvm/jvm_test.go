@@ -103,6 +103,23 @@ func TestInspect(t *testing.T) {
 			},
 			want: refused("Different pid namespace is unsupported", never),
 		},
+		"different user namespace": {
+			change: func(r fakeproc.Root) {
+				r.WriteOf(orders.PID, "uid_map", "         0     100000      65536\n")
+			},
+			want: refused("Different user namespace is unsupported", never),
+		},
+		"user namespace without IDs": {
+			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "uid_map", "") },
+			want:   refused("Different user namespace is unsupported", never),
+		},
+		"kernel without user namespaces": {
+			change: func(r fakeproc.Root) {
+				require.NoError(t, os.Remove(filepath.Join(r.Dir, "self/uid_map")))
+				require.NoError(t, os.Remove(procfs.Path(r.Dir, orders.PID, "uid_map")))
+			},
+			want: &orders,
+		},
 		"mixed credentials": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", "Uid: 0 1001 0 1001\nGid: 1002 1002 1002 1002\nNSpid: 42\n")

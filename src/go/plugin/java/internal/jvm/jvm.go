@@ -73,7 +73,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 	if _, err := os.ReadFile(procfs.Path(procRoot, 1, "stat")); err != nil {
 		return nil, ErrHidden
 	}
-	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
+	own, err := ownNamespaces(procRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 			if err != nil || pid <= 0 {
 				continue
 			}
-			p, err := inspect(procRoot, pid, own.PIDNamespaces, &accounts)
+			p, err := inspect(procRoot, pid, own, &accounts)
 			if err != nil || p == nil {
 				continue
 			}
@@ -114,14 +114,14 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 
 // Inspect returns nil for processes other than application JVMs.
 func Inspect(procRoot string, pid int) (*Process, error) {
-	own, err := procfs.ReadStatus(filepath.Join(procRoot, "self"))
+	own, err := ownNamespaces(procRoot)
 	if err != nil {
 		return nil, err
 	}
-	return inspect(procRoot, pid, own.PIDNamespaces, &accountNames{procRoot: procRoot})
+	return inspect(procRoot, pid, own, &accountNames{procRoot: procRoot})
 }
 
-func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames) (*Process, error) {
+func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (*Process, error) {
 	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
 	if err != nil {
 		return nil, err
@@ -144,6 +144,10 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 	if err != nil {
 		return nil, err
 	}
+	process := namespaces{
+		pid:  status.PIDNamespaces,
+		user: userNamespace(procfs.Path(procRoot, pid, "")),
+	}
 	jar, launchRefusal := parseLaunch(cmdline)
 	application, err := identify(procRoot, pid, status.UID, jar, accounts)
 	if err != nil {
@@ -156,7 +160,7 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 		return nil, err
 	}
 
-	ownerRefusal := refuseOwner(status, ownPIDNamespaces)
+	ownerRefusal := refuseOwner(status, process, own)
 	p := &Process{
 		ID: procfs.ID{
 			PID:       pid,
@@ -182,13 +186,42 @@ func inspect(procRoot string, pid, ownPIDNamespaces int, accounts *accountNames)
 	return p, nil
 }
 
+// namespaces tells namespaces apart without privileges.
+type namespaces struct {
+	pid  int
+	user string
+}
+
+func ownNamespaces(procRoot string) (namespaces, error) {
+	self := filepath.Join(procRoot, "self")
+	status, err := procfs.ReadStatus(self)
+	return namespaces{
+		pid:  status.PIDNamespaces,
+		user: userNamespace(self),
+	}, err
+}
+
+// userNamespace returns the user IDs of the namespace. Only root can give another
+// namespace all IDs of the host. The file is missing when the kernel has no user
+// namespaces, and it has at most 340 lines.
+func userNamespace(process string) string {
+	const maxSize = 340 * len("4294967295 4294967295 4294967295\n")
+	ids, _ := procfs.ReadBounded(filepath.Join(process, "uid_map"), int64(maxSize))
+	return string(ids)
+}
+
 // refuseOwner explains why the owner of the process rules out a load. The helper
 // finds other kinds of isolation before a load. Here, that would need privileges or
 // files that the process can fill, such as mountinfo.
-func refuseOwner(status procfs.Status, ownPIDNamespaces int) string {
+//
+// In a user namespace, one account can own processes with the IDs of many. Without
+// this check, such an account would get past every limit per account.
+func refuseOwner(status procfs.Status, process, own namespaces) string {
 	switch {
-	case status.PIDNamespaces != ownPIDNamespaces:
+	case process.pid != own.pid:
 		return "Different pid namespace is unsupported"
+	case process.user != own.user:
+		return "Different user namespace is unsupported"
 	case status.Mixed:
 		return "Mixed process credentials are unsupported"
 	case status.UID == 0:
