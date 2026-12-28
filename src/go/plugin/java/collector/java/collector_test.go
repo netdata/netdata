@@ -3,7 +3,10 @@
 package java
 
 import (
+	"context"
+	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,25 +16,55 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 )
 
 func TestExportThroughReceiverAndCharts(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	c := h.collector()
-	require.Empty(t, c.refresh(t.Context(), make(attempts)))
-	// Count from the load, as for an application loaded by this job.
-	c.ingress.Remove(testInstance)
-	c.ingress.Admit(testInstance, testApplication)
+	f := fakehost.New(t)
+	sys := newTestSystem(f)
+	var now atomic.Pointer[time.Time]
+	at := time.Unix(1791540100, 0)
+	now.Store(&at)
+	advance := func(d time.Duration) time.Time {
+		next := now.Load().Add(d)
+		now.Store(&next)
+		return next
+	}
+	sys.Now = func() time.Time { return *now.Load() }
+	h := host.New(sys)
+	go h.Run(t.Context())
+	c := New(h)
+	c.LiveInstrumentation = true
+	c.isTerminal = func() bool { return false }
+	require.NoError(t, c.Init(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() { done <- c.Run(ctx, func() { close(ready) }) }()
+	<-ready
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+	waitForStatus(t, h, "Waiting for data")
+
 	export := readExport(t)
-	now := time.Unix(1791540100, 0)
-	c.now = func() time.Time { return now }
+	client := http.Client{
+		Timeout: 3 * time.Second,
+	}
+	defer client.CloseIdleConnections()
 	send := func() {
 		t.Helper()
-		w := sendExport(t, c, testAccount, testInstance, encodeExport(t, export))
-		require.Equal(t, http.StatusOK, w.Code)
+		reply, err := client.Do(
+			fakehost.NewExportRequest(t, f.Address(), testInstance, fakehost.EncodeExport(t, export)),
+		)
+		require.NoError(t, err)
+		defer reply.Body.Close()
+		require.Equal(t, http.StatusOK, reply.StatusCode)
+		body, err := io.ReadAll(reply.Body)
+		require.NoError(t, err)
 		var response collectorv1.ExportMetricsServiceResponse
-		require.NoError(t, proto.Unmarshal(w.Body.Bytes(), &response))
+		require.NoError(t, proto.Unmarshal(body, &response))
 		require.Nil(t, response.PartialSuccess)
 	}
 	managed, ok := metrix.AsCycleManagedStore(c.store)
@@ -58,10 +91,9 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		return created
 	}
 	send()
-	require.Equal(t, "Collecting", applications(t, c)[0].Status)
+	waitForStatus(t, h, "Collecting")
 	require.Len(t, collect(), 3, "pool gauges available before first HTTP interval")
-	now = now.Add(time.Second)
-	stampExport(export, now)
+	fakehost.StampExport(export, advance(time.Second))
 	for _, s := range export.ResourceMetrics[0].ScopeMetrics {
 		for _, m := range s.Metrics {
 			for _, p := range m.GetHistogram().GetDataPoints() {
@@ -73,6 +105,6 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 	}
 	send()
 	require.Len(t, collect(), 4)
-	now = now.Add(6 * time.Second)
-	require.Equal(t, "No fresh data", applications(t, c)[0].Status)
+	advance(6 * time.Second)
+	waitForStatus(t, h, "No fresh data")
 }

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"context"
 	"net"
 	"sync"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/peercred"
 )
 
 const (

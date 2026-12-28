@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"context"
@@ -13,41 +13,67 @@ import (
 )
 
 // refresh lists the JVMs and brings the displayed state and the admissions in
-// step. It returns the JVMs that can be attached to. A failed list changes
+// step. It queues the JVMs that can be attached to. A failed list changes
 // nothing, so exports of known JVMs are still accepted.
-func (c *Collector) refresh(ctx context.Context, tried attempts) []jvm.Process {
-	listed, err := jvm.List(ctx, c.procDir)
+func (h *Host) refresh(ctx context.Context) {
+	h.loads.Lock()
+	defer h.loads.Unlock()
+	h.mu.Lock()
+	reg := h.registration
+	h.mu.Unlock()
+	var tried attempts
+	if reg != nil {
+		tried = reg.tried
+	}
+	listed, err := jvm.List(ctx, h.sys.ProcDir)
 	var marked []procfs.ID
 	if err == nil {
-		marked, err = marker.Living(c.procDir, c.markerDir)
+		marked, err = marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
 	}
 	if ctx.Err() != nil {
-		return nil
+		return
 	}
-	c.setListError(err)
+	h.setListError(err)
 	if err != nil {
-		return nil
+		if reg != nil {
+			reg.pending = nil
+		}
+		return
 	}
 	for id := range tried {
-		if tried[id].Status != statusAttaching && procfs.Exited(c.procDir, id) {
+		if tried[id].Status != statusAttaching && procfs.Exited(h.sys.ProcDir, id) {
 			delete(tried, id)
 		}
 	}
 	targets := make(map[procfs.ID]targetState, len(listed))
 	var pending []jvm.Process
 	for _, p := range listed {
-		t := c.describe(p, slices.Contains(marked, p.ID), tried[p.ID])
+		t := h.describe(reg, p, slices.Contains(marked, p.ID), tried[p.ID])
 		targets[p.ID] = t
 		if t.Status == statusQueued {
 			pending = append(pending, p)
 		}
 	}
-	c.replaceTargets(targets, marked)
-	return pending
+	h.replaceTargets(reg, targets, marked)
+	if reg != nil {
+		reg.enqueue(pending)
+	}
+}
+
+// enqueue replaces the queue. The caller holds loads.
+func (reg *Registration) enqueue(pending []jvm.Process) {
+	reg.pending = pending
+	select {
+	case reg.queued <- struct{}{}:
+	default:
+	}
 }
 
 // describe decides what to show for a listed JVM and what may happen to it.
-func (c *Collector) describe(p jvm.Process, marked bool, attempt protocol.AttachResult) targetState {
+func (h *Host) describe(reg *Registration, p jvm.Process, marked bool, attempt protocol.AttachResult) targetState {
+	if reg == nil {
+		return unmonitored(p, marked || jvm.HasAgentThread(h.sys.ProcDir, p.PID))
+	}
 	t := targetState{
 		Process:     p,
 		MayBeLoaded: marked || attempt.Status == statusAttaching || attempt.Status == protocol.Attached,
@@ -57,20 +83,20 @@ func (c *Collector) describe(p jvm.Process, marked bool, attempt protocol.Attach
 		attempt = protocol.AttachResult{}
 	}
 	switch {
-	case !c.selects(p):
+	case !reg.selects(p.Application):
 		t.Status, t.Detail = statusExcluded, detailExcluded
 	case !p.Eligible:
 		t.Status, t.Detail = statusUnsupported, p.Reason
 	case attempt.Status == statusAttaching:
 		t.Status, t.Detail = attempt.Status, attempt.Detail
-	case !marked && (attempt.Status == protocol.Attached || jvm.HasAgentThread(c.procDir, p.PID)):
+	case !marked && (attempt.Status == protocol.Attached || jvm.HasAgentThread(h.sys.ProcDir, p.PID)):
 		// Somebody removed the marker, and the receiver accepts only marked JVMs.
 		t.Status, t.Detail, t.MayBeLoaded = protocol.Unknown, detailPriorLoad, true
 	case attempt.Status != "":
 		t.Status, t.Detail = attempt.Status, attempt.Detail
 	case !marked:
 		t.Status = statusQueued
-	case jvm.HasAgentThread(c.procDir, p.PID):
+	case jvm.HasAgentThread(h.sys.ProcDir, p.PID):
 		t.Status = protocol.Attached
 	default:
 		// An earlier version loaded the agent, or the load never finished.
@@ -82,14 +108,18 @@ func (c *Collector) describe(p jvm.Process, marked bool, attempt protocol.Attach
 // replaceTargets shows the listed JVMs and ends every admission that they do not
 // confirm. A marked JVM missing from the list may still be running, so it keeps
 // its admission.
-func (c *Collector) replaceTargets(targets map[procfs.ID]targetState, marked []procfs.ID) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (h *Host) replaceTargets(reg *Registration, targets map[procfs.ID]targetState, marked []procfs.ID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.registration != reg {
+		// The change has requested another list.
+		return
+	}
 	for _, id := range marked {
 		if _, listed := targets[id]; listed {
 			continue
 		}
-		known, ok := c.targets[id]
+		known, ok := h.targets[id]
 		if !ok {
 			known.Process = jvm.Process{
 				ID:          id,
@@ -97,21 +127,27 @@ func (c *Collector) replaceTargets(targets map[procfs.ID]targetState, marked []p
 			}
 		}
 		known.Status, known.Detail, known.MayBeLoaded = statusUnverified, detailMissing, true
-		if !c.selects(known.Process) {
+		switch {
+		case reg == nil:
+			known = unmonitored(known.Process, true)
+		case !reg.selects(known.Application):
 			known.Status, known.Detail = statusExcluded, detailExcluded
 		}
 		targets[id] = known
 	}
+	h.targets = targets
+	if reg == nil {
+		return
+	}
 	for id, t := range targets {
 		if t.collectable() && t.Status != statusUnverified {
-			c.ingress.Restore(id.String(), t.Application)
+			reg.ingress.Restore(id.String(), t.Application)
 		}
 	}
-	for _, instance := range c.ingress.Instances() {
+	for _, instance := range reg.ingress.Instances() {
 		id, _ := procfs.ParseID(instance)
 		if t, ok := targets[id]; !ok || !t.collectable() {
-			c.revoke(id)
+			reg.revoke(instance)
 		}
 	}
-	c.targets = targets
 }

@@ -119,6 +119,13 @@ func (d *testDaemon) wait(t *testing.T, pattern string) []string {
 
 func (d *testDaemon) request(t *testing.T, id, command string, status int, payload ...string) string {
 	t.Helper()
+	code, body := d.call(t, id, command, payload...)
+	require.Equal(t, fmt.Sprint(status), code, body)
+	return body
+}
+
+func (d *testDaemon) call(t *testing.T, id, command string, payload ...string) (status, body string) {
+	t.Helper()
 	var err error
 	if len(payload) == 0 {
 		_, err = fmt.Fprintf(d.in, "FUNCTION %s 5 %q 0xFFFF \"user=test\"\n", id, command)
@@ -127,8 +134,7 @@ func (d *testDaemon) request(t *testing.T, id, command string, status int, paylo
 	}
 	require.NoError(t, err)
 	res := d.wait(t, "(?s)FUNCTION_RESULT_BEGIN "+id+" ([^ ]+) [^\n]*\n(.*?)FUNCTION_RESULT_END")
-	require.Equal(t, fmt.Sprint(status), res[1], res[2])
-	return strings.TrimSpace(res[2])
+	return res[1], strings.TrimSpace(res[2])
 }
 
 func TestDaemonRequiresRestore(t *testing.T) {
@@ -146,6 +152,23 @@ func TestDaemonLoadsStockConfigWithAgentLogLevel(t *testing.T) {
 			return strings.Contains(d.stderr.String(), line)
 		}, 5*time.Second, 10*time.Millisecond, "waiting for log line %q", line)
 	}
+}
+
+func TestDaemonPluginSwitches(t *testing.T) {
+	launch := func(config string) *testDaemon {
+		t.Helper()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), []byte(config), 0600))
+		return launchDaemon(t, os.Args[0], "1", false, "NETDATA_USER_CONFIG_DIR="+dir)
+	}
+	launch("enabled: no\n").wait(t, "DISABLE\n")
+
+	// The Function doesn't need the job.
+	d := launch("enabled: yes\nmodules:\n  java: no\n")
+	d.wait(t, `FUNCTION GLOBAL "java:applications" `)
+	status, answer := d.call(t, "data", "java:applications")
+	require.Contains(t, []string{"200", "503"}, status, answer)
+	require.NotContains(t, d.out.String(), "CONFIG "+jobID)
 }
 
 func TestDaemonStockJob(t *testing.T) {
@@ -167,9 +190,15 @@ func TestDaemonStockJob(t *testing.T) {
 	require.JSONEq(t, off, d.request(t, "after", job+"get restore-v1 "+gen+" 4", 200))
 	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
 	require.NotContains(t, info, `"data"`)
-	table := d.request(t, "data", "java:applications", 200)
-	require.Contains(t, table, `"columns"`)
-	require.Contains(t, table, `"data":[]`)
+	// The answer depends on this host. It is a table of its JVMs or the reason why there is none.
+	status, answer := d.call(t, "data", "java:applications")
+	if status == "200" {
+		require.Contains(t, answer, `"columns"`)
+		require.Contains(t, answer, `"data":[`)
+	} else {
+		require.Equal(t, "503", status)
+		require.Contains(t, answer, `"errorMessage":"`)
+	}
 	d.request(t, "post", "java:applications", 400, "")
 }
 
@@ -219,7 +248,7 @@ func TestDaemonPreviewRoundTripsInclude(t *testing.T) {
 	payload, err := json.Marshal(want)
 	require.NoError(t, err)
 	preview := d.request(t, "include", job+"userconfig java", 200, string(payload))
-	creator := java.Creator()
+	creator := java.Creator(nil)
 	require.NoError(t, creator.InputValidator.ValidateFile([]byte(preview)))
 	var file struct {
 		Jobs []java.Config `yaml:"jobs"`

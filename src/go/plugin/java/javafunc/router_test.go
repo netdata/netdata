@@ -26,7 +26,7 @@ func (f *fixture) Applications() ([]Application, error) {
 }
 
 func TestRegistration(t *testing.T) {
-	methods := Methods()
+	methods := methods()
 	require.Len(t, methods, 1)
 	require.Equal(t, "java:applications", funcapi.FunctionName("java", methods[0]))
 	require.True(t, methods[0].RequireCloud)
@@ -63,7 +63,7 @@ func TestReadOnlyProtocol(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := &fixture{}
 			args := strings.Fields(test.command)
-			response := NewRouter(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+			response := newRouter(source).HandleRaw(t.Context(), funcapi.RawMethodRequest{
 				Method:      args[0],
 				Args:        args[1:],
 				Permissions: test.access,
@@ -100,7 +100,7 @@ func TestReadOnlyProtocol(t *testing.T) {
 
 func TestRejectPayloadBeforeRefresh(t *testing.T) {
 	source := &fixture{}
-	handler := NewRouter(source)
+	handler := newRouter(source)
 	req := funcapi.RawMethodRequest{Method: "applications", Permissions: "0x0013", HasPayload: true}
 	for _, body := range [][]byte{nil, []byte(`{"last":200}`)} {
 		req.Payload = body
@@ -114,7 +114,7 @@ func TestRejectPayloadBeforeRefresh(t *testing.T) {
 }
 
 func TestUnavailableHost(t *testing.T) {
-	response := NewRouter(&fixture{err: errors.New("hidden processes")}).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+	response := newRouter(&fixture{err: errors.New("hidden processes")}).HandleRaw(t.Context(), funcapi.RawMethodRequest{
 		Method:      "applications",
 		Permissions: "0x13",
 	})
@@ -124,7 +124,7 @@ func TestUnavailableHost(t *testing.T) {
 
 func functionSchema(t *testing.T) *jsonschema.Schema {
 	t.Helper()
-	raw, err := os.ReadFile("../../../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
+	raw, err := os.ReadFile("../../../../plugins.d/FUNCTION_UI_SCHEMA.json")
 	require.NoError(t, err)
 	var doc any
 	require.NoError(t, json.Unmarshal(raw, &doc))

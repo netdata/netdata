@@ -6,21 +6,12 @@ package java
 import (
 	"context"
 	_ "embed"
-	"net"
-	"sync"
-	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/matcher"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/peercred"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/javafunc"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 )
 
 //go:embed "config_schema.json"
@@ -29,71 +20,48 @@ var configSchema string
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-// Creator registers the collector.
-func Creator() collectorapi.Creator {
+// Creator registers the collector. Creating a job does not touch the host part.
+func Creator(h *host.Host) collectorapi.Creator {
 	return collectorapi.Creator{
+		Defaults: collectorapi.Defaults{
+			// Another program can hold the receiver's port for a while.
+			AutoDetectionRetry: 60,
+		},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
 		StoreFirst:      true,
 		UseTickTime:     true,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New(h) },
 		Config:          func() any { return defaultConfig() },
 		JobConfigSchema: configSchema,
 		InputValidator:  configInput{},
-		SharedFunctions: javafunc.Methods,
-		MethodHandler:   javaFunctionHandler,
 	}
 }
 
-func New() *Collector {
+func New(h *host.Host) *Collector {
 	store := metrix.NewCollectorStore()
 
-	c := &Collector{
-		Config:        *defaultConfig(),
-		included:      matcher.TRUE(),
-		store:         store,
-		now:           time.Now,
-		attach:        attachWithHelper,
-		newPeerLookup: peercred.New,
-		listen:        listenReserved,
-		isTerminal:    terminal.IsTerminal,
-		procDir:       procfs.Root,
-		markerDir:     marker.Dir,
-		listInterval:  time.Minute,
-		metrics:       newCollectorMetrics(store),
-		ingress:       ingest.New(),
-		targets:       make(map[procfs.ID]targetState),
+	return &Collector{
+		Config:     *defaultConfig(),
+		included:   matcher.TRUE(),
+		store:      store,
+		metrics:    newCollectorMetrics(store),
+		host:       h,
+		isTerminal: terminal.IsTerminal,
 	}
-	c.funcRouter = javafunc.NewRouter(functionDeps{
-		collector: c,
-	})
-	return c
 }
 
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	included   matcher.Matcher
-	store      metrix.CollectorStore
-	funcRouter funcapi.MethodHandler
+	included matcher.Matcher
+	store    metrix.CollectorStore
+	metrics  *collectorMetrics
 
-	now           func() time.Time
-	attach        func(context.Context, protocol.AttachRequest) protocol.AttachResult
-	newPeerLookup func() (peercred.Lookup, error)
-	listen        func(network, address string) (net.Listener, error)
-	isTerminal    func() bool
-	procDir       string
-	markerDir     string
-	listInterval  time.Duration
-
-	// Admission, removal, new observations and the displayed state share one
-	// commit boundary. mu guards everything below.
-	mu      sync.Mutex
-	metrics *collectorMetrics
-	ingress *ingest.Store
-	targets map[procfs.ID]targetState
-	// listErr is the reason why targets are not up to date.
-	listErr error
+	host       *host.Host
+	isTerminal func() bool
+	// registration is set before the job is ready, and only with the opt-in.
+	registration *host.Registration
 }
 
 func (c *Collector) Configuration() any { return c.Config }
@@ -116,7 +84,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(
 
 func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }
 
-func (c *Collector) Cleanup(ctx context.Context) { c.funcRouter.Cleanup(ctx) }
+func (c *Collector) Cleanup(context.Context) {}
 
 func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 

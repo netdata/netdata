@@ -15,14 +15,15 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 )
 
 func TestIntervalCharts(t *testing.T) {
-	c := New()
-	id, ok := procfs.ParseID(testInstance)
-	require.True(t, ok)
-	c.ingress.Admit(testInstance, testApplication)
+	c := New(nil)
+	ingress := ingest.New()
+	ingress.Admit(testInstance, testApplication)
 	export := readExport(t)
 	now := time.Unix(1791540100, 0)
 	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
@@ -39,7 +40,7 @@ func TestIntervalCharts(t *testing.T) {
 		t.Helper()
 		clear(gaps)
 		cycle.BeginCycle()
-		c.metrics.writeCycle(c.ingress.Collect(now, sourceMaxAge))
+		c.metrics.writeCycle(ingress.Collect(now, host.SourceMaxAge))
 		require.NoError(t, cycle.CommitCycleSuccess())
 		plan, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 		require.NoError(t, err)
@@ -81,10 +82,14 @@ func TestIntervalCharts(t *testing.T) {
 		require.NoError(t, plan.Commit())
 		return updates
 	}
+	revoke := func() {
+		ingress.Remove(testInstance)
+		c.metrics.forget([]string{testInstance})
+	}
 	send := func() {
 		t.Helper()
-		stampExport(export, now)
-		_, err := c.ingress.Ingest(testInstance, export, now)
+		fakehost.StampExport(export, now)
+		_, err := ingress.Ingest(testInstance, export, now)
 		require.NoError(t, err)
 	}
 
@@ -165,7 +170,7 @@ func TestIntervalCharts(t *testing.T) {
 		assert.Empty(t, tick())
 		assert.Len(t, gaps, 7, "interpolation is possible even after a long outage")
 	}
-	c.revoke(id)
+	revoke()
 	for range 12 {
 		now = now.Add(time.Second)
 		assert.Empty(t, tick())
@@ -176,7 +181,7 @@ func TestIntervalCharts(t *testing.T) {
 	assert.Zero(t, count, "retired series leave the store")
 
 	// On reconnection there is an observed pool snapshot but no HTTP rate.
-	c.ingress.Admit(testInstance, testApplication)
+	ingress.Admit(testInstance, testApplication)
 	send()
 	assert.Len(t, tick(), 3)
 	// With valid HTTP-only exports the last closed pool must retire, even
@@ -208,9 +213,9 @@ func TestIntervalCharts(t *testing.T) {
 	now = now.Add(time.Second)
 	send()
 	assert.Equal(t, expected["java.pool_connections"], tick()["java.pool_connections"])
-	c.revoke(id)
+	revoke()
 	// Simulate re-admission to the same charts after a policy exclusion.
-	c.ingress.Restore(testInstance, testApplication)
+	ingress.Restore(testInstance, testApplication)
 	now = now.Add(8 * time.Second)
 	send()
 	assert.Empty(t, tick())
@@ -224,11 +229,12 @@ func TestIntervalCharts(t *testing.T) {
 }
 
 func TestIndependentProducerCharts(t *testing.T) {
-	c := New()
+	c := New(nil)
+	ingress := ingest.New()
 	export := readExport(t)
 	now := time.Unix(1791540100, 0)
 	for _, instance := range []string{"broken", "healthy", "replacement"} {
-		c.ingress.Admit(instance, testApplication)
+		ingress.Admit(instance, testApplication)
 		payload := proto.CloneOf(export)
 		resource := payload.ResourceMetrics[0]
 		resource.ScopeMetrics = resource.ScopeMetrics[:1]
@@ -241,8 +247,8 @@ func TestIndependentProducerCharts(t *testing.T) {
 				continue
 			}
 			at := now.Add(time.Duration(i) * time.Second)
-			stampExport(payload, at)
-			_, err := c.ingress.Ingest(instance, payload, at)
+			fakehost.StampExport(payload, at)
+			_, err := ingress.Ingest(instance, payload, at)
 			if instance == "broken" {
 				require.Error(t, err)
 			} else {
@@ -254,7 +260,7 @@ func TestIndependentProducerCharts(t *testing.T) {
 	require.True(t, ok)
 	cycle := managed.CycleController()
 	cycle.BeginCycle()
-	apps := c.ingress.Collect(now.Add(time.Second), sourceMaxAge)
+	apps := ingress.Collect(now.Add(time.Second), host.SourceMaxAge)
 	require.Len(t, apps, 1)
 	assert.Equal(t, "healthy", apps[0].Instance)
 	c.metrics.writeCycle(apps)

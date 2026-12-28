@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package java
+package host
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 )
 
@@ -69,29 +70,28 @@ func TestListenerSharesConnectionsBetweenAccounts(t *testing.T) {
 // Many accounts together must not take the places of the monitored JVMs. No list
 // has run yet.
 func TestReceiverHasRoomOnlyForMonitoredAccounts(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	other := fakeproc.JVM(fakeproc.PID+1, testAccount+1, testApplication)
-	h.proc.Add(other)
-	exited := fakeproc.JVM(fakeproc.PID+2, testAccount+2, testApplication)
-	h.mark(exited.ID)
-	c := h.collector()
-	assert.True(t, c.ownsMarkedJVM(testAccount))
-	assert.False(t, c.ownsMarkedJVM(testAccount+1), "a JVM without marker")
-	assert.False(t, c.ownsMarkedJVM(testAccount+2), "an exited JVM")
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	other := fakeproc.JVM(fakeproc.PID+1, fakehost.Account+1, fakehost.Application)
+	f.Proc.Add(other)
+	exited := fakeproc.JVM(fakeproc.PID+2, fakehost.Account+2, fakehost.Application)
+	f.Mark(exited.ID)
+	assert.True(t, h.ownsMarkedJVM(fakehost.Account))
+	assert.False(t, h.ownsMarkedJVM(fakehost.Account+1), "a JVM without marker")
+	assert.False(t, h.ownsMarkedJVM(fakehost.Account+2), "an exited JVM")
 
-	h.mark(other.ID)
-	assert.True(t, c.ownsMarkedJVM(testAccount+1))
-	c.markerDir = h.proc.Dir + "/uptime"
-	assert.False(t, c.ownsMarkedJVM(testAccount), "unreadable markers")
+	f.Mark(other.ID)
+	assert.True(t, h.ownsMarkedJVM(fakehost.Account+1))
+	h.sys.MarkerDir = f.Proc.Dir + "/uptime"
+	assert.False(t, h.ownsMarkedJVM(fakehost.Account), "unreadable markers")
 }
 
 func TestRunClosesConnectionsOfOtherAccounts(t *testing.T) {
-	h := newHost(t)
-	h.load(h.jvm.ID)
-	h.account = testAccount + 1
-	h.start()
-	conn, err := net.Dial("tcp4", h.address)
+	f, h := newHost(t)
+	f.Load(f.JVM.ID)
+	f.Account = fakehost.Account + 1
+	register(t, h, everything)
+	conn, err := net.Dial("tcp4", f.Address())
 	require.NoError(t, err)
 	defer conn.Close()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
@@ -108,7 +108,7 @@ func TestListenerClosesRefusedConnections(t *testing.T) {
 	listener := newAccountListener(inner, func(*net.TCPConn) (uint32, error) {
 		err := refusals[0]
 		refusals = refusals[1:]
-		return testAccount, err
+		return fakehost.Account, err
 	}, func(uint32) bool { return true })
 	defer listener.Close()
 	var clients []net.Conn

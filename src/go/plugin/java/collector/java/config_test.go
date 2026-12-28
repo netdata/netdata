@@ -16,7 +16,7 @@ import (
 )
 
 func TestJavaJobDefaultsAndChecks(t *testing.T) {
-	creator := Creator()
+	creator := Creator(nil)
 	stock, err := os.ReadFile("../../config/java/java.conf")
 	require.NoError(t, err)
 	require.NoError(t, creator.InputValidator.ValidateFile(stock))
@@ -55,20 +55,13 @@ func TestIncludeSelectsApplications(t *testing.T) {
 		"first match wins": {include: "* !billing*.jar", selected: []string{"billing-1.2.jar"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := New()
-			c.Include = test.include
-			require.NoError(t, c.Init(t.Context()))
-			for _, application := range append(test.selected, test.skipped...) {
-				p := jvm.Process{Application: application}
-				assert.False(t, c.selects(p), "%s without the opt-in", application)
-			}
-
-			c.LiveInstrumentation = true
+			included, err := parseInclude(test.include)
+			require.NoError(t, err)
 			for _, application := range test.selected {
-				assert.True(t, c.selects(jvm.Process{Application: application}), application)
+				assert.True(t, included.MatchString(application), application)
 			}
 			for _, application := range test.skipped {
-				assert.False(t, c.selects(jvm.Process{Application: application}), application)
+				assert.False(t, included.MatchString(application), application)
 			}
 		})
 	}

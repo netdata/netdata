@@ -19,7 +19,7 @@ The private bundle lives under `usr/share/netdata/java`.
 The source installer must run as root to set up privileges. It grants `java.plugin` the file capability
 `cap_net_bind_service=p`, which needs `setcap` from the `libcap` tools. The plugin receives the exports on the reserved
 port 338 of `127.0.0.1`, so that no ordinary account can open it while Netdata is stopped. Without the capability, the
-plugin starts but an enabled job fails.
+plugin starts and lists JVMs, but a job with live instrumentation on fails.
 
 Use a root-owned installation prefix. The helper and every directory above it must be free of symlinks and group or other
 write access.
@@ -57,8 +57,8 @@ following.
 - Run `python3 packaging/installer/tests/test_java_delivery.py -v` on Linux. Verify a fresh source installation leaves
   monitoring off. Repeat live monitoring tests with isolated applications.
 - Replace `java.plugin` with a copy of the same version during collection. A copy loses the file capability, so grant it
-  again with `setcap cap_net_bind_service=p`. Check that restarting Netdata restores application metrics without a
-  second agent load in the running JVM.
+  again with `setcap cap_net_bind_service=p java.plugin`. Check that restarting Netdata restores application metrics
+  without a second agent load in the running JVM.
 
 ## Running the standalone Java tests
 

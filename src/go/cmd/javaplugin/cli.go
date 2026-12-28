@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 )
 
 const usage = `java.plugin monitors local Java applications for Netdata.
@@ -47,7 +47,7 @@ func parseCommand(args []string) command {
 }
 
 func printStatus() error {
-	pids, err := java.LoadedPIDs(context.Background())
+	pids, err := host.LoadedPIDs(context.Background())
 	if err != nil {
 		return err
 	}

@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 )
 
 type collectorMetrics struct {
@@ -18,6 +18,13 @@ type collectorMetrics struct {
 	durationFields int
 	// observed is keyed by JVM instance.
 	observed map[string]*observedSignals
+}
+
+// forget ends the charts of JVMs that are not monitored anymore.
+func (m *collectorMetrics) forget(instances []string) {
+	for _, instance := range instances {
+		delete(m.observed, instance)
+	}
 }
 
 // observedSignals remembers which charts of a JVM exist, never previously
