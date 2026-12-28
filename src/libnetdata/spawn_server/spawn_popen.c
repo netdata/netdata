@@ -187,7 +187,7 @@ POPEN_INSTANCE *spawn_popen_run(const char *cmd) {
         char *cmd_copy = callocz(len + 1, sizeof(char));
         memcpy(cmd_copy, cmd, len + 1);
         char *words[102];
-        size_t num_words = quoted_strings_splitter(cmd_copy, words, 101, isspace_map_pluginsd);
+        size_t num_words = quoted_strings_splitter_whitespace(cmd_copy, words, 101);
         if (num_words > 100) {
             nd_log(NDLS_COLLECTORS, NDLP_ERR, "SPAWN: command has too many arguments");
             freez(cmd_copy);

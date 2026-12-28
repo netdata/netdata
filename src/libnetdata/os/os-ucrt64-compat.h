@@ -280,6 +280,15 @@ static inline int nd_getsockopt(int s, int l, int o, char *v, socklen_t *vl) {
     return getsockopt(s, l, o, v, (int *)vl);
 }
 static inline int nd_setsockopt(int s, int l, int o, const char *v, socklen_t vl) {
+    // POSIX timeouts are a struct timeval, Winsock takes a DWORD in milliseconds (0 = no timeout on both)
+    if (l == SOL_SOCKET && (o == SO_SNDTIMEO || o == SO_RCVTIMEO) && v && vl == (socklen_t)sizeof(struct timeval)) {
+        struct timeval tv;
+        memcpy(&tv, v, sizeof(tv));
+        unsigned long long ms = (unsigned long long)tv.tv_sec * 1000ULL + ((unsigned long long)tv.tv_usec + 999ULL) / 1000ULL;
+        DWORD timeout_ms = ms > 0x7fffffffULL ? 0x7fffffffUL : (DWORD)ms;
+        return setsockopt(s, l, o, (const char *)&timeout_ms, (int)sizeof(timeout_ms));
+    }
+
     return setsockopt(s, l, o, v, (int)vl);
 }
 #define getsockopt(s, l, o, v, vl) nd_getsockopt((s), (l), (o), (char *)(v), (vl))
@@ -895,9 +904,10 @@ static inline int fsync(int fd) {
 int fchmod(int fd, int mode);
 
 // ── unsetenv() ── POSIX env removal, absent from UCRT64 headers ──────────────
-// SetEnvironmentVariableA with NULL removes the variable from the process env.
+// _putenv_s() with an empty value removes it from both the CRT and the process environment;
+// SetEnvironmentVariableA() alone leaves getenv() returning the old value.
 static inline int unsetenv(const char *name) {
-    return SetEnvironmentVariableA(name, NULL) ? 0 : -1;
+    return _putenv_s(name, "") == 0 ? 0 : -1;
 }
 
 // ── SHUT_RDWR ── POSIX shutdown(2) direction, absent from UCRT64 ────────────

@@ -279,21 +279,23 @@ static bool etw_entry_process(struct etw_queue_entry *e) {
             fprintf(stderr, "Netdata ETW EventWrite failed: %lu (further status details suppressed for 60s)\n",
                     (unsigned long)status);
 
-        const wchar_t *message = etw_entry_field(e, NDF_MESSAGE);
-        size_t message_len = etw_wcslen_bounded(message, BIG_WIDE_BUFFERS_SIZE);
-        if (message_len > 0 && message_len <= INT_MAX) {
-            int utf8_size = WideCharToMultiByte(CP_UTF8, 0, message, (int)message_len,
-                                                NULL, 0, NULL, NULL);
-            if (utf8_size > 0) {
-                char *utf8 = malloc((size_t)utf8_size + 1);
-                if (utf8 && WideCharToMultiByte(CP_UTF8, 0, message, (int)message_len,
-                                        utf8, utf8_size, NULL, NULL) > 0) {
-                    utf8[utf8_size] = '\0';
-                    fprintf(stderr, "Netdata ETW message fallback: %s\n", utf8);
-                }
-                free(utf8);
+        // the single writer thread owns this buffer; UTF-8 needs up to 3 bytes per wchar_t
+        static char utf8[BIG_WIDE_BUFFERS_SIZE * 3 + 1];
+        fputs("Netdata ETW fallback:", stderr);
+        for(size_t i = 1; i < _NDF_MAX; i++) {
+            const wchar_t *field = etw_entry_field(e, i);
+            const char *key = thread_log_fields[i].logfmt;
+            size_t len = etw_wcslen_bounded(field, etw_entry_field_capacity(i));
+            if(!key || !len)
+                continue;
+
+            int bytes = WideCharToMultiByte(CP_UTF8, 0, field, (int)len, utf8, (int)sizeof(utf8) - 1, NULL, NULL);
+            if(bytes > 0) {
+                utf8[bytes] = '\0';
+                fprintf(stderr, " %s=\"%s\"", key, utf8);
             }
         }
+        fputc('\n', stderr);
         return false;
     }
 
