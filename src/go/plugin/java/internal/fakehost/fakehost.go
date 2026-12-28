@@ -107,6 +107,12 @@ func (h *Host) Attach(_ context.Context, req protocol.AttachRequest) protocol.At
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, req)
+	if procfs.Exited(h.Proc.Dir, req.ID()) {
+		return protocol.AttachResult{
+			Status: protocol.Blocked,
+			Detail: "the process has exited",
+		}
+	}
 	if h.Outcome != protocol.Blocked {
 		h.Load(req.ID())
 	}

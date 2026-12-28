@@ -27,7 +27,7 @@ func TestJobStartedByAUserRegistersNothing(t *testing.T) {
 }
 
 func TestJobFailsWhenTheHostPartHasEnded(t *testing.T) {
-	h := host.New(newTestSystem(fakehost.New(t)))
+	h := newTestHost(newTestSystem(fakehost.New(t)))
 	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))
 	err := c.Run(t.Context(), func() {
@@ -50,7 +50,7 @@ func TestChartsEndWithTheJVM(t *testing.T) {
 	f.Load(f.JVM.ID)
 	sys := newTestSystem(f)
 	sys.Interval = 5 * time.Millisecond
-	h := host.New(sys)
+	h := newTestHost(sys)
 	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))
 	ctx, cancel := context.WithCancel(t.Context())

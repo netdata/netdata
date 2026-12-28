@@ -8,13 +8,15 @@ The integration page is not published while only source builds include the plugi
 `src/go/plugin/java/collector` to `integrations/_common.py` and `integrations/gen_docs_integrations.py`.
 Passive JVM monitoring in `apps.plugin` runs independently.
 
-## The host part and the jobs
+## The host part, the discovery and the jobs
 
-[The plugin command](../../cmd/javaplugin/main.go) runs two parts through the [Go Agent](../agent/README.md).
+[The plugin command](../../cmd/javaplugin/main.go) runs three parts through the [Go Agent](../agent/README.md).
 
 - The [host part](host/host.go) owns what exists once per host: the list of JVMs, the [receiver](host/port.go), the
   agent loads with their limit and the data of the Java applications Function. It is a service that runs as long as the
   plugin and knows no charts.
+- The [discovery](jvmsd/) takes every list from the host part and decides which applications have a job. The
+  [service discovery](../agent/discovery/sd/) of the Go Agent creates the jobs from its rule.
 - A Java job is a [V2 collector](collector/java/) that monitors one application. It owns the settings, the metrics and
   the charts. While it runs, it holds a [registration](host/registration.go) with the host part. The load attempts, the
   accepted JVMs and their exports belong to the registration and end with it.
@@ -32,7 +34,8 @@ application. A JVM without a known JAR never matches a job.
 
 The job name follows from these values: `<application>@<service>` or `<application>@~<account>`. A job with another name
 is refused. Applications whose values differ only in characters that a job name cannot hold, such as `a.b` and `a_b`,
-share one name, so only one of them can have a job.
+share one name, so only one of them can have a job. The Agent saves an edited job in a file with its name, so the end of
+a very long name is replaced with a hash.
 
 `load` decides what a job does.
 
@@ -43,25 +46,67 @@ share one name, so only one of them can have a job.
 
 Loading can stall requests for a second or longer. Each JVM with the agent uses additional memory and CPU.
 
+## Discovery
+
+The stock [rule](config/java/sd/jvm.conf) creates one job with `load: never` for each application. This needs no root,
+opens no port and loads nothing.
+
+- An application gets its job when one of its JVMs has been running for a minute. Short-lived tools of a build server
+  get none.
+- It keeps the job for 10 minutes after its last JVM has ended, so a deployment changes neither the job nor its charts.
+  A list that fails changes nothing.
+- Netdata creates jobs for at most 100 applications of one account, because any account can start processes that look
+  like Java applications. Those that have a job keep it. The log names the ID of an account that reaches the limit.
+- JVMs of root or the root group, in another PID namespace, with mixed credentials or without a known JAR get no job.
+- An application whose launch rules out the agent gets one, because a restart can change that.
+
+The rule belongs to a pipeline named `jvm`. The [tracker](jvmsd/applications.go) that decides about ages, ends and
+limits belongs to the plugin, not to the pipeline. Each edit of the rule starts a new pipeline, and an application that
+is just being deployed must not lose its job because of that. A pipeline sends a target only for the name, service and
+account of an application, so nothing about single JVMs ever replaces a job.
+
 ## Configuring the jobs
 
-Add a job in **Dynamic Configuration**, or copy the [stock configuration](config/java/java.conf) to `java/java.conf` in
-the Agent configuration directory. It contains only commented examples. The **Details** column of the Java applications
-table gives the job name and the values for an application without a job.
+To monitor one application, edit its job in **Dynamic Configuration** and set `load` to `runtime`. The edit is saved
+under the name of the job. It survives new versions, restarts and the end of the application.
+
+To monitor all applications with exceptions, edit the pipeline `jvm` in the service discovery of the plugin, or copy
+the stock file to `java/sd/jvm.conf` in the Agent configuration directory. Replace the last value of the rule:
+
+```text
+"load" (glob .Application "billing*" "ledger" | ternary "never" "runtime")
+```
+
+This also covers applications that start later and that nobody has seen yet. The exceptions also apply to new versions.
+Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule.
+
+A job from [`java/java.conf`](config/java/java.conf) replaces the discovered job of the same application. This file
+contains only commented examples. To create no jobs, disable the pipeline or set `disabled: yes` in its file. Jobs from
+files and from the UI stay.
+
+A removed edit doesn't bring the discovered job back at once
+([#23302](https://github.com/netdata/netdata/issues/23302)). It returns after a restart of Netdata, or when the
+application has been gone for 10 minutes and starts again. To keep a job without the agent, set `load` to `never`
+instead of removing the edit.
 
 The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its module. `enabled: no` stops everything.
-`java: no` below `modules` removes only the jobs. The host part keeps listing JVMs, and the Function keeps showing them.
+`java: no` below `modules` removes the jobs and the discovery. The host part keeps listing JVMs, and the Function keeps
+showing them.
+
+The **Details** column of the Java applications table tells why an application has no running job and what to do.
 
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file and replaces the whole
 job. The plugin requires an Agent that restores saved choices before starting a job.
 
 Test checks settings without contacting JVMs. Configuration preview only converts them to YAML, also when a job would
-refuse them. Enable and Restart reuse the current settings.
+refuse them. Enable and Restart reuse the current settings. Test of the pipeline lists the JVMs once and tells why that
+fails.
 
 ## From a running JVM to charts
 
 1. The host part lists the JVMs when the plugin starts and every minute. [Listing](internal/jvm/) needs no privileges.
-   It [reconciles](host/reconcile.go) every list with the [load markers](internal/marker/) and the registrations.
+   It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
+   [load markers](internal/marker/) and the registrations.
 2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: runtime`
    opens the receiver on a port that only privileged processes can open. The [control loop](host/control.go)
    [dispatches](host/dispatch.go) one attachment at a time for all jobs.
@@ -128,7 +173,7 @@ independently of the jobs. The helper checks the bundle and target and runs the 
 
 ## Stopping monitoring
 
-Change the job to `load: never`, disable it or remove it. Each of these stops new loads for the application and refuses
+Change the job to `load: never` or disable it. Each of these stops new loads for the application and refuses
 its exports. A load already handed to a JVM may finish. Restart affected applications to unload the Java agent. Until
 then, the agent tries to export every second. It writes nothing to the application's output. Only the JVM itself can
 write a few warnings there, once, when the agent is loaded.

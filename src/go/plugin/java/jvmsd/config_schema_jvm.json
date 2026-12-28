@@ -1,0 +1,91 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Java application discovery",
+    "description": "Creates one monitoring job for each Java application of this host.",
+    "type": "object",
+    "properties": {
+      "discoverer": {
+        "title": "Discoverer",
+        "description": "Where the applications come from.",
+        "type": "object",
+        "properties": {
+          "jvm": {
+            "title": "Running JVMs",
+            "description": "Applications that run on this host as `java -jar <name>.jar`. There is nothing to set.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "jvm"
+        ]
+      },
+      "services": {
+        "title": "Rules",
+        "description": "Every rule that matches an application creates its job. One rule is enough for all applications.",
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "title": "Rule",
+          "type": "object",
+          "properties": {
+            "id": {
+              "title": "Rule ID",
+              "description": "Unique name of the rule for the logs.",
+              "type": "string"
+            },
+            "match": {
+              "title": "Match expression",
+              "description": "Go template that returns `true` for the applications of this rule.",
+              "type": "string"
+            },
+            "config_template": {
+              "title": "Config template",
+              "description": "Go template that creates the job. Only the value of `load` is a choice, `never` or `runtime`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "match",
+            "config_template"
+          ]
+        }
+      }
+    },
+    "required": [
+      "discoverer",
+      "services"
+    ]
+  },
+  "uiSchema": {
+    "discoverer": {
+      "jvm": {
+        "ui:help": "- An application gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has ended.\n- Netdata creates jobs for at most 100 applications of one account.\n- JVMs of root, in containers and with other launch commands get no job. The **Java applications** table shows them with the reason in the **Details** column."
+      }
+    },
+    "services": {
+      "ui:descriptionPosition": "top",
+      "ui:listFlavour": "list",
+      "ui:help": "A changed rule changes all jobs that nobody has edited. An edited job keeps its settings.",
+      "items": {
+        "id": {
+          "ui:placeholder": "application"
+        },
+        "match": {
+          "ui:widget": "textarea",
+          "ui:placeholder": "{{ true }}",
+          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.Application` | JAR file name without version and `.jar` |\n| `.Service` | systemd service that runs the application, without `.service` and instance |\n| `.Account` | Account that runs the application outside a systemd service |\n| `.Name` | The only name that the job can have |\n\n**Functions:** eq, ne, glob, regexp, and, or, not\n\nAn application that no rule matches has no job. To keep a job without loading the agent, match the application and set `load` to `never`."
+        },
+        "config_template": {
+          "ui:widget": "textarea",
+          "ui:options": {
+            "rows": 4
+          },
+          "ui:placeholder": "{{ job \"module\" \"java\" \"name\" .Name \"application\" .Application \"service\" .Service\n       \"account\" .Account \"load\" \"never\" }}",
+          "ui:help": "With `\"load\" \"never\"`, Netdata loads nothing. You opt in by editing the job of an application.\n\nTo load the agent into all applications except some, replace the last value:\n\n```\n\"load\" (glob .Application \"billing*\" \"ledger\" | ternary \"never\" \"runtime\")\n```\n\nThis includes applications that start later and that nobody has seen yet. The exceptions also apply to new versions.\n\nKeep the `job` function and the other fields as they are. Applications choose their names themselves, and `job` handles every character in them safely."
+        }
+      }
+    }
+  }
+}

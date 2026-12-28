@@ -22,7 +22,7 @@ import (
 func TestStateOfAJVM(t *testing.T) {
 	const (
 		root      = "Root-owned JVMs are unsupported"
-		noJob     = `No running job. To monitor the application, add or enable the job checkout@checkout with application "checkout", service "checkout" and load "runtime".`
+		noJob     = `no job for checkout@checkout, held by ""`
 		neverRuns = detailNever
 	)
 	outcome := func(status string) protocol.AttachResult {
@@ -32,7 +32,7 @@ func TestStateOfAJVM(t *testing.T) {
 		}
 	}
 	rootOwned := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "status", fakeproc.Status(0, 0)) }
-	young := func(f *fakehost.Host) { f.Proc.Write("uptime", "133.44 0.00\n") }
+	young := func(f *fakehost.Host) { f.Proc.SetAge(0) }
 	renamed := func(f *fakehost.Host) { f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n") }
 	for name, test := range map[string]struct {
 		// load is empty when the application has no job.
@@ -256,13 +256,22 @@ func TestJVMsAreCountedPerApplication(t *testing.T) {
 	require.Nil(t, gone.Collect().JVMs)
 }
 
-func TestMissingJobIsNamedWithAllFields(t *testing.T) {
-	for want, app := range map[string]jvm.Application{
-		`job checkout@shop with application "checkout", service "shop" and`:               {Name: "checkout", Service: "shop"},
-		`job checkout@~alice with application "checkout", account "alice" and`:            {Name: "checkout", Account: "alice"},
-		`job a_b@shop_eu with application "a.b", service "shop:eu" and load "runtime"`:    {Name: "a.b", Service: "shop:eu"},
-		`job checkout@shop_x2dapi with application "checkout", service "shop\x2dapi" and`: {Name: "checkout", Service: `shop\x2dapi`},
-	} {
-		assert.Contains(t, detailNoJob(app), want)
+// Two applications can share a job name, and only one of them has the job.
+func TestApplicationWithoutJob(t *testing.T) {
+	f, h := newHost(t)
+	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "a_b.jar"))
+	h.refresh(t.Context())
+	details := func() []string {
+		var out []string
+		for _, row := range applications(t, h) {
+			assert.Empty(t, row.Job)
+			assert.Equal(t, statusNotMonitored, row.Status)
+			out = append(out, row.Detail)
+		}
+		return out
 	}
+	const checkoutDetail = `no job for checkout@checkout, held by ""`
+	require.Equal(t, []string{checkoutDetail, `no job for a_b@a_b, held by ""`}, details())
+	enroll(h, applicationOf("a.b.jar"), LoadNever)
+	require.Equal(t, []string{checkoutDetail, `no job for a_b@a_b, held by "a.b"`}, details())
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/file"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -38,6 +39,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/jvmsd"
 )
 
 const testTemplateID = "java:collector:java"
@@ -59,7 +61,9 @@ type plugin struct {
 	in      *io.PipeWriter
 	out     output
 	ended   <-chan error
-	calls   int
+	calls   atomic.Int32
+	// parallel is set when other tests run plugins, too.
+	parallel bool
 }
 
 // failingService runs the host part with a context that can make it panic.
@@ -90,18 +94,29 @@ func (o *output) from(offset int) string {
 	return o.data.String()[offset:]
 }
 
-// startPlugin starts the plugin with jobs from a file. They wait for an enable
-// command.
+// startPlugin starts the plugin with jobs from a file and without discovery. The
+// jobs wait for an enable command.
 func startPlugin(t *testing.T, sys host.System, jobs ...Config) *plugin {
 	t.Helper()
-	t.Setenv("NETDATA_DYNCFG_RESTORE", "")
+	p := newPlugin(t, sys, "", jobs)
+	p.start(jobs)
+	return p
+}
+
+// newPlugin prepares the plugin with a rule for the discovery and jobs from files.
+func newPlugin(t *testing.T, sys host.System, rule string, jobs []Config) *plugin {
+	t.Helper()
 	// Jobs in a file of the user stay when they fail.
 	dir := filepath.Join(t.TempDir(), "etc")
-	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sd"), 0o700))
 	data, err := yaml.Marshal(map[string]any{"jobs": jobs})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "java.conf"), data, 0o600))
-	h := host.New(sys)
+	if rule != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "sd/jvm.conf"), []byte(rule), 0o600))
+	}
+	apps := jvmsd.NewApplications(sys.Now)
+	h := host.New(sys, apps)
 	creator := Creator(h)
 	creator.AutoDetectionRetry = 1
 	create := creator.CreateV2
@@ -134,11 +149,31 @@ func startPlugin(t *testing.T, sys host.System, jobs ...Config) *plugin {
 				})
 				return d, err == nil, err
 			}),
+			discovery.NewProviderFactory("sd", func(ctx discovery.BuildContext) (discovery.Discoverer, bool, error) {
+				d, err := sd.NewServiceDiscovery(sd.Config{
+					Epoch:          ctx.Epoch,
+					Attempts:       ctx.Attempts,
+					ConfigDefaults: ctx.Registry,
+					PluginName:     ctx.Identity.Name,
+					RunModePolicy:  ctx.RunMode,
+					DyncfgOutput:   ctx.DyncfgOutput,
+					ConfDir:        ctx.Paths.ServiceDiscoveryConfigDir,
+					FnReg:          ctx.FnReg,
+					Discoverers:    jvmsd.Registry(apps, h.Probe),
+				})
+				return d, err == nil && rule != "", err
+			}),
 		},
-		MinUpdateEvery:          1,
-		DisableServiceDiscovery: true,
-		DisableVnodes:           true,
+		ServiceDiscoveryConfigDir: multipath.New(filepath.Join(dir, "sd")),
+		MinUpdateEvery:            1,
+		DisableVnodes:             true,
 	})
+	return p
+}
+
+// start runs the plugin until the test ends or calls stop.
+func (p *plugin) start(jobs []Config) {
+	p.t.Helper()
 	in, writer := io.Pipe()
 	p.in = writer
 	p.agent.In, p.agent.Out = in, &p.out
@@ -149,11 +184,10 @@ func startPlugin(t *testing.T, sys host.System, jobs ...Config) *plugin {
 		_ = in.Close()
 		ended <- err
 	}()
-	t.Cleanup(p.stop)
+	p.t.Cleanup(p.stop)
 	for _, job := range jobs {
 		p.wait(0, regexp.QuoteMeta("CONFIG "+jobID(job)+" create accepted job "))
 	}
-	return p
 }
 
 func jobID(job Config) string { return testTemplateID + ":" + job.Name }
@@ -185,7 +219,10 @@ func (p *plugin) stop() {
 	case <-time.After(10 * time.Second):
 		p.t.Fatalf("the plugin did not stop:\n%s", p.out.from(0))
 	}
-	require.NotContains(p.t, p.out.from(offset), " status failed", "a normal end is no failure")
+	require.NotRegexp(p.t, "CONFIG "+testTemplateID+`:\S+ status failed`, p.out.from(offset), "a normal end is no failure")
+	if p.parallel {
+		return
+	}
 	require.Eventually(p.t, func() bool { return javaGoroutines() == "" }, 5*time.Second, 5*time.Millisecond,
 		"goroutines are left: %s", javaGoroutines())
 }
@@ -218,8 +255,7 @@ func (p *plugin) wait(offset int, pattern string) []string {
 
 func (p *plugin) call(command, payload string) (status, body string) {
 	p.t.Helper()
-	p.calls++
-	id := fmt.Sprintf("call%d", p.calls)
+	id := fmt.Sprintf("call%d", p.calls.Add(1))
 	var err error
 	if payload == "" {
 		_, err = fmt.Fprintf(p.in, "FUNCTION %s 5 %q 0xFFFF \"user=test\"\n", id, command)

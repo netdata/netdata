@@ -4,6 +4,7 @@ package java
 
 import (
 	"context"
+	"os"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -17,12 +18,20 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/jvmsd"
 )
 
 const (
 	testApplication = fakehost.Application
 	testInstance    = fakehost.Instance
 )
+
+// The variable belongs to the plugin, and tests that run at the same time cannot
+// change it.
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv("NETDATA_DYNCFG_RESTORE")
+	os.Exit(m.Run())
+}
 
 // newConfig names the application of a fake JVM and its job.
 func newConfig(jar string, load host.Load) Config {
@@ -56,6 +65,9 @@ func newTestSystem(f *fakehost.Host) host.System {
 		Attach:        f.Attach,
 	}
 }
+
+// newTestHost returns a host part without a running discovery.
+func newTestHost(sys host.System) *host.Host { return host.New(sys, jvmsd.NewApplications(sys.Now)) }
 
 func readExport(t *testing.T) *collectorv1.ExportMetricsServiceRequest {
 	t.Helper()

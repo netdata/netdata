@@ -22,7 +22,11 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
-const templateID = "java:collector:java"
+const (
+	templateID         = "java:collector:java"
+	pipelineTemplateID = "java:sd:jvm"
+	pipelineID         = pipelineTemplateID + ":jvm"
+)
 
 type capture struct {
 	mu   sync.Mutex
@@ -168,7 +172,7 @@ func TestDaemonPluginSwitches(t *testing.T) {
 	// The Function doesn't need the module.
 	d := launch("enabled: yes\nmodules:\n  java: no\n")
 	d.requireApplications(t)
-	require.NotContains(t, d.out.String(), "CONFIG "+templateID)
+	require.NotContains(t, d.out.String(), "CONFIG ", "neither jobs nor discovery")
 }
 
 // requireApplications accepts a table or the reason why there is none, because the
@@ -186,20 +190,34 @@ func (d *testDaemon) requireApplications(t *testing.T) {
 	}
 }
 
-func TestDaemonHasNoJobByDefault(t *testing.T) {
+// Discovery may find JVMs of this computer. The jobs wait for a decision that no
+// test gives.
+func TestDaemonDiscoversByDefault(t *testing.T) {
 	d := startDaemon(t, "1")
 	d.wait(t, "CONFIG "+templateID+" create [^ ]+ template ")
 	d.requireApplications(t)
 	info := d.request(t, "info", "java:applications info after:-900 before:0", 200)
 	require.NotContains(t, info, `"data"`)
 	d.request(t, "post", "java:applications", 400, "")
-	require.NotContains(t, d.out.String(), "CONFIG "+templateID+":")
+
+	d.wait(t, "CONFIG "+pipelineID+" create accepted job ")
+	d.request(t, "enable", "config "+pipelineID+" enable", 202)
+	d.wait(t, "CONFIG "+pipelineID+" status running")
+	form := d.request(t, "rule", "config "+pipelineID+" get", 200)
+	require.Contains(t, form, `\"load\" \"never\"`)
+	status, answer := d.call(t, "test", "config "+pipelineID+" test", form)
+	if status != "200" {
+		require.Equal(t, "422", status)
+		require.Contains(t, answer, "/proc is mounted with hidepid")
+	}
 }
 
 func TestDaemonRunsWithoutStockFiles(t *testing.T) {
 	d := launchDaemon(t, os.Args[0], "1", nil, "NETDATA_STOCK_CONFIG_DIR="+t.TempDir())
 	d.wait(t, "CONFIG "+templateID+" create [^ ]+ template ")
+	d.wait(t, "CONFIG "+pipelineTemplateID+" create [^ ]+ template ")
 	d.requireApplications(t)
+	require.NotContains(t, d.out.String(), "CONFIG "+templateID+":", "no job makes up for the missing file")
 }
 
 var (

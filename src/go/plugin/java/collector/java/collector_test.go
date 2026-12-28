@@ -33,7 +33,7 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		return next
 	}
 	sys.Now = func() time.Time { return *now.Load() }
-	h := host.New(sys)
+	h := newTestHost(sys)
 	go h.Run(t.Context())
 	c := newTestCollector(h, host.LoadRuntime)
 	require.NoError(t, c.Init(t.Context()))

@@ -17,11 +17,7 @@ import (
 func (h *Host) refresh(ctx context.Context) {
 	h.loads.Lock()
 	defer h.loads.Unlock()
-	listed, err := jvm.List(ctx, h.sys.ProcDir)
-	var marked []procfs.ID
-	if err == nil {
-		marked, err = marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
-	}
+	listed, marked, err := h.list(ctx)
 	if ctx.Err() != nil {
 		return
 	}
@@ -39,8 +35,28 @@ func (h *Host) refresh(ctx context.Context) {
 		})
 	}
 	h.forgetExited()
+	h.discovery.Listed(listed)
 	h.commit(targets, marked)
 	signal(h.queued)
+}
+
+// list returns the JVMs, and the processes that may have the agent.
+func (h *Host) list(ctx context.Context) ([]jvm.Process, []procfs.ID, error) {
+	listed, err := jvm.List(ctx, h.sys.ProcDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	marked, err := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
+	return listed, marked, err
+}
+
+// Probe lists the JVMs once, without any effect, and returns why that fails.
+func (h *Host) Probe(ctx context.Context) error {
+	if h.failed() {
+		return ErrStopped
+	}
+	_, _, err := h.list(ctx)
+	return err
 }
 
 // commit replaces what is known about the JVMs. A marked JVM missing from the

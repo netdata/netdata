@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"runtime/debug"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -27,6 +28,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/collector/java"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/jvmsd"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -67,12 +69,14 @@ func main() {
 	}
 
 	// The host part outlives jobs and restarts of the job manager.
-	javaHost := host.New(host.LocalSystem())
+	apps := jvmsd.NewApplications(time.Now)
+	javaHost := host.New(host.LocalSystem(), apps)
 	a := agent.New(agent.Config{
-		Name:                executable.Name,
-		PluginConfigDir:     pluginconfig.ConfigDir(),
-		CollectorsConfigDir: pluginconfig.CollectorsDir(),
-		VarLibDir:           pluginconfig.VarLibDir(),
+		Name:                      executable.Name,
+		PluginConfigDir:           pluginconfig.ConfigDir(),
+		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
+		ServiceDiscoveryConfigDir: pluginconfig.ServiceDiscoveryDir(),
+		VarLibDir:                 pluginconfig.VarLibDir(),
 		ModuleRegistry: collectorapi.Registry{
 			"java": java.Creator(javaHost),
 		},
@@ -81,12 +85,10 @@ func main() {
 		RunModePolicy:    policy.Agent(false),
 		DiscoveryProviders: []discovery.ProviderFactory{
 			discoveryproviders.File(),
-			// Without it, the plugin would end when the stock job file is missing.
-			discoveryproviders.Dummy(),
+			discoveryproviders.SD(jvmsd.Registry(apps, javaHost.Probe)),
 		},
-		MinUpdateEvery:          1,
-		DisableServiceDiscovery: true,
-		DisableVnodes:           true,
+		MinUpdateEvery: 1,
+		DisableVnodes:  true,
 	})
 	a.Out = safewriter.New(agentOutput{os.Stdout})
 

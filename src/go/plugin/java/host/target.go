@@ -3,8 +3,6 @@
 package host
 
 import (
-	"fmt"
-
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
@@ -57,8 +55,9 @@ const (
 )
 
 const (
-	detailNever       = "The job never loads the agent and accepts no data (load: never)"
-	detailNeverLoaded = detailNever + ". Restart the application to unload the agent."
+	detailNever = "The job loads no agent and accepts no data (load: never). " +
+		"To monitor the application, set load to runtime in the job."
+	detailNeverLoaded = detailNever + " A loaded agent stays until the application restarts."
 	detailDeferred    = "Host monitoring limit reached"
 	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
 	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
@@ -80,7 +79,7 @@ func (h *Host) assess(t *target) assessment {
 	case !t.Eligible && !starting:
 		a.status, a.detail = statusUnsupported, t.Reason
 	case reg == nil:
-		a.status, a.detail = statusNotMonitored, detailNoJob(t.Application)
+		a.status = statusNotMonitored
 	case loader == nil:
 		a.status, a.detail = statusNotMonitored, detailNever
 		if a.mayBeLoaded {
@@ -134,17 +133,6 @@ func (a assessment) withExport(app ingest.Application) assessment {
 		a.status = statusWaitingForData
 	}
 	return a
-}
-
-// detailNoJob names the job to add. An eligible JVM always has an application name.
-// Users copy the values, so a backslash in the name of a service must not be escaped.
-func detailNoJob(app jvm.Application) string {
-	owner, name := "service", app.Service
-	if app.Service == "" {
-		owner, name = "account", app.Account
-	}
-	return fmt.Sprintf("No running job. To monitor the application, add or enable the job %s "+
-		`with application "%s", %s "%s" and load "%s".`, app.JobName(), app.Name, owner, name, LoadRuntime)
 }
 
 // JVMs counts each JVM of one application in exactly one state.
