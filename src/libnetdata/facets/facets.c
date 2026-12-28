@@ -930,15 +930,14 @@ static inline uint32_t facets_histogram_slot_at_time_ut(FACETS *facets, usec_t u
     if(unlikely(!v->histogram))
         v->histogram = callocz(facets->histogram.slots, sizeof(*v->histogram));
 
-    usec_t base_ut = facets_histogram_slot_baseline_ut(facets, usec);
+    if(unlikely(usec < facets->histogram.after_ut))
+        usec = facets->histogram.after_ut;
 
-    if(unlikely(base_ut < facets->histogram.after_ut))
-        base_ut = facets->histogram.after_ut;
+    if(unlikely(usec > facets->histogram.before_ut))
+        usec = facets->histogram.before_ut;
 
-    if(unlikely(base_ut > facets->histogram.before_ut))
-        base_ut = facets->histogram.before_ut;
-
-    uint32_t slot = (base_ut - facets->histogram.after_ut) / facets->histogram.slot_width_ut;
+    // slots start at after_ut, which is not a multiple of slot_width_ut when the number of slots is capped
+    uint32_t slot = (usec - facets->histogram.after_ut) / facets->histogram.slot_width_ut;
 
     if(unlikely(slot >= facets->histogram.slots))
         slot = facets->histogram.slots - 1;
