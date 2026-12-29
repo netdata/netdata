@@ -159,7 +159,7 @@ func newPlugin(t *testing.T, sys host.System, rule string, jobs []Config) *plugi
 					DyncfgOutput:   ctx.DyncfgOutput,
 					ConfDir:        ctx.Paths.ServiceDiscoveryConfigDir,
 					FnReg:          ctx.FnReg,
-					Discoverers:    jvmsd.Registry(apps, h.Probe),
+					Discoverers:    jvmsd.Registry(apps, h.List),
 				})
 				return d, err == nil && rule != "", err
 			}),
@@ -806,7 +806,8 @@ func TestDeadHostPartFailsTheJobs(t *testing.T) {
 	require.NotContains(t, p.out.from(offset), "CONFIG "+testTemplateID, "no retry can succeed")
 }
 
-// Everything but a running job that loads leaves the host part alone.
+// Only a running job loads the agent and keeps the port open. A test opens the port for a
+// moment, because the job would fail without it.
 func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	never, runtime := newConfig(fakehost.JAR, host.LoadNever), newConfig(fakehost.JAR, host.LoadRuntime)
 	startup := newConfig(fakehost.JAR, host.LoadStartup)
@@ -839,16 +840,18 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	p.job(never, "enable", "running")
 	commands()
 	p.waitForStatus(testApplication, "Not monitored")
-	require.Zero(t, opened.Load())
+	requireFreePort(t, f)
 	require.Empty(t, f.Attached())
 
 	p.job(runtime, "update", "running")
 	p.waitForStatus(testApplication, "Waiting for data")
+	before := opened.Load()
+	checked := len(f.Checked())
 	commands()
 	p.waitForStatus(testApplication, "Waiting for data")
-	require.EqualValues(t, 1, opened.Load())
+	require.Equal(t, before, opened.Load())
+	require.Len(t, f.Checked(), checked, "the JVM has the agent")
 	require.Len(t, f.Attached(), 1)
-	require.Empty(t, f.Checked())
 }
 
 // What the dashboard shows and saves again is the job as it was.

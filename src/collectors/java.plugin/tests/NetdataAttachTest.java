@@ -150,7 +150,8 @@ public final class NetdataAttachTest {
         try {
             Files.createDirectories(release.getParent());
             Files.createSymbolicLink(program, Path.of("/jdk/bin/java"));
-            require("JDK".equals(NetdataAttach.examine(proc, null)));
+            require("JDK".equals(NetdataAttach.examine(proc, Path.of("/launcher.jar"))));
+            require("INSTRUMENT".equals(NetdataAttach.examine(proc, null))); // A load asks the JVM for its version.
             Files.writeString(release, "JAVA_VERSION=\"24.0.2\"\n");
             require("JDK".equals(NetdataAttach.examine(proc, null)));
             Files.writeString(release, temurin);

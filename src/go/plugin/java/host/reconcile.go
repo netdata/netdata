@@ -71,13 +71,13 @@ func (h *Host) list(ctx context.Context) ([]jvm.Process, []procfs.ID, error) {
 	return listed, marked, err
 }
 
-// Probe lists the JVMs once, without any effect, and returns why that fails.
-func (h *Host) Probe(ctx context.Context) error {
+// List returns the JVMs that run now, without any effect.
+func (h *Host) List(ctx context.Context) ([]jvm.Process, error) {
 	if h.failed() {
-		return ErrStopped
+		return nil, ErrStopped
 	}
-	_, _, err := h.list(ctx)
-	return err
+	listed, _, err := h.list(ctx)
+	return listed, err
 }
 
 // commit replaces what is known about the JVMs. A marked JVM missing from the

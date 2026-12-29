@@ -16,7 +16,7 @@ Passive JVM monitoring in `apps.plugin` runs independently.
   agent loads with their limit and the data of the Java applications Function. It is a service that runs as long as the
   plugin and knows no charts.
 - The [discovery](jvmsd/) takes every list from the host part and decides which applications have a job. The
-  [service discovery](../agent/discovery/sd/) of the Go Agent creates the jobs from its rule.
+  [service discovery](../agent/discovery/sd/) of the Go Agent creates the jobs.
 - A Java job is a [V2 collector](collector/java/) that monitors one application. It owns the settings, the metrics and
   the charts. While it runs, it holds a [registration](host/registration.go) with the host part. The load attempts, the
   accepted JVMs and their exports belong to the registration and end with it.
@@ -54,8 +54,8 @@ every JVM with the agent, however it got there.
 
 ## Discovery
 
-The stock [rule](config/java/sd/jvm.conf) creates one job with `load: never` for each application. This needs no root,
-opens no port and loads nothing.
+The stock [service discovery](config/java/sd/jvm.conf) creates one job with `load: never` for each application. This
+needs no root, opens no port and loads nothing.
 
 - An application gets its job when one of its JVMs has been running for a minute. Short-lived tools of a build server
   get none.
@@ -67,32 +67,40 @@ opens no port and loads nothing.
   no job.
 - An application whose launch rules out the agent gets one, because a restart can change that.
 
-The rule belongs to a pipeline named `jvm`. The [tracker](jvmsd/applications.go) that decides about ages, ends and
-limits belongs to the plugin, not to the pipeline. Each edit of the rule starts a new pipeline, and an application that
-is just being deployed must not lose its job because of that. A pipeline sends a target only for the name, service and
-account of an application, so nothing about single JVMs ever replaces a job.
+The pipeline `jvm` has two settings: `load` for the jobs, and `include`, a simple pattern for the names of the
+applications that get this value. The [selection](jvmsd/selection.go) decides, and all other applications get `never`.
+The rule below these settings only copies the values of a target into a job. The form doesn't show it, because a wrong
+template could load the agent into an application that somebody wanted to keep out.
+
+The [tracker](jvmsd/applications.go) that decides about ages, ends and limits belongs to the plugin, not to the pipeline.
+Each edit of the settings starts a new pipeline, and an application that is just being deployed must not lose its job
+because of that. A pipeline sends a target only for the name, service and account of an application and its `load`, so
+nothing about single JVMs ever replaces a job.
 
 ## Configuring the jobs
 
-To monitor one application, edit its job in **Dynamic Configuration** and set `load` to `startup` or `runtime`. The edit
-is saved under the name of the job. It survives new versions, restarts and the end of the application.
+To monitor one application, edit its job in **Dynamic Configuration** and set `load`. `runtime` is the way to try it, and
+`startup` the way to keep it. The edit is saved under the name of the job. It survives new versions, restarts and the
+end of the application.
 
 To monitor all applications with exceptions, edit the pipeline `jvm` in the service discovery of the plugin, or copy
-the stock file to `java/sd/jvm.conf` in the Agent configuration directory. Replace the last value of the rule:
+the stock file to `java/sd/jvm.conf` in the Agent configuration directory:
 
-```text
-"load" (glob .Application "billing*" "ledger" | ternary "never" "runtime")
+```yaml
+discoverer:
+  jvm:
+    load: runtime
+    include: '!billing* !ledger *'
 ```
 
 This also covers applications that start later and that nobody has seen yet. The exceptions also apply to new versions.
-Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule. With `runtime`, Netdata
-loads the agent into at most six JVMs of a host. With `startup` instead, the Java applications table shows the launch
-option for each application.
+Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the discovery. With `runtime`,
+Netdata loads the agent into at most six JVMs of a host. With `startup` instead, the Java applications table shows the
+launch option for each application.
 
-- Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and
-  Netdata reports no error.
-- Use only one rule, and write exceptions into its value of `load`. If several rules match an application, Netdata uses
-  any one of them.
+- The first name that matches decides, so exceptions come first and `*` last. Upper and lower case matter. The discovery
+  refuses settings that can only be a mistake, such as exceptions after `*` or without it, and logs the reason.
+- Keep the quotes in the file. Without them, YAML reads `!billing* orders*` as `orders*`, and Netdata cannot notice it.
 - Change the pipeline `jvm` instead of adding a second one. With two, the jobs can stay on `never`.
 
 A job from [`java/java.conf`](config/java/java.conf) replaces the discovered job of the same application. This file
@@ -114,9 +122,17 @@ it has none and what to do.
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file and replaces the whole
 job. The plugin requires an Agent that restores saved choices before starting a job.
 
-Test checks settings without contacting JVMs. Configuration preview only converts them to YAML, also when a job would
-refuse them. Enable and Restart reuse the current settings. Test of the pipeline lists the JVMs once and tells why that
-fails.
+Configuration preview only converts settings to YAML, also when a job would refuse them. Enable and Restart reuse the
+current settings. Test does more than check the values, and never loads the agent:
+
+- The test of the pipeline lists the JVMs once. It fails when a name in `include` matches no running application or has no
+  effect, because an exception with a typo would let the agent into the application.
+- The [test of a job](host/trial.go) tells what the Java applications table would show for the job. It fails when no
+  such application runs, when Netdata doesn't support it, or when the receiver cannot open. Otherwise the helper checks
+  the JVMs for the chosen `load`. The test uses the list and the loads that the host part knows, but it stores nothing
+  there. So it doesn't disturb running jobs, doesn't wait for them and takes none of the six places.
+
+Both can fail for an application that just isn't running. Then the settings can still be saved.
 
 ## Loading the agent when a JVM starts
 
@@ -259,7 +275,8 @@ supervisord with `command=`, don't expand `$(…)`. Let them start a script that
    `load: runtime` opens the receiver on a port that only privileged processes can open. The
    [control loop](host/control.go) [dispatches](host/dispatch.go) one load or check at a time for all jobs.
 3. The [helper client](host/helper.go) invokes `nd-java-monitor` through two fixed `ndsudo` commands:
-   `java-attach-v2` loads the agent, and `java-check-v2` only examines a JVM. Both executables use the same
+   `java-attach-v2` loads the agent, and `java-check-v2` only examines a JVM. The request says whether that is for the
+   launch option or, in the test of a job, for a load into the running JVM. Both executables use the same
    [protocol](internal/protocol/). The [monitor](monitor/) runs as root only for these commands. It repeats all checks
    and supervises the [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application
    user. Only a load creates a marker.

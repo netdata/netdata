@@ -102,7 +102,8 @@ var (
 
 func detailNever(app jvm.Application) string {
 	return fmt.Sprintf("The job %s loads no agent and accepts no data (load: never). "+
-		"To monitor the application, set load to startup or runtime in this job.", app.JobName())
+		"To monitor the application, change load in this job: runtime loads the agent now, to try it. "+
+		"startup loads it with each start of the application, to keep it.", app.JobName())
 }
 
 // detailCrowded explains missing data when the receiver has refused connections.
@@ -111,23 +112,26 @@ var detailCrowded = fmt.Sprintf("Netdata has no free connection for this JVM. "+
 
 // assess decides what to show for a JVM and what may happen to it. The caller
 // holds mu.
-func (h *Host) assess(t *target) assessment {
-	busy := h.current != nil && h.current.process.ID == t.ID
+func (h *Host) assess(t *target) assessment { return h.assessFor(t, h.registrations[t.Application]) }
+
+// assessFor assesses a JVM as if its application had this job, or none.
+func (h *Host) assessFor(t *target, reg *Registration) assessment {
+	// A check is only for the job that has asked. A load is for all.
+	busy := h.current != nil && h.current.process.ID == t.ID && (h.current.loads() || h.current.reg == reg)
 	a := assessment{
 		mayBeLoaded: t.marked || t.agent.Running || t.agent.Refusal == protocol.RefusedFailed ||
 			busy && h.current.loads(),
 	}
-	reg, collector := h.registrations[t.Application], h.collector(t.Application)
 	starting := t.Reason == jvm.ReasonStarting
 	switch {
 	case t.missing:
 		a.status, a.detail = statusUnverified, detailMissing
-		a.collects = collector != nil
+		a.collects = reg != nil && reg.load.collects()
 	case !t.Eligible && !starting:
 		a.status, a.detail = statusUnsupported, t.Reason
 	case reg == nil:
 		a.status = statusNotMonitored
-	case collector == nil:
+	case !reg.load.collects():
 		a.status, a.detail = statusNotMonitored, detailNever(t.Application)
 		if a.mayBeLoaded {
 			a.detail += detailNeverLoaded
@@ -137,12 +141,12 @@ func (h *Host) assess(t *target) assessment {
 		a.status, a.detail = protocol.Blocked, protocol.RefusalDetail(t.agent.Refusal)
 	case starting && !a.mayBeLoaded:
 		a.status, a.detail = statusQueued, t.Reason
-	case collector.load == LoadStartup && !a.mayBeLoaded:
-		h.assessStart(&a, t, collector, busy)
+	case reg.load == LoadStartup && !a.mayBeLoaded:
+		h.assessStart(&a, t, reg, busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
 		a.status, a.detail = statusUnsupported, detailAttachOff
 	default:
-		h.assessLoad(&a, t, collector, busy)
+		h.assessLoad(&a, t, reg, busy)
 		a.collects = a.mayBeLoaded
 	}
 	return a

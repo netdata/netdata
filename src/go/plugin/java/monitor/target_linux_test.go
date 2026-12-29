@@ -159,8 +159,10 @@ func TestCheckLaunchable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newTarget(t)
 			test.change(r)
-			require.NoError(t, checkAttachable(r.Dir, req))
-			err := checkLaunchable(r.Dir, req)
+			running := req
+			running.Running = true
+			require.NoError(t, checkRequested(r.Dir, running))
+			err := checkRequested(r.Dir, req)
 			if test.reason == "" {
 				require.NoError(t, err)
 				return
@@ -174,6 +176,7 @@ func TestCheckLaunchable(t *testing.T) {
 func TestCheckDisabledAttachment(t *testing.T) {
 	r, req := newTarget(t), testRequest()
 	r.WriteOf(req.PID, "cmdline", "java\x00-XX:+DisableAttachMechanism\x00-jar\x00orders.jar\x00")
-	require.NoError(t, checkTarget(r.Dir, req))
-	require.EqualError(t, checkAttachable(r.Dir, req), "JVM launch disallows attachment or agent loading")
+	require.NoError(t, checkRequested(r.Dir, req))
+	req.Running = true
+	require.EqualError(t, checkRequested(r.Dir, req), "JVM launch disallows attachment or agent loading")
 }

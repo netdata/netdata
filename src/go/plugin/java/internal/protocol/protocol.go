@@ -46,6 +46,9 @@ type Request struct {
 	GID       uint32 `json:"gid"`
 	// JAR is the file name of the application.
 	JAR string `json:"application"`
+	// Running asks CheckCommand about a load into the running JVM, instead of a start
+	// with the launch option.
+	Running bool `json:"running,omitempty"`
 }
 
 func (r Request) ID() procfs.ID {

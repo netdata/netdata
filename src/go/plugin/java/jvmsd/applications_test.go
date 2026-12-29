@@ -53,10 +53,13 @@ func java(account uint32, name string, age time.Duration) jvm.Process {
 	}
 }
 
+// never is what a pipeline without settings says about every application.
+func never(string) string { return "never" }
+
 // names returns the applications that have a target.
 func names(t *testing.T, a *Applications) []string {
 	t.Helper()
-	targets, listed := a.targets()
+	targets, listed := a.targets(never)
 	require.True(t, listed)
 	names := []string{}
 	for _, tgt := range targets {
@@ -81,7 +84,7 @@ func TestTargetDescribesOnlyTheApplication(t *testing.T) {
 	p := java(alice, "orders", time.Hour)
 	p.PID, p.GID, p.JAR, p.Eligible = 1, 2, "orders-1.4.jar", true
 	a.Listed([]jvm.Process{p})
-	targets, _ := a.targets()
+	targets, _ := a.targets(never)
 	require.Len(t, targets, 1)
 	first := targets[0].(*target)
 	assert.Equal(t, "orders@shop", first.Name)
@@ -94,7 +97,7 @@ func TestTargetDescribesOnlyTheApplication(t *testing.T) {
 	p.PID, p.StartTime, p.UID, p.GID, p.JAR = 5, p.StartTime+1, mallory, 6, "orders-1.5.jar"
 	p.Age, p.Eligible, p.Reason = 0, false, jvm.ReasonStarting
 	a.Listed([]jvm.Process{p, java(alice, "orders", time.Hour)})
-	targets, _ = a.targets()
+	targets, _ = a.targets(never)
 	require.Equal(t, []uint64{first.Hash()}, hashes(targets))
 }
 
@@ -339,7 +342,7 @@ func TestOneTargetPerJobName(t *testing.T) {
 
 func TestPipelinesLearnOnlyAboutChanges(t *testing.T) {
 	a, c := newTestApplications()
-	_, listed := a.targets()
+	_, listed := a.targets(never)
 	require.False(t, listed)
 	first, leave := a.follow()
 	second, leaveSecond := a.follow()
@@ -349,7 +352,7 @@ func TestPipelinesLearnOnlyAboutChanges(t *testing.T) {
 	a.Listed(nil)
 	require.True(t, pendingChange(first), "an empty first list, too, because the jobs of a restart may be left")
 	require.True(t, pendingChange(second))
-	_, listed = a.targets()
+	_, listed = a.targets(never)
 	require.True(t, listed)
 	a.Listed(nil)
 	require.False(t, pendingChange(first))

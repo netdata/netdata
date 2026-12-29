@@ -31,10 +31,11 @@ modules:
           versions of the application, and only counts its JVMs until you change `load`. The metrics come from the
           OpenTelemetry Java agent, which gets into the application in one of two ways.
 
-          - `load: startup`: the agent starts together with the application, so running requests never stall. You
-            add one option to the systemd service or the start script and restart the application. Netdata checks
-            the application first and shows you the command for that. It never edits a service.
-          - `load: runtime`: Netdata loads the agent into the running JVMs. You change nothing in the application.
+          - `load: runtime` is the way to try it: Netdata loads the agent into the running JVMs, and you change nothing
+            in the application. This can stall requests for a second or longer, also after each restart.
+          - `load: startup` is the way to keep it: the agent starts together with the application, so running requests
+            never stall. You add one option to the systemd service or the start script and restart the application.
+            Netdata checks the application first and shows you the command for that. It never edits a service.
 
           The application sends metrics to Netdata over a local connection every second. Netdata checks
           which account owns the connection and that the reported JVM belongs to this account, so it needs no
@@ -69,7 +70,8 @@ modules:
             gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has
             ended. The job has `load: never`, so Netdata counts the JVMs and loads nothing.
 
-            Netdata looks at an application more closely only after you change `load` in its job. The
+            Netdata looks at an application more closely only after you change `load` in its job or in the service
+            discovery, or when you use **Test** in the form of its job. The
             **Java applications** table shows every JVM that Netdata has found.
         limits:
           description: |
@@ -169,8 +171,8 @@ modules:
               ```
 
               This installs the plugin and its private Java runtime. It loads nothing into an application until
-              you change a job. Use the Agent and plugin from the same build. The plugin needs an Agent that
-              restores saved job settings before collection starts.
+              you change a job or the service discovery `jvm`. Use the Agent and plugin from the same build. The
+              plugin needs an Agent that restores saved job settings before collection starts.
               Pass the build option again when reinstalling. Without it, or with `--disable-plugin-java`, the
               installer removes the plugin and its bundle, and your settings stay. See the option `load` for what to
               do before.
@@ -193,27 +195,37 @@ modules:
           description: |
             **Monitor one application**
 
-            Edit its job in Dynamic Configuration and set `load` to `startup` or `runtime`. The edit stays when the
-            application gets a new version, ends or starts again.
+            Edit its job in Dynamic Configuration and set `load` to `runtime` to try it, or to `startup` to keep it.
+            Before you save, **Test** tells whether Netdata can monitor the application this way. It loads nothing. The
+            edit stays when the application gets a new version, ends or starts again.
 
             **Monitor all applications, with exceptions**
 
-            Edit the rule of the service discovery `jvm` in Dynamic Configuration, or copy the stock file
-            to `java/sd/jvm.conf` in the Agent configuration directory. Replace `"load" "never"` with this line,
-            which leaves out `ledger` and all names that start with `billing`.
+            Edit the service discovery `jvm` in Dynamic Configuration, or copy the stock file to `java/sd/jvm.conf` in the
+            Agent configuration directory. It has two settings: `load` has the same values as in a job, and `include`
+            names the applications that get this value. All others get `never`. This example leaves out `ledger` and all
+            names that start with `billing`:
 
-            ```text
-            "load" (glob .Application "billing*" "ledger" | ternary "never" "runtime")
+            ```yaml
+            discoverer:
+              jvm:
+                load: runtime
+                include: '!billing* !ledger *'
             ```
 
             :::caution
             This also covers applications that start later and that nobody has seen yet.
             :::
 
-            - Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes
-              nothing, and Netdata reports no error.
-            - Use only one rule, and write exceptions into its value of `load`. If several rules match an
-              application, Netdata uses any one of them.
+            - Separate the names in `include` with spaces. `*` stands for any characters, and `!` in front of a name
+              excludes it. The first name that matches decides, so put exceptions first and `*` last. Without `*`, as in
+              `orders shop*`, only the named applications are included.
+            - Use the names from the **Application** column of **Java applications** in Live. Upper and lower case matter.
+              The names have no version, so an exception also applies to new versions.
+            - Use **Test** before you save. It fails when a name matches no running application, because the name can
+              have a typo. If the application is only not running at the moment, you can still save.
+            - Keep the quotes around `include` in the file. Without them, YAML can drop the first exclusion, and Netdata
+              does not notice it.
             - Change the service discovery `jvm` instead of adding a second one. With two, the jobs can stay on
               `never`.
             - With `runtime`, Netdata loads the agent into at most six JVMs of a host. With `startup` instead,
@@ -235,38 +247,9 @@ modules:
             title: Job options
             enabled: false
           list:
-            - name: application
-              description: "JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`. The job covers all versions and all running copies."
-              detailed_description: |
-                Netdata removes a version and common build suffixes from the end of the name, so a job stays valid
-                after an update.
-
-                | JAR file | Application |
-                | --- | --- |
-                | `orders-1.4.jar`, `orders-1.5.0-SNAPSHOT.jar` | `orders` |
-                | `orders-v2.jar`, `orders-8080.jar` | `orders-v2`, `orders-8080` |
-
-                When it is not clear that the end is a version, the name keeps it.
-              required: true
-              default_value: ""
-            - name: service
-              description: "Name of the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account."
-              detailed_description: |
-                All instances of a template unit, such as `shop@1.service` and `shop@2.service`, belong to one job.
-                The same JAR file in two different services needs two jobs.
-                The job covers the JAR file for every account that runs it in this service. For example, where cron
-                jobs run in `cron.service`, a job for `cron` covers all accounts that start the file from their crontab.
-              required: false
-              default_value: ""
-            - name: account
-              description: "Account that runs the application outside a systemd service: its name, or the numeric ID of an account without a local name."
-              detailed_description: |
-                Applications that somebody starts in a login session, for example, have no service. Netdata reads
-                account names only from the local `/etc/passwd`.
-              required: false
-              default_value: ""
             - name: load
-              description: "When the OpenTelemetry Java agent gets into the application. By default it never does, and the job only counts the running JVMs."
+              group: Load the agent
+              description: "Loads the agent now (`runtime`) or with each start of the application (`startup`)."
               detailed_description: |
                 | Value | What Netdata does | What you do |
                 | --- | --- | --- |
@@ -347,7 +330,7 @@ modules:
                 A change to `never` stops collection and new loads. A load already handed to a JVM may finish. After a
                 change back, collection continues without loading the agent again.
 
-                1. Change the rule of the service discovery and all other jobs to `load: never`.
+                1. Set `load` to `never` in the service discovery `jvm` and in all jobs that you have edited or added.
                 2. Remove the launch option from services and start scripts, as described above.
                 3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the JVMs that still have the
                    agent, and restart these applications. Adjust the installation prefix if necessary.
@@ -359,6 +342,39 @@ modules:
                 reboot. Leave this directory in place, because it prevents a second load.
               required: false
               default_value: "never"
+            - name: application
+              group: Application
+              description: "Must match the job name before `@`: the JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`."
+              detailed_description: |
+                The job covers all versions and all running copies of the application. Netdata removes a version and common
+                build suffixes from the end of the name, so a job stays valid after an update.
+
+                | JAR file | Application |
+                | --- | --- |
+                | `orders-1.4.jar`, `orders-1.5.0-SNAPSHOT.jar` | `orders` |
+                | `orders-v2.jar`, `orders-8080.jar` | `orders-v2`, `orders-8080` |
+
+                When it is not clear that the end is a version, the name keeps it.
+              required: true
+              default_value: ""
+            - name: service
+              group: Application
+              description: "Must match the job name after `@`: the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account."
+              detailed_description: |
+                All instances of a template unit, such as `shop@1.service` and `shop@2.service`, belong to one job.
+                The same JAR file in two different services needs two jobs.
+                The job covers the JAR file for every account that runs it in this service. For example, where cron
+                jobs run in `cron.service`, a job for `cron` covers all accounts that start the file from their crontab.
+              required: false
+              default_value: ""
+            - name: account
+              group: Application
+              description: "Must match the job name after `@~`: the account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name."
+              detailed_description: |
+                Applications that somebody starts in a login session, for example, have no service. Netdata reads
+                account names only from the local `/etc/passwd`.
+              required: false
+              default_value: ""
         examples:
           folding:
             enabled: false
@@ -494,6 +510,25 @@ modules:
             fix: |
               Look for unexpected processes of this account. If the applications are genuine, add jobs for those
               that you want to monitor.
+          - error: no running application has these values, so nothing was tested
+            when: The test of a job fails.
+            cause: The application is not running at the moment, or the job has a typo in one of its values.
+            fix: |
+              Compare `application` and `service` or `account` with the columns **Application** and **Owner** of **Java
+              applications** in Live. If the application is only not running, save the job. It works when the
+              application starts.
+          - error: pattern `number` of include matches no running application
+            when: The test of the service discovery `jvm` fails.
+            cause: |
+              The name has a typo, or the application is not running at the moment. With a typo in an exception, Netdata
+              would load the agent into this application.
+            fix: |
+              Compare the name with the **Application** column of **Java applications** in Live. Upper and lower case
+              matter. If the application is only not running, you can save.
+          - error: "the service discovery jvm has wrong settings"
+            when: The Netdata log contains this error, and applications have no jobs.
+            cause: The file `java/sd/jvm.conf` has a wrong value. The message continues with the reason.
+            fix: Correct the file and restart Netdata.
           - error: "the name of the job for this application must be `name`, got `name`"
             when: A job does not start, or its test fails.
             cause: The job name does not match the application and its service or account.

@@ -48,7 +48,8 @@ Three stock configuration files install under `usr/lib/netdata/conf.d`.
 
 A job with `load: never` only counts JVMs, so building or installing this plugin does not instrument applications on a
 fresh install. Use the matching Agent build for saved configuration restore. Review
-[configuration and permissions](../../src/go/plugin/java/README.md) before changing a job or the rule.
+[configuration and permissions](../../src/go/plugin/java/README.md) before changing a job or the service
+discovery `jvm`.
 
 ## Rebuilding the private bundle
 

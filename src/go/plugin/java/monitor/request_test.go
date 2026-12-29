@@ -40,6 +40,7 @@ func TestReadRequest(t *testing.T) {
 		UID:       math.MaxUint32,
 		GID:       math.MaxUint32,
 		JAR:       strings.Repeat("<", 251) + ".jar",
+		Running:   true,
 	}
 	encodedLargest, err := json.Marshal(largest)
 	require.NoError(t, err)

@@ -33,6 +33,14 @@ func checkAttachable(procRoot string, req protocol.Request) error {
 	return err
 }
 
+// checkRequested makes the checks for the way that the request asks about.
+func checkRequested(procRoot string, req protocol.Request) error {
+	if req.Running {
+		return checkAttachable(procRoot, req)
+	}
+	return checkLaunchable(procRoot, req)
+}
+
 // checkLaunchable also refuses a JVM that might not start with the launch option,
 // although the account of the application can read the bundle.
 func checkLaunchable(procRoot string, req protocol.Request) error {

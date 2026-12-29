@@ -10,9 +10,10 @@ import (
 )
 
 // check tells whether the application would start with the launch option and get the
-// agent. It changes nothing and does not contact the JVM.
+// agent, or whether a load into the running JVM would work. It changes nothing and does
+// not contact the JVM.
 func check(ctx context.Context, procRoot string, req protocol.Request) protocol.Result {
-	if err := checkLaunchable(procRoot, req); err != nil {
+	if err := checkRequested(procRoot, req); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
 	if err := checkBundle(); err != nil {

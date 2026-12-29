@@ -180,6 +180,8 @@ public final class NetdataAttach {
      * Says whether the application would start with the launch option and get the agent. It only reads
      * files. The launcher cannot protect an application from a JVM that does not start with it, so this
      * must find these cases. The supervisor has checked that the application can see the launcher.
+     *
+     * <p>Without a launcher, it says whether a load into the running JVM would work.
      */
     static String examine(Path proc, Path launcher) throws IOException {
         Path java = Files.readSymbolicLink(proc.resolve("exe"));
@@ -187,7 +189,7 @@ public final class NetdataAttach {
         try {
             if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
         } catch (NoSuchFileException e) {
-            return Eligibility.JDK; // The version is unknown.
+            if (launcher != null) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
         }
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
         if (supportedApplication(proc) == null) return Eligibility.STACK;
@@ -327,7 +329,10 @@ public final class NetdataAttach {
         return outcome;
     }
 
-    /** Takes "attach", a process, the agent and its settings, or "examine", a process and the launcher. */
+    /**
+     * Takes "attach", a process, the agent and its settings, or "examine", a process and the launcher.
+     * Without the launcher, it examines a load into the running JVM.
+     */
     public static void main(String[] args) {
         String outcome = BLOCKED;
         try {
@@ -337,9 +342,9 @@ public final class NetdataAttach {
             if (!args[1].matches("[1-9][0-9]*")) throw new IllegalArgumentException();
             if (args[0].equals("attach") && args.length == 4) {
                 outcome = attach(args[1], args[2], args[3]);
-            } else if (args[0].equals("examine") && args.length == 3) {
+            } else if (args[0].equals("examine") && args.length <= 3) {
                 Path process = Path.of("/proc", args[1]);
-                String launch = examine(process, Path.of(args[2]));
+                String launch = examine(process, args.length == 3 ? Path.of(args[2]) : null);
                 // An error in the second part must not look like a success.
                 outcome = launch.equals(READY) ? examineStart(process, memory(args[1])) : launch;
             }

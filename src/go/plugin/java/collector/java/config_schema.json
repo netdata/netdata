@@ -2,27 +2,12 @@
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "Java application monitoring",
+    "description": "To try it, use `runtime`: Netdata loads the agent now, which can stall requests for a second or longer. To keep it, use `startup`: you add a launch option and restart, and no request stalls.",
     "type": "object",
     "properties": {
-      "application": {
-        "title": "Application",
-        "description": "JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`. The job covers all versions and all running copies.",
-        "type": "string",
-        "minLength": 1
-      },
-      "service": {
-        "title": "Service",
-        "description": "Name of the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account.",
-        "type": "string"
-      },
-      "account": {
-        "title": "Account",
-        "description": "Account that runs the application outside a systemd service: its name, or the numeric ID of an account without a local name.",
-        "type": "string"
-      },
       "load": {
         "title": "Load the agent",
-        "description": "When the OpenTelemetry Java agent gets into the application. By default it never does, and the job only counts the running JVMs.",
+        "description": "Loads the agent now (`runtime`) or with each start of the application (`startup`).",
         "type": "string",
         "enum": [
           "never",
@@ -30,6 +15,22 @@
           "runtime"
         ],
         "default": "never"
+      },
+      "application": {
+        "title": "Application",
+        "description": "Must match the job name before `@`: the JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`.",
+        "type": "string",
+        "minLength": 1
+      },
+      "service": {
+        "title": "Service",
+        "description": "Must match the job name after `@`: the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account.",
+        "type": "string"
+      },
+      "account": {
+        "title": "Account",
+        "description": "Must match the job name after `@~`: the account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name.",
+        "type": "string"
       }
     },
     "required": [
@@ -56,22 +57,41 @@
     }
   },
   "uiSchema": {
-    "application": {
-      "ui:placeholder": "orders",
-      "ui:help": "Netdata creates the job of an application itself. If one is missing, the **Details** column of the **Java applications** table tells why.\n\nThe name of the job follows from the fields: `<application>@<service>`, or `<application>@~<account>` without a service. In the job name, every character other than letters, digits and hyphens becomes `_`. Netdata shortens very long names."
-    },
-    "service": {
-      "ui:placeholder": "shop"
-    },
-    "account": {
-      "ui:placeholder": "alice"
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Load the agent",
+          "fields": [
+            "load"
+          ]
+        },
+        {
+          "title": "Application",
+          "fields": [
+            "application",
+            "service",
+            "account"
+          ]
+        }
+      ]
     },
     "load": {
       "ui:widget": "radio",
       "ui:options": {
         "inline": true
       },
-      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **startup**: The agent starts together with the application, so running requests never stall. Netdata checks the running JVM, and then the **Details** column of the **Java applications** table shows what to do: run a command that adds the launch option to the service, or add the option to the start script of the application. Then restart the application. Netdata never edits a service or a script.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. After a restart, Netdata loads it again.\n\nThe agent uses CPU and memory until the application restarts, also after you change this back to `never`. With the launch option, every start loads the agent, whatever is set here. Remove the option to stop that."
+      "ui:help": "Use **Test** before you save. It tells whether Netdata can monitor the application this way, and loads nothing.\n\n- **runtime**: You change nothing in the application. Netdata loads the agent into one JVM after the other, and into at most six JVMs of this host.\n- **startup**: After you save, the **Details** column of the **Java applications** table shows a command that adds the launch option to the service, or the option for the start script of the application. Netdata never edits a service or a script itself.\n- **never**: Netdata accepts no metrics and needs no root rights for this application.\n\nThe agent uses CPU and memory until the application restarts, also after you change this back to `never`. With the launch option, every start loads the agent, whatever is set here. Remove the option to stop that."
+    },
+    "application": {
+      "ui:placeholder": "orders",
+      "ui:help": "The job covers all versions and all running copies of the application.\n\nNetdata creates the job of an application itself. If one is missing, the **Details** column of the **Java applications** table tells why, and which values to use for a new job.\n\nThe name of a job is `<application>@<service>`, or `<application>@~<account>` without a service. In it, every character other than letters, digits and hyphens becomes `_`. Netdata shortens very long names."
+    },
+    "service": {
+      "ui:placeholder": "shop"
+    },
+    "account": {
+      "ui:placeholder": "alice"
     }
   }
 }

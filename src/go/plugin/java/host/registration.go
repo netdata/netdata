@@ -25,6 +25,14 @@ const (
 	LoadRuntime Load = "runtime"
 )
 
+// LoadSpec has the values for the settings of a job and of the discovery.
+type LoadSpec struct{}
+
+func (LoadSpec) Values() []string {
+	return []string{string(LoadNever), string(LoadStartup), string(LoadRuntime)}
+}
+func (LoadSpec) Default() string { return string(LoadNever) }
+
 // collects reports whether the job accepts exports. It needs the receiver then.
 func (l Load) collects() bool { return l != LoadNever }
 
