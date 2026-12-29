@@ -1068,8 +1068,11 @@ class OtelPromptTest(unittest.TestCase):
         'loopback only': (
             'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, and OTLP/HTTP is off. That needs no change.',
             'If it has an `otel.yaml`, read it, but do not change it yet.',
+            "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
             'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change nothing '
             'about that listener.',
+            "It can only when both run on this machine and share its network, so not from another machine, and not when one "
+            "of them is in a container that does not use the host's network.",
             'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts off '
             'everything that already sends to it.',
             'If the address cannot be reached, or if I ask you to expose the receiver, change nothing. Tell me that the '
@@ -1077,7 +1080,10 @@ class OtelPromptTest(unittest.TestCase):
             "it needs TLS, and that I must set this up by hand with Netdata's guide, [Securing the OTLP Endpoint]"
             '(/docs/opentelemetry/securing-the-otlp-endpoint.md). Then stop and wait for me.',
             'Only if I say that the receiver is already exposed and working, use the address and protocol I give you.',
-            'Do not change the address of a listener or a firewall to make data arrive.',
+            'If that address is not loopback and does not use TLS, tell me that the telemetry crosses the network '
+            'unencrypted, and wait for me.',
+            "Show me what the checks show and the errors of the application's exporter, and stop. Do not change the address "
+            'of a listener or a firewall to make data arrive.',
         ),
         'OTLP/HTTP': (
             'Use OTLP/gRPC, which needs no change to Netdata. Turn on OTLP/HTTP only if the application sends directly to '
@@ -1102,6 +1108,7 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'show before applying': (
             'Prepare the change to the application, without applying it.',
+            'If it does not support a signal I need, tell me and stop.',
             'Show me the complete change to the code, the dependencies and the configuration before you apply any of '
             'it, and wait for my approval.',
             'Show me the change to `otel.yaml` before you write it.',
@@ -1182,6 +1189,8 @@ class OtelPromptTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(prompt)
                 rest = prompt.replace('that exposing it needs TLS, and that I must set this up by hand', '')
+                rest = rest.replace('If that address is not loopback and does not use TLS, tell me that the telemetry '
+                                    'crosses the network unencrypted, and wait for me.', '')
                 # The exporter of a Collector uses TLS unless told not to; the receiver on loopback has none.
                 rest = rest.replace('`tls.insecure: true`, which is right only for this loopback address', '')
                 self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
@@ -1228,6 +1237,15 @@ class OtelPromptTest(unittest.TestCase):
                               "&options=unaligned&format=json'", verify)
                 self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
                               'data, on a paid plan or an active trial', verify)
+
+    def test_rejected_data_has_more_causes_than_the_clock(self):
+        times = 'more than 24 hours in the past or more than 10 minutes in the future'
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertIn(times, prompt)
+        self.assertIn('For metrics, `rejected` also counts exponential histograms, names longer than 255 bytes, new charts '
+                      'over the limit of 100 for each request, and times more than 15 minutes from now.',
+                      self.prompts['otel'])
 
     def test_derived_charts_are_not_taken_for_metrics_and_say_what_they_miss(self):
         verify = self.prompts['otel']
