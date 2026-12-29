@@ -18,18 +18,18 @@
       },
       "application": {
         "title": "Application",
-        "description": "Must match the job name before `@`: the JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`.",
+        "description": "JAR file name of the application without version and `.jar`, such as `orders` for `orders-1.4.jar`.",
         "type": "string",
         "minLength": 1
       },
       "service": {
         "title": "Service",
-        "description": "Must match the job name after `@`: the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account.",
+        "description": "Systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account.",
         "type": "string"
       },
       "account": {
         "title": "Account",
-        "description": "Must match the job name after `@~`: the account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name.",
+        "description": "Account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name.",
         "type": "string"
       }
     },
@@ -85,7 +85,7 @@
     },
     "application": {
       "ui:placeholder": "orders",
-      "ui:help": "The job covers all versions and all running copies of the application.\n\nNetdata creates the job of an application itself. If one is missing, the **Details** column of the **Java applications** table tells why, and which values to use for a new job.\n\nThe name of a job is `<application>@<service>`, or `<application>@~<account>` without a service. In it, every character other than letters, digits and hyphens becomes `_`. Netdata shortens very long names."
+      "ui:help": "The job covers all versions and all running copies of the application.\n\nNetdata creates the job of an application itself. If one is missing, the **Details** column of the **Java applications** table tells why, and which values to use for a new job.\n\nThe name of a job is `<application>@<service>`, or `<application>@~<account>` without a service. In it, every character other than letters, digits and hyphens becomes `_`, and Netdata shortens very long names. So take the values of these fields from the table, not from the name: the job `shop_orders@shop` can belong to the application `shop.orders`."
     },
     "service": {
       "ui:placeholder": "shop"

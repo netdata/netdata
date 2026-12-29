@@ -345,7 +345,7 @@ modules:
               default_value: "never"
             - name: application
               group: Application
-              description: "Must match the job name before `@`: the JAR file name without version and `.jar`, such as `orders` for `orders-1.4.jar`."
+              description: "JAR file name of the application without version and `.jar`, such as `orders` for `orders-1.4.jar`."
               detailed_description: |
                 The job covers all versions and all running copies of the application. Netdata removes a version and common
                 build suffixes from the end of the name, so a job stays valid after an update.
@@ -360,7 +360,7 @@ modules:
               default_value: ""
             - name: service
               group: Application
-              description: "Must match the job name after `@`: the systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account."
+              description: "Systemd service that runs the application, without `.service` and instance, such as `shop` for `shop@2.service`. Set either this or the account."
               detailed_description: |
                 All instances of a template unit, such as `shop@1.service` and `shop@2.service`, belong to one job.
                 The same JAR file in two different services needs two jobs.
@@ -370,7 +370,7 @@ modules:
               default_value: ""
             - name: account
               group: Application
-              description: "Must match the job name after `@~`: the account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name."
+              description: "Account that runs the application outside a systemd service. Use its name, or the numeric ID of an account without a local name."
               detailed_description: |
                 Applications that somebody starts in a login session, for example, have no service. Netdata reads
                 account names only from the local `/etc/passwd`.
