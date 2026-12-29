@@ -783,11 +783,13 @@ class TrapPromptTest(unittest.TestCase):
         'existing jobs': (
             'tell me for each one its name, address and port, and whether it accepts any sender or any community.',
             'It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 '
-            'address) or `::/0` (every IPv6 address), or has ranges that together cover every address.',
+            'address) or `::/0` (every IPv6 address), or has ranges that together cover every IPv4 or every IPv6 '
+            'address.',
             'It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or '
             'empty.',
-            'If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every address, '
-            'show me that too: any such sender it accepts can then name another address as the source of a trap.',
+            'If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every IPv4 or '
+            'every IPv6 address, show me that too: any such sender it accepts can then name another address as the '
+            'source of a trap.',
             'In a job I choose to change, keep the settings it has, except as the steps below say, and',
             'Never show me its communities or keys.',
             'Tell me that this prompt does not restrict a job I do not choose to change.',
@@ -804,8 +806,8 @@ class TrapPromptTest(unittest.TestCase):
         ),
         'senders': (
             'as CIDRs (`/32` or `/128` for a single address). At least one is required. Refuse `0.0.0.0/0` and '
-            '`::/0`, or ranges that together cover every address, unless I explicitly confirm that any sender is '
-            'allowed.',
+            '`::/0`, or ranges that together cover every IPv4 or every IPv6 address, unless I explicitly confirm that '
+            'any sender is allowed.',
         ),
         'communities': (
             '`communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not '
@@ -838,6 +840,7 @@ class TrapPromptTest(unittest.TestCase):
         'other jobs and settings': (
             'Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is.',
             'Do not uncomment the stock example, because it accepts every sender.',
+            'Leave every setting that this prompt does not name at its default.',
             'if so, stop, because it overrides this file.',
         ),
         'relays': (
@@ -852,7 +855,8 @@ class TrapPromptTest(unittest.TestCase):
             'If `write_failed` is above 0, the output could not keep a trap: show me and stop.',
             'If `received` is 0, no packet reached the job.',
             'If `dropped` is above 0, the job rejected a packet.',
-            'Without it, check 3 proves that the trap arrived, not that it was stored.',
+            'Without it, if `committed` was 0 before the test, check 3 shows that a trap arrived, not that it was '
+            'stored; otherwise tell me that my trap is not confirmed.',
         ),
         'a missing trap': (
             'If the trap does not arrive, tell me what check 3 shows and stop.',
