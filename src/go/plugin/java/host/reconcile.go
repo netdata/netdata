@@ -88,9 +88,20 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.full = len(marked) >= maxProducers
 
 	h.replicas = make(map[jvm.Application][]*target)
-	h.pending = nil
+	h.shared = make(map[string]bool)
+	units := make(map[string]jvm.Application)
 	for _, t := range targets {
 		h.replicas[t.Application] = append(h.replicas[t.Application], t)
+		if t.Unit == "" {
+			continue
+		}
+		if first, ok := units[t.Unit]; ok && first != t.Application {
+			h.shared[t.Unit] = true
+		}
+		units[t.Unit] = t.Application
+	}
+	h.pending = nil
+	for _, t := range targets {
 		a := h.assess(t)
 		if a.wanted {
 			h.pending = append(h.pending, t.Process)

@@ -179,7 +179,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"startup without the option": {
 			load: LoadStartup, attempt: outcome(protocol.Ready),
-			status: statusRestart, detail: launchInstructions("checkout.service"), jvms: JVMs{NotLoaded: 1},
+			status: statusRestart, detail: launchInstructions("checkout.service", false), jvms: JVMs{NotLoaded: 1},
 		},
 		"startup refused by the check": {
 			load: LoadStartup, attempt: outcome(protocol.Blocked),
@@ -294,6 +294,137 @@ func TestStateOfAJVM(t *testing.T) {
 			assert.Empty(t, f.Checked())
 		})
 	}
+}
+
+// The lines for a systemd unit reach every JVM of the unit, so the other JVMs decide,
+// too. Each case is about the JVM of the fake host, which could have the launch option.
+func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
+	const other = fakeproc.PID + 1
+	replica := fakeproc.JVM(other, fakehost.Account, fakehost.JAR)
+	outcome := func(status string) func(*fakehost.Host, *Registration) {
+		return func(_ *fakehost.Host, reg *Registration) { reg.tried[replica.ID] = protocol.Result{Status: status} }
+	}
+	// neighbor belongs to another application of the same unit.
+	neighbor := fakeproc.JVM(other, fakehost.Account+1, "orders.jar")
+	sameUnit := func(f *fakehost.Host, _ *Registration) {
+		f.Proc.WriteOf(other, "cgroup", "0::/system.slice/checkout.service\n")
+	}
+	noService := "0::/user.slice/user-1.slice/session-1.scope\n"
+	for name, test := range map[string]struct {
+		other  jvm.Process
+		change func(*fakehost.Host, *Registration)
+		status string
+		detail string
+	}{
+		"replica that could, too": {
+			other: replica, change: outcome(protocol.Ready),
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+		"refused replica": {
+			other: replica, change: outcome(protocol.Blocked),
+			status: protocol.Blocked, detail: otherRefused(other),
+		},
+		"replica without an answer": {
+			other: replica, change: outcome(protocol.Unknown),
+			status: protocol.Blocked, detail: otherRefused(other),
+		},
+		"replica before its check": {
+			other:  replica,
+			status: statusChecking, detail: detailCheckingOthers,
+		},
+		"replica that has just started": {
+			other: replica,
+			change: func(f *fakehost.Host, _ *Registration) {
+				f.Proc.WriteOf(other, "stat", fakeproc.Stat("java", "S", replica.StartTime+1))
+			},
+			status: statusChecking, detail: detailCheckingOthers,
+		},
+		"unsupported replica": {
+			other: replica,
+			change: func(f *fakehost.Host, _ *Registration) {
+				f.Proc.WriteOf(other, "cmdline", "java\x00-javaagent:other.jar\x00-jar\x00"+fakehost.JAR+"\x00")
+			},
+			status: protocol.Blocked, detail: otherRefused(other),
+		},
+		"replica with the option": {
+			other:  replica,
+			change: func(f *fakehost.Host, _ *Registration) { f.Proc.StartAgent(other) },
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+		"replica refused by the launcher": {
+			other:  replica,
+			change: func(f *fakehost.Host, _ *Registration) { f.Proc.StartThread(other, "netdata-stack") },
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+		"replica with a load while it ran": {
+			other:  replica,
+			change: func(f *fakehost.Host, _ *Registration) { f.Load(replica.ID) },
+			status: protocol.Blocked, detail: otherLoaded(other),
+		},
+		"refused replica in another unit of this name": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				outcome(protocol.Blocked)(f, reg)
+				f.Proc.WriteOf(other, "cgroup", "0::/system.slice/system-checkout.slice/checkout@1.service\n")
+			},
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+		"other application in the unit": {
+			other: neighbor, change: sameUnit,
+			status: statusRestart, detail: launchInstructions("checkout.service", true),
+		},
+		"program without -jar in the unit": {
+			other: neighbor,
+			change: func(f *fakehost.Host, reg *Registration) {
+				sameUnit(f, reg)
+				f.Proc.WriteOf(other, "cmdline", "java\x00-cp\x00/srv\x00org.example.Main\x00")
+			},
+			status: statusRestart, detail: launchInstructions("checkout.service", true),
+		},
+		"other application in another unit": {
+			other:  neighbor,
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+		"other application outside services": {
+			other:  neighbor,
+			change: func(f *fakehost.Host, _ *Registration) { f.Proc.WriteOf(other, "cgroup", noService) },
+			status: statusRestart, detail: launchInstructions("checkout.service", false),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			reg := enroll(h, checkout, LoadStartup)
+			enroll(h, neighbor.Application, LoadNever)
+			reg.tried[f.JVM.ID] = protocol.Result{Status: protocol.Ready}
+			f.Proc.Add(test.other)
+			if test.change != nil {
+				test.change(f, reg)
+			}
+			h.refresh(t.Context())
+			row := applications(t, h)[0]
+			require.Equal(t, fakehost.Instance, row.Instance)
+			assert.Equal(t, test.status, row.Status)
+			assert.Equal(t, test.detail, row.Detail)
+			for _, p := range h.pending {
+				require.Equal(t, checkout, p.Application, "load: never must not cause a check")
+			}
+		})
+	}
+
+	// Without a unit, only the application counts.
+	t.Run("two applications outside services", func(t *testing.T) {
+		f, h := newHost(t)
+		f.Proc.AddAccount(fakehost.Account, "shop")
+		f.Proc.AddAccount(neighbor.UID, "shop2")
+		f.Proc.Add(neighbor)
+		f.Proc.WriteOf(f.JVM.PID, "cgroup", noService)
+		f.Proc.WriteOf(other, "cgroup", noService)
+		app := checkout
+		app.Service, app.Account = "", "shop"
+		enroll(h, app, LoadStartup).tried[f.JVM.ID] = protocol.Result{Status: protocol.Ready}
+		h.refresh(t.Context())
+		require.Equal(t, launchInstructions("", false), applications(t, h)[0].Detail)
+	})
 }
 
 // A JVM exports before the helper answers, and also while the list misses it.

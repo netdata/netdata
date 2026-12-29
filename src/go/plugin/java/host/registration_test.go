@@ -105,6 +105,7 @@ func TestStartupChecksEveryJVM(t *testing.T) {
 	require.Contains(t, waitForStatus(t, h, statusRestart).Detail, "systemctl edit checkout.service")
 	f.Proc.Add(second)
 	h.refresh(t.Context())
+	// The answer for the second JVM decides about the first one, too.
 	waitForStatuses(t, h, statusRestart, statusRestart)
 	withdraw()
 
@@ -124,8 +125,9 @@ func TestStartupChecksEveryJVM(t *testing.T) {
 func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 	const loadedByHelper, withOption, refused, without = 0, 1, 2, 3
 	jobs := map[Load][]string{
-		LoadNever:   {statusNotMonitored, statusNotMonitored, statusNotMonitored, statusNotMonitored},
-		LoadStartup: {statusWaitingForData, statusWaitingForData, protocol.Blocked, statusRestart},
+		LoadNever: {statusNotMonitored, statusNotMonitored, statusNotMonitored, statusNotMonitored},
+		// The first JVM stands against the launch option for the last one.
+		LoadStartup: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
 		// The load of the helper is refused, so that this JVM stays without the agent.
 		LoadRuntime: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
 	}

@@ -67,7 +67,10 @@ const (
 	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing     = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
 		"If this stays, restart the application."
-	detailChecking  = "Netdata checks whether the application can start with the launch option."
+	detailChecking = "Netdata checks whether the application can start with the launch option."
+	// The launch option reaches every JVM that starts in the same way.
+	detailCheckingOthers = "Netdata first checks the other running JVMs of this application, " +
+		"because the launch option would reach them, too. It checks a JVM when it has been running for 10 seconds."
 	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
 		"Set load to startup in the job to load the agent with the next start."
 	detailNoData = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
@@ -112,7 +115,7 @@ func (h *Host) assess(t *target) assessment {
 	case starting && !a.mayBeLoaded:
 		a.status, a.detail = statusQueued, t.Reason
 	case collector.load == LoadStartup && !a.mayBeLoaded:
-		assessCheck(&a, t, collector.tried[t.ID], busy)
+		h.assessCheck(&a, t, collector, busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
 		a.status, a.detail = statusUnsupported, detailAttachOff
 	default:
@@ -127,16 +130,50 @@ func (h *Host) assess(t *target) assessment {
 }
 
 // assessCheck describes a JVM without the agent when the job waits for a restart
-// with the launch option.
-func assessCheck(a *assessment, t *target, attempt protocol.Result, busy bool) {
+// with the launch option. The caller holds mu.
+func (h *Host) assessCheck(a *assessment, t *target, reg *Registration, busy bool) {
+	attempt := reg.tried[t.ID]
 	switch {
 	case busy || attempt.Status == "":
 		a.status, a.detail, a.wanted = statusChecking, detailChecking, !busy
-	case attempt.Status == protocol.Ready:
-		a.status, a.detail = statusRestart, launchInstructions(t.Unit)
-	default:
+		return
+	case attempt.Status != protocol.Ready:
 		a.status, a.detail = attempt.Status, attempt.Detail
+		return
 	}
+	switch obstacle, known := h.obstacle(t, reg); {
+	case obstacle != nil && obstacle.marked:
+		a.status, a.detail = protocol.Blocked, otherLoaded(obstacle.PID)
+	case obstacle != nil:
+		a.status, a.detail = protocol.Blocked, otherRefused(obstacle.PID)
+	case !known:
+		a.status, a.detail = statusChecking, detailCheckingOthers
+	default:
+		a.status, a.detail = statusRestart, launchInstructions(t.Unit, h.shared[t.Unit])
+	}
+}
+
+// obstacle looks for a JVM that may start in the same way as t, but might not start
+// with the launch option. known is unset while the check of one of them is missing.
+// The caller holds mu.
+func (h *Host) obstacle(t *target, reg *Registration) (obstacle *target, known bool) {
+	known = true
+	for _, other := range h.replicas[t.Application] {
+		outcome := reg.tried[other.ID].Status
+		switch {
+		case other.Unit != t.Unit:
+		case other.marked:
+			// The check refuses every JVM with an agent.
+			return other, true
+		case other.agent != (jvm.Agent{}):
+			// It has started with the launch option.
+		case other.Reason == jvm.ReasonStarting, other.Eligible && outcome == "":
+			known = false
+		case !other.Eligible, outcome != protocol.Ready:
+			return other, true
+		}
+	}
+	return nil, known
 }
 
 // assessLoad describes a JVM that has the agent or shall get it now.

@@ -107,6 +107,8 @@ type Host struct {
 	registrations map[jvm.Application]*Registration
 	targets       map[procfs.ID]*target
 	replicas      map[jvm.Application][]*target
+	// shared has the systemd units that run JVMs of several applications.
+	shared map[string]bool
 	// current is the running task, if any.
 	current *task
 	// full is set while Netdata has loaded the agent into as many JVMs as allowed.
