@@ -250,12 +250,29 @@ class CollectorPromptTest(unittest.TestCase):
         self.assertNotIn(check, self.prompt(single_job=True))
         self.assertNotIn(check, self.prompt(plugin_name='ibm.d.plugin'))
 
+    def test_verify_checks_the_added_go_d_job(self):
+        verify = (
+            "## Verify\n\nWait a minute, then run `curl -s 'http://localhost:19999/api/v1/allmetrics?format=json&"
+            "filter=netdata.go_d_example*_data_collection_status'` and find the data collection status of the job you "
+            'added (module `example`, the job name from step 4, with spaces, dots and colons replaced by `_`). It must '
+            'show the job collecting successfully: `success` is 1 and `failed` is 0. If the job is missing or failing, '
+            'show me the recent Netdata log lines about it and stop.\n\n## Rules')
+        for contexts in (('a.1', 'a.2'), ()):
+            with self.subTest(contexts):
+                text = self.prompt(contexts=contexts)
+                self.assertIn(verify, text)
+                self.assertNotIn('a.1', text)
+
     def test_verify_names_up_to_three_contexts(self):
-        self.assertIn('look for the contexts `a.1`, `a.2`, `a.3`. If', self.prompt(contexts=('a.1', 'a.2', 'a.3', 'a.4')))
+        contexts = ('a.1', 'a.2', 'a.3', 'a.4')
+        for fields in ({'plugin_name': 'proc.plugin'}, {'plugin_name': 'python.d.plugin'}, {'single_job': True}):
+            with self.subTest(fields):
+                self.assertIn('look for the contexts `a.1`, `a.2`, `a.3`. If', self.prompt(contexts=contexts, **fields))
 
     def test_verify_names_a_single_context_in_the_singular(self):
-        self.assertIn('look for the context `a.1`. If', self.prompt(contexts=('a.1',)))
-        self.assertIn('look for the context `a.1`. If', self.prompt(contexts=('a.1', 'a.1')))
+        for contexts in (('a.1',), ('a.1', 'a.1')):
+            with self.subTest(contexts):
+                self.assertIn('look for the context `a.1`. If', self.prompt(plugin_name='proc.plugin', contexts=contexts))
 
     def test_verify_without_contexts_names_what_the_plugin_writes_on_its_charts(self):
         cases = {
@@ -269,12 +286,26 @@ class CollectorPromptTest(unittest.TestCase):
         }
         for plugin_name, expected in cases.items():
             with self.subTest(plugin_name):
-                self.assertIn(f'look for {expected}. If', self.prompt(plugin_name=plugin_name, contexts=()))
+                text = self.prompt(plugin_name=plugin_name, contexts=(), single_job=True)
+                self.assertIn(f'look for {expected}. If', text)
+
+    def test_verify_without_a_module_name_falls_through(self):
+        cases = {
+            ('go.d.plugin', ('a.1',)): 'the context `a.1`',
+            ('go.d.plugin', ()): 'charts for Example',
+            ('python.d.plugin', ()): 'charts for Example',
+        }
+        for (plugin_name, contexts), expected in cases.items():
+            with self.subTest(plugin_name, contexts=contexts):
+                item = self.collector_item(plugin_name=plugin_name, contexts=contexts)
+                del item['meta']['module_name']
+                text, _ = render_agent_prompt(get_jinja_env(), item)
+                self.assertIn(f'look for {expected}. If', text)
 
     def test_context_tolerates_a_missing_setup(self):
         self.assertEqual({'name': 'X', 'prerequisites': [], 'file': {}, 'required_options': [], 'notes': '',
-                          'example': None, 'contexts': [], 'chart_module': None, 'chart_plugin': None},
-                         prompt_context({'meta': {'name': 'X'}}))
+                          'example': None, 'contexts': [], 'adds_go_d_job': False, 'chart_module': None,
+                          'chart_plugin': None}, prompt_context({'meta': {'name': 'X'}}))
 
 
 class OverrideTest(unittest.TestCase):

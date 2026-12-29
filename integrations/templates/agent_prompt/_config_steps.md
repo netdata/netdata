@@ -10,8 +10,7 @@
 [% else %]
 3. Ask me which settings I want to change, and leave every other setting at its default.
 [% endif %]
-[% set new_job = entry.meta.plugin_name == 'go.d.plugin' and not entry.setup.single_job %]
-4. Write the values to `[[ file.name ]]`[[ ', in the `' ~ file.section_name ~ '` section' if file.section_name ]]. Keep everything else in the file as it is.[[ ' Add one job under `jobs:`. Ask me whether a job with the same name was saved from the Netdata UI: if so, stop, because it overrides this file.' if new_job ]]
+4. Write the values to `[[ file.name ]]`[[ ', in the `' ~ file.section_name ~ '` section' if file.section_name ]]. Keep everything else in the file as it is.[[ ' Add one job under `jobs:`. Ask me whether a job with the same name was saved from the Netdata UI: if so, stop, because it overrides this file.' if adds_go_d_job ]]
 [% if example %]
 
 ```yaml

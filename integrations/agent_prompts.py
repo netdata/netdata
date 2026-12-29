@@ -104,7 +104,8 @@ def prompt_context(item):
         'notes': '' if required_options else (options.get('description') or '').strip(),
         'example': next(iter(_vetted_examples(item)), None),
         'contexts': list(contexts)[:3],
-        'chart_module': meta['module_name'] if plugin_name in _CHART_MODULE_PLUGINS else None,
+        'adds_go_d_job': bool(file.get('name', '').strip()) and plugin_name == 'go.d.plugin' and not setup.get('single_job'),
+        'chart_module': meta.get('module_name') if plugin_name in _CHART_MODULE_PLUGINS else None,
         'chart_plugin': plugin_name if plugin_name in _CHART_PLUGIN_PLUGINS else None,
     }
 
