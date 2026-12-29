@@ -38,9 +38,11 @@ static void create_node_instance_result_job(const char *machine_guid, const char
         return;
     }
 
-    // Being removed: the removal clears the node_id in the database, so it MUST NOT be stored after that.
+    // A removal is in progress and may clear the node_id in the database: it MUST NOT be stored after that. If the
+    // removal gives up, the node still has no node_id, so its next state update registers it again.
     if (unlikely(!pinned)) {
-        nd_log_daemon(NDLP_INFO, "Ignoring CreateNodeInstanceResult for %s: the node is being removed", machine_guid);
+        nd_log_daemon(NDLP_INFO, "Ignoring CreateNodeInstanceResult for %s: a removal of the node is in progress",
+                      machine_guid);
         return;
     }
 
@@ -1755,7 +1757,8 @@ void aclk_arm_node_manifest_all_hosts(void)
 // unit test: the node a CreateNodeInstanceResult is for stays allocated until the result is applied
 //
 // The jobs run on the real event loop and its batch worker. Holding the mutex of the database connection parks a job
-// at its SQL, after it updated the node and before it queues the node state update.
+// at its SQL, after it updated the node and before it queues the node state update. A pin released between the two
+// would not be noticed: no lock can park the job there.
 
 #define NODE_ID_TEST_GUID   "a11ce000-0000-4000-8000-0000000000a1"
 #define NODE_ID_TEST_MARKER "a11ce000-0000-4000-8000-0000000000a2"
@@ -1791,9 +1794,10 @@ static RRDHOST *node_id_test_host(const char *guid)
     return host;
 }
 
-static void node_id_test_send(const char *machine_guid, const char *node_id)
+static void node_id_test_send(const char *machine_guid, const char *node_id, struct aclk_sync_completion *sc)
 {
     aclk_query_t *query = aclk_query_new(CREATE_NODE_INSTANCE);
+    query->sync_completion = sc;
     query->machine_guid = strdupz(machine_guid);
     query->data.node_id = strdupz(node_id);
     aclk_add_job(query);
@@ -1804,12 +1808,6 @@ static bool node_id_test_updated(RRDHOST *host)
 {
     struct aclk_sync_cfg_t *cfg = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
     return cfg && aclk_send_timestamp_get(&cfg->node_manifest_send_time) != 0;
-}
-
-static bool node_id_test_scheduled(RRDHOST *host)
-{
-    struct aclk_sync_cfg_t *cfg = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
-    return cfg && __atomic_load_n(&cfg->timer_initialized, __ATOMIC_ACQUIRE);
 }
 
 static bool node_id_test_stored(nd_uuid_t *host_id)
@@ -1831,13 +1829,15 @@ static void node_id_test_remove(RRDHOST *host)
     rrdhost_free___consume_metadata_lifetime_writelock(host);
 }
 
-// Jobs and the commands they queue run in order. The last thing a job does is to queue a node state update, which
-// starts the timer of its node, so when that happens for a new node every earlier job has finished.
+// Jobs run in order, so when a new one finishes the earlier ones have too. Removing its node then waits until the loop
+// has run every command queued before the removal, the ones of the earlier jobs included.
 static void node_id_test_wait_for_jobs(void)
 {
     RRDHOST *marker = node_id_test_host(NODE_ID_TEST_MARKER);
-    node_id_test_send(NODE_ID_TEST_MARKER, "b0b00000-0000-4000-8000-000000000001");
-    NODE_ID_TEST_CHECK(NODE_ID_TEST_WAIT(node_id_test_scheduled(marker)), "the jobs did not finish");
+    struct aclk_sync_completion *sc = aclk_sync_completion_create();
+    node_id_test_send(NODE_ID_TEST_MARKER, "b0b00000-0000-4000-8000-000000000001", sc);
+    NODE_ID_TEST_CHECK(aclk_sync_completion_timedwait(sc, NODE_ID_TEST_TIMEOUT_UT / USEC_PER_SEC),
+                       "the jobs did not finish");
     node_id_test_remove(marker);
 }
 
@@ -1854,7 +1854,7 @@ int aclk_node_id_unittest(void)
     // a removal owns the node: the result is dropped, in memory and in the database
     if (!rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock))
         fatal("NODE ID unittest: an idle host is pinned");
-    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000002");
+    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000002", NULL);
     node_id_test_wait_for_jobs();
     NODE_ID_TEST_CHECK(UUIDiszero(host->node_id), "a node being removed got a node id");
     NODE_ID_TEST_CHECK(!node_id_test_stored(&host_id), "the node id of a node being removed was stored");
@@ -1867,7 +1867,7 @@ int aclk_node_id_unittest(void)
 
     sqlite3_mutex *db_mutex = sqlite3_db_mutex(db_meta);
     sqlite3_mutex_enter(db_mutex);
-    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000003");
+    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000003", NULL);
     NODE_ID_TEST_CHECK(NODE_ID_TEST_WAIT(node_id_test_updated(host)), "the node was not updated");
     bool removed = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
     NODE_ID_TEST_CHECK(!removed, "the node can be removed while its node id is updated");
