@@ -353,9 +353,10 @@ func send(t *testing.T, f *fakehost.Host, pid int) int {
 		PID:       pid,
 		StartTime: f.JVM.StartTime,
 	}
-	reply, err := http.DefaultClient.Do(
-		fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export)),
-	)
+	req := fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export))
+	// A changed job can restart the receiver, which ends the connections that the client keeps.
+	req.Close = true
+	reply, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.NoError(t, reply.Body.Close())
 	return reply.StatusCode
