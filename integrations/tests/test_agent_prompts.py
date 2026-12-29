@@ -33,11 +33,43 @@ class FinishPromptTest(unittest.TestCase):
         self.assertEqual(('', []), self.finish(' \n'))
 
     def test_a_body_with_its_own_rules_is_a_problem(self):
-        self.assertEqual(1, len(self.finish('## Goal\n\nX.\n\n## Rules\n\n- none')[1]))
+        for heading in ('## Rules', '## Rules ##', '## Rules ##  '):
+            with self.subTest(heading):
+                self.assertEqual(1, len(self.finish(f'## Goal\n\nX.\n\n{heading}\n\n- none')[1]))
 
     def test_links_work_outside_the_repository(self):
         text, _ = self.finish('[a](/docs/x.md) [b](#option-url)')
         self.assertTrue(text.startswith('[a](https://github.com/netdata/netdata/blob/master/docs/x.md) b\n'))
+
+    def test_relative_links_become_their_text(self):
+        cases = {
+            '[a](../x.md)': 'a',
+            '[a](x.md)': 'a',
+            '[a](../../R.md#y)': 'a',
+            '[a](../x.md "Title")': 'a',
+            '[`a[0]`](#option-a)': '`a[0]`',
+            '[a](https://example.com/x)': '[a](https://example.com/x)',
+            '[a](mailto:x@example.com)': '[a](mailto:x@example.com)',
+        }
+        for source, expected in cases.items():
+            with self.subTest(source):
+                self.assertEqual((f'{expected}\n\n{RULES}\n', []), self.finish(source))
+
+    def test_code_is_left_alone(self):
+        code = 're: ^[0-9](#.*)$ [t](../x.md) [d](/docs/x.md) <details>'
+        regions = {
+            'backtick fence': f'```yaml\n<details>\n{code}\n\n{code}\n```',
+            'tilde fence': f'~~~\n{code}\n```\n{code}\n~~~',
+            'indented fence': f'1. Step\n\n   ```yaml\n   {code}\n   ```',
+            'fence opening a list item': f'- ```yaml\n  {code}\n\n  {code}\n  ```',
+            'code span': f'Set `{code}` here',
+            'code span with a longer fence': f'Set ``{code} ` `` here',
+            'install placeholder': '```bash\n{% install_command %}\n```',
+        }
+        for name, region in regions.items():
+            with self.subTest(name):
+                text, problems = self.finish(f'<details>\n[a](../x.md)\n\n{region}\n\n[b](#y)\n</details>')
+                self.assertEqual((f'a\n\n{region}\n\nb\n\n{RULES}\n', []), (text, problems))
 
     def test_folding_html_is_removed_but_its_text_stays(self):
         text, _ = self.finish('<details>\n<summary>More</summary>\n\nBody\n\n</details>')

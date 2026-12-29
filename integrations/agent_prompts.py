@@ -15,11 +15,21 @@ INSTALL_COMMAND = '{% install_command %}'
 TEMPLATES = {}
 
 _RULES_TEMPLATE = 'agent_prompt/rules.md'
-_RULES_HEADING_RE = re.compile(r'^##[ \t]+Rules[ \t]*$', re.IGNORECASE | re.MULTILINE)
+_RULES_HEADING_RE = re.compile(r'^##[ \t]+Rules(?:[ \t]+#+)?[ \t]*$', re.IGNORECASE | re.MULTILINE)
 _FOLDING_TAG = r'</?(?:details|summary)\b[^>]*>'
-# A tag alone on its line goes with the line.
-_FOLDING_TAG_RE = re.compile(rf'^[ \t]*{_FOLDING_TAG}[ \t]*\n|{_FOLDING_TAG}', re.IGNORECASE | re.MULTILINE)
-_ANCHOR_LINK_RE = re.compile(r'\[([^\[\]]*)\]\(#[^)]*\)')
+# Code comes first, so that nothing inside it matches as a tag or a link. A fence may open a list item, and an
+# unclosed one runs to the end. A folding tag alone on its line goes with the line. Link text may hold code spans.
+_CLEANUP_RE = re.compile(
+    r'(?P<code>'
+    r'^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(?P<fence>`{3,}(?![^\n]*`)|~{3,}).*?(?:^[ \t]*(?P=fence)[`~]*[ \t]*$|\Z)'
+    r'|(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)'
+    r')'
+    rf'|^[ \t]*{_FOLDING_TAG}[ \t]*\n|{_FOLDING_TAG}'
+    r'|!?\[(?P<text>(?:`[^`\n]*`|[^\[\]`])*)\]'
+    r'\((?P<target>(?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\)',
+    re.DOTALL | re.IGNORECASE | re.MULTILINE,
+)
+_ABSOLUTE_TARGETS = ('http://', 'https://', 'mailto:')
 
 
 def render_agent_prompt(env, item, variables=None):
@@ -38,9 +48,7 @@ def render_agent_prompt(env, item, variables=None):
 
 def finish_prompt(env, body):
     """Clean ``body`` and append the Rules block. Returns ``(text, problems)``; a blank body gives ``('', [])``."""
-    body = _FOLDING_TAG_RE.sub('', body)
-    body = _ANCHOR_LINK_RE.sub(r'\1', body)
-    body = body.replace('](/', f'](https://github.com/{AGENT_REPO}/blob/master/').strip()
+    body = _CLEANUP_RE.sub(_clean_match, body).strip()
 
     if not body:
         return '', []
@@ -52,3 +60,14 @@ def finish_prompt(env, body):
     rules = env.get_template(_RULES_TEMPLATE).render().strip()
 
     return f'{body}\n\n{rules}\n', problems
+
+
+def _clean_match(match):
+    text, target = match['text'], match['target']
+
+    if match['code'] or (target and target.startswith(_ABSOLUTE_TARGETS)):
+        return match[0]
+    if target and target.startswith('/'):
+        return match[0].replace('](/', f'](https://github.com/{AGENT_REPO}/blob/master/')
+
+    return text or ''
