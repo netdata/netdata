@@ -672,6 +672,15 @@ class DeployCatalogueTest(unittest.TestCase):
         for prompt in set(prompts):
             self.assertIn('myself in a terminal, without ` --non-interactive`, and wait', prompt)
 
+    @staticmethod
+    def steps(prompt):
+        """The numbered steps, each with its nested lines."""
+        section = prompt.split('\n## Steps\n')[1].split('\n## Verify\n')[0]
+        return [step.strip() for step in re.split(r'^\d+\. ', section, flags=re.M)[1:]]
+
+    def approval_step(self, name):
+        return next(step for step in self.steps(dict(self.prompts(self.rich))[name]) if 'approval' in step)
+
     def test_a_missing_claim_token_is_asked_for_before_use(self):
         wording = {
             'deploy-docker, Docker Compose': ('file shows', 'save it', 'Save the content below'),
@@ -685,7 +694,7 @@ class DeployCatalogueTest(unittest.TestCase):
                 subject, use, use_step = wording.get(name, ('command shows', 'run the command', '[Rr]un the command'))
                 question = (f'If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token and '
                             f'put it in that place before you {use}.')
-                steps = re.findall(r'^\d+\. (.+)$', prompt.split('\n## Steps\n')[1].split('\n## Verify\n')[0], re.M)
+                steps = self.steps(prompt)
                 self.assertEqual(1, steps.count(question))
                 asked = steps.index(question)
                 used = [index for index, step in enumerate(steps) if step != question and re.search(use_step, step)]
@@ -705,16 +714,28 @@ class DeployCatalogueTest(unittest.TestCase):
 
     def test_installer_side_effects_are_approved(self):
         for name, texts in {
-            'deploy-linux-generic': ('`netdata` user', '`docker`', 'automatic updates'),
+            'deploy-linux-generic': ('`netdata` user', '`docker`', 'automatic updates', "Netdata's package repository",
+                                     'on CentOS, RHEL, AlmaLinux, Rocky Linux and CloudLinux', 'EPEL',
+                                     'from version 9', 'CodeReady Builder (CRB)'),
             'deploy-macos': ('`netdata` user', 'automatic updates'),
             'deploy-freebsd': ('`netdata` user', '`docker`', 'automatic updates'),
             'deploy-windows': ('Windows Firewall',),
-            'deploy-kubernetes': ('service account', 'Secrets', 'Ingress'),
+            'deploy-kubernetes': ('service account', 'Secrets', 'Ingress', 'network, process and IPC namespaces',
+                                  '`SYS_ADMIN` and `SYS_PTRACE`', 'no AppArmor confinement', '`/proc` (read-only)',
+                                  '`/sys`', '`/var/log`', '`/var/lib/netdata-k8s-child`'),
         }.items():
-            step = re.search(r'^\d+\. (.*approval.*)$', self.rich[name]['agent_prompt'], re.M)[1]
+            step = self.approval_step(name)
             for text in texts:
                 with self.subTest(name, text=text):
                     self.assertIn(text, step)
+
+    def test_long_disclosures_are_nested_lists(self):
+        for name in ('deploy-linux-generic', 'deploy-macos', 'deploy-freebsd', 'deploy-kubernetes', 'deploy-docker',
+                     'deploy-docker, Docker Compose', 'deploy-docker, Docker Swarm'):
+            with self.subTest(name):
+                self.assertRegex(self.approval_step(name),
+                                 r'\A[^\n]+:\n(?:   - [^\n]+\n){3,}\n'
+                                 r'   Wait for my approval\. Do not print the claim token\.\Z')
 
     def test_the_claim_check_can_be_left_to_the_user(self):
         for name in ('deploy-linux-generic', 'deploy-macos', 'deploy-freebsd', 'deploy-windows'):
@@ -724,7 +745,8 @@ class DeployCatalogueTest(unittest.TestCase):
 
     def test_swarm_goes_on_after_the_ignored_options_it_announced(self):
         prompt = dict(self.prompts(self.rich))['deploy-docker, Docker Swarm']
-        self.assertIn('ignores an option other than `network_mode`, `pid` and `security_opt`', prompt)
+        self.assertIn('ignores an option other than `network_mode`, `pid` and `security_opt`, or rejects any option, '
+                      'show me the message and stop. In that case, if Docker only ignored the option, ', prompt)
 
     def test_methods_that_are_files_have_their_own_prompt(self):
         expected = ['Docker Compose', 'Docker Swarm', 'Existing Cluster']

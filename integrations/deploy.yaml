@@ -22,7 +22,14 @@
 
     ## Steps
 
-    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud and runs it as root. Tell me too that the installer creates a `netdata` user, adds it to some groups if they exist, such as `docker`, sets up a `netdata` service that starts at boot, can add Netdata's package repository, and turns on automatic updates where the system supports them. Wait for my approval. Do not print the claim token.
+    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud and runs it as root, and that the installer:
+       - creates a `netdata` user and adds it to some groups if they exist, such as `docker`
+       - sets up a `netdata` service that starts at boot
+       - can add Netdata's package repository
+       - on CentOS, RHEL, AlmaLinux, Rocky Linux and CloudLinux, can also add the EPEL repository and, from version 9, enable the CodeReady Builder (CRB) repository
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
     2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
     3. Run the command with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo password. If sudo needs one, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
     4. Let it finish. It can take several minutes.
@@ -247,7 +254,14 @@
 
     ## Steps
 
-    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, which installs build dependencies with Homebrew, builds Netdata from source and installs it as root. Tell me too that the installer creates a hidden `netdata` user, sets up a system service that starts at boot, and turns on automatic updates where the system supports them. Wait for my approval. Do not print the claim token.
+    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the installer:
+       - installs build dependencies with Homebrew
+       - builds Netdata from source and installs it as root
+       - creates a hidden `netdata` user
+       - sets up a system service that starts at boot
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
     2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
     3. Run the command as my normal user, without sudo in front, with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo password. If sudo needs one, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
     4. Let it finish. Building from source can take a long time.
@@ -303,7 +317,14 @@
 
     ## Steps
 
-    1. Tell me what the container gets, and wait for my approval: Netdata runs with the host's network and process namespaces, read-only mounts of the host's filesystem, access to the Docker socket, the `SYS_ADMIN` and `SYS_PTRACE` capabilities, and no AppArmor confinement. Do not print the claim token.
+    1. Tell me what the container gets:
+       - the host's network and process namespaces
+       - read-only mounts of the host's filesystem
+       - access to the Docker socket
+       - the `SYS_ADMIN` and `SYS_PTRACE` capabilities
+       - no AppArmor confinement
+
+       Wait for my approval. Do not print the claim token.
     2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
     3. Run the command as it is. Docker downloads the image first, which can take several minutes.
 
@@ -394,7 +415,14 @@
 
         ## Steps
 
-        1. Tell me what the container gets, and wait for my approval: Netdata runs with the host's network and process namespaces, read-only mounts of the host's filesystem, access to the Docker socket, the `SYS_ADMIN` and `SYS_PTRACE` capabilities, and no AppArmor confinement. Do not print the claim token.
+        1. Tell me what the container gets:
+           - the host's network and process namespaces
+           - read-only mounts of the host's filesystem
+           - access to the Docker socket
+           - the `SYS_ADMIN` and `SYS_PTRACE` capabilities
+           - no AppArmor confinement
+
+           Wait for my approval. Do not print the claim token.
         2. If the file shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you save it.
         3. Save the content below as `docker-compose.yml` in that directory. If the directory already has a Compose file, under this name or another one such as `compose.yaml`, back it up and merge the `netdata` service and the three volumes into it instead. If it already has a service or volume with one of these names, tell me the name without showing its content, and wait.
         4. If the file has a claim token, make the file readable only by its owner: `chmod 600`.
@@ -505,12 +533,17 @@
 
         ## Steps
 
-        1. Tell me what the stack does, and wait for my approval. It runs one Netdata container on every active node, now and when a node joins. Each container gets read-only mounts of its node's filesystem, access to the Docker socket, and the `SYS_ADMIN` and `SYS_PTRACE` capabilities. The file also asks for the node's network and process namespaces and for no AppArmor confinement (`network_mode`, `pid`, `security_opt`), but `docker stack deploy` ignores these three options. Netdata then sees less of each node, and its port 19999 is not open on the nodes. Do not print the claim token.
+        1. Tell me what the stack does:
+           - It runs one Netdata container on every active node, now and when a node joins.
+           - Each container gets read-only mounts of its node's filesystem, access to the Docker socket, and the `SYS_ADMIN` and `SYS_PTRACE` capabilities.
+           - The file also asks for the node's network and process namespaces and for no AppArmor confinement (`network_mode`, `pid`, `security_opt`), but `docker stack deploy` ignores these three options. Netdata then sees less of each node, and its port 19999 is not open on the nodes.
+
+           Wait for my approval. Do not print the claim token.
         2. If the file shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you save it.
         3. Save the content below as `netdata-stack.yml` in that directory. If the file exists, back it up first.
         4. If the file has a claim token, make the file readable only by its owner: `chmod 600`.
         5. In that directory, run `docker stack deploy -c netdata-stack.yml netdata`.
-        6. If Docker says that it ignores an option other than `network_mode`, `pid` and `security_opt`, or rejects any option, show me the message and stop. When Docker only ignores an option, it still deploys the stack, so tell me whether the stack is there (`docker stack ls`) and ask me whether to keep it and go on.
+        6. If Docker says that it ignores an option other than `network_mode`, `pid` and `security_opt`, or rejects any option, show me the message and stop. In that case, if Docker only ignored the option, it still deployed the stack: tell me whether the stack is there (`docker stack ls`) and ask me whether to keep it and go on.
 
         The file content:
 
@@ -643,7 +676,13 @@
 
     ## Steps
 
-    1. Tell me that the command below adds the Netdata chart repository to Helm on this machine and installs the chart as the release `netdata`, with one parent pod that stores the metrics and one child pod on each node that collects them. Tell me too that the chart creates a service account that can read resources of the whole cluster, Secrets included, and an Ingress for the host `netdata.k8s.local`. Wait for my approval. Do not print the claim token.
+    1. Tell me that the command below adds the Netdata chart repository to Helm on this machine and installs the chart as the release `netdata`, and that the chart creates:
+       - one parent pod that stores the metrics
+       - one child pod on each node that collects them. It runs with the node's network, process and IPC namespaces, the `SYS_ADMIN` and `SYS_PTRACE` capabilities, and no AppArmor confinement. It mounts the node's `/proc` (read-only), `/sys` and `/var/log`, and keeps its data on the node in `/var/lib/netdata-k8s-child`
+       - a service account that can read resources of the whole cluster, Secrets included
+       - an Ingress for the host `netdata.k8s.local`
+
+       Wait for my approval. Do not print the claim token.
     2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
     3. Run the command. If I chose another namespace, add ` -n <namespace>` at the very end.
 
@@ -886,7 +925,13 @@
     ## Steps
 
     1. Ask me whether you may install the packages that the installer needs, then run this as root: `pkg install -y bash e2fsprogs-libuuid git curl autoconf automake pkgconf pidof liblz4 libuv json-c cmake gmake`
-    2. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, which builds Netdata from source and installs it as root. Tell me too that the installer creates a `netdata` user, adds it to some groups if they exist, such as `docker`, sets up a `netdata` service that starts at boot, and turns on automatic updates where the system supports them. Wait for my approval. Do not print the claim token.
+    2. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the installer:
+       - builds Netdata from source and installs it as root
+       - creates a `netdata` user and adds it to some groups if they exist, such as `docker`
+       - sets up a `netdata` service that starts at boot
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
     3. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
     4. Run the command with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo or doas password. If one is needed, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
     5. Let it finish. Building from source can take a long time.
