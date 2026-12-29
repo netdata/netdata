@@ -33,13 +33,14 @@ func launchInstructions(unit string, shared bool) string {
 }
 
 // commandInstructions puts the option into one java command. Every program that the
-// script or the application starts would inherit a variable. The option is there only
-// while the launcher exists.
+// script or the application starts would inherit a variable. The option depends on the
+// start file, because a removal deletes that one first and the launcher much later.
 func commandInstructions() string {
 	return fmt.Sprintf("In the script that starts it, add this to the java command in front of -jar, and restart it: "+
-		"$(f=%s; [ -r $f ] && echo -javaagent:$f) "+
+		"$(d=%s; [ -r $d/%s ] && echo -javaagent:$d/%s) "+
 		"This works only in a shell script. If another program starts java directly, such as supervisord, "+
-		"let it start a script instead. %s", jvm.BundledLauncher(), wayBack("application", "option"))
+		"let it start a script instead. %s", filepath.Dir(jvm.BundledStartFile()), filepath.Base(jvm.BundledStartFile()),
+		filepath.Base(jvm.BundledLauncher()), wayBack("application", "option"))
 }
 
 // wayBack tells when to remove the option. Netdata cannot see every reason.

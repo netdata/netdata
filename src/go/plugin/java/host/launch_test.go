@@ -10,7 +10,7 @@ import (
 
 func TestLaunchInstructions(t *testing.T) {
 	const directory = "/usr/share/netdata/java"
-	const option = "$(f=" + directory + "/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) "
+	const option = "$(d=" + directory + "; [ -r $d/start.env ] && echo -javaagent:$d/netdata-java-start.jar) "
 	for unit, want := range map[string]string{
 		"orders.service":       "Run systemctl edit orders.service, add ",
 		"orders@.service":      "Run systemctl edit orders@.service, add ",

@@ -70,6 +70,21 @@ printf '%s\n' "$NETDATA_CMAKE_OPTIONS"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
 
+    def test_option_in_a_command_follows_start_env(self):
+        # Between the shell command and the start of Java, no process shows that it needs the launcher. So the command
+        # must do without it from the first step of a removal, which is seconds before the launcher can go.
+        readme = (ROOT / 'src/go/plugin/java/README.md').read_text()
+        option = re.search(r'^java (\$\(.*\)) -jar ', readme, re.M).group(1)
+        with tempfile.TemporaryDirectory() as directory:
+            command = f"echo {option.replace(f'/{DATA}', directory)} -jar orders.jar"
+            launcher = Path(directory, LAUNCHER)
+            for file in (launcher, Path(directory, 'start.env')):
+                file.touch()
+            for expected in (f'-javaagent:{launcher} -jar orders.jar\n', '-jar orders.jar\n'):
+                result = subprocess.run(['/bin/sh', '-c', command], capture_output=True, text=True)
+                self.assertEqual((result.stdout, result.stderr), (expected, ''))
+                Path(directory, 'start.env').unlink(missing_ok=True)
+
 
 @unittest.skipUnless(platform.system() == 'Linux' and subprocess.run([*SUDO, 'true'], capture_output=True).returncode == 0,
                      'Requires root on Linux')

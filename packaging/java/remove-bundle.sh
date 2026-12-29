@@ -9,14 +9,14 @@ java="$(cd "$(dirname "$0")" && pwd)" || exit 1
 launcher="${java}/netdata-java-start.jar"
 script="${java}/remove.sh"
 
-# A service reads this file when it starts. Without the file, it starts without the launch option.
+# Services and the documented shell command need this file. Without it, they start Java without the launch option.
 rm -f "${java}/start.env" || exit 1
 for file in "${java}"/* "${java}"/.[!.]*; do
   [ "${file}" = "${launcher}" ] || [ "${file}" = "${script}" ] || rm -rf "${file}"
 done
 
 # A JVM with the option does not start without the launcher. A process with the option in its environment
-# passes it on to each JVM that it starts. A service may have read the file just before its removal.
+# passes it on to each JVM that it starts. A service or a shell may have read the file just before its removal.
 sleep 2
 keep_launcher() {
   # Only root can see the environment of all processes.

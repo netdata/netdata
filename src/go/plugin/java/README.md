@@ -189,12 +189,13 @@ cgroup v1 have them elsewhere.
 ### The option in one java command
 
 ```sh
-java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) -jar orders.jar
+java $(d=/usr/share/netdata/java; [ -r $d/start.env ] && echo -javaagent:$d/netdata-java-start.jar) -jar orders.jar
 ```
 
 This reaches exactly one JVM. An exported `JDK_JAVA_OPTIONS` would also reach every Java program that the script or the
-application starts. The shell leaves the option out when the launcher doesn't exist. The table shows this form for
-services that also run other Java programs and for applications outside a service, which include the services of
+application starts. The shell leaves the option out when `start.env` doesn't exist. A removal of Netdata deletes this
+file first. It deletes the launcher seconds later, and only when no process has the option. The table shows this form
+for services that also run other Java programs and for applications outside a service, which include the services of
 `systemd --user`.
 
 Use it, too, when the lines for a service have no effect. They reach only programs that inherit the environment of

@@ -294,7 +294,7 @@ modules:
                   `sudo`, `su`, `env -i` or cron starts it with an environment of its own. Remove the lines.
 
                 ```sh
-                java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) \
+                java $(d=/usr/share/netdata/java; [ -r $d/start.env ] && echo -javaagent:$d/netdata-java-start.jar) \
                   -jar orders.jar
                 ```
 
