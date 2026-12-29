@@ -179,7 +179,7 @@ void websocket_protocol_exception(WS_CLIENT *wsc, WEBSOCKET_CLOSE_CODE reason_co
 
         // Remove client from thread
         if (wsc->wth) {
-            websocket_thread_send_command(wsc->wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+            websocket_thread_request_client_removal(wsc);
         }
     }
 }
@@ -481,7 +481,7 @@ static bool websocket_protocol_process_control_message(
                 // Ensure immediate removal from thread/poll
                 if (wsc->wth) {
                     websocket_info(wsc, "Closing TCP connection after completed handshake (server initiated)");
-                    websocket_thread_send_command(wsc->wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+                    websocket_thread_request_client_removal(wsc);
                 }
 
                 // The RFC requires us to close the TCP connection immediately now
@@ -495,7 +495,7 @@ static bool websocket_protocol_process_control_message(
                 // Remove client from thread
                 if (wsc->wth) {
                     websocket_info(wsc, "Closing TCP connection (duplicate close from client)");
-                    websocket_thread_send_command(wsc->wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+                    websocket_thread_request_client_removal(wsc);
                 }
 
                 // Move to CLOSED state and close the connection
@@ -860,9 +860,9 @@ ssize_t websocket_protocol_got_data(WS_CLIENT *wsc, char *data, size_t length) {
     if (!wsc || !data || !length)
         return -1;
     
-    // Keep processing frames until we can't process any more
+    // Keep processing frames until we can't process any more, or the client is to be removed
     size_t processed = 0;
-    while (processed < length) {
+    while (processed < length && !wsc->remove_requested) {
         // Try to consume one complete frame
         ssize_t consumed = 0;
         WEBSOCKET_FRAME_RESULT result = websocket_protocol_consume_frame(wsc, data + processed, length - processed, &consumed);
