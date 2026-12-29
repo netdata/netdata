@@ -76,7 +76,15 @@ static void rrdset_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     st->parts.name = string_strdupz(ctr->name);
 
     st->family = (ctr->family && *ctr->family) ? rrd_string_strdupz(ctr->family) : rrd_string_strdupz(ctr->type);
-    st->context = (ctr->context && *ctr->context) ? rrd_string_strdupz(ctr->context) : rrd_string_strdupz(chart_full_id);
+
+    // A chart without a context cannot be linked to the contexts index, and then it cannot have dimensions.
+    // Sanitizing may leave nothing (NULL) of a context that was given, e.g. a space or underscores only.
+    st->context = rrd_string_strdupz(ctr->context);
+    if(!st->context)
+        st->context = rrd_string_strdupz(chart_full_id);
+    if(unlikely(!st->context))
+        // the id is truncated, so a very long type may leave nothing of it either
+        st->context = string_strdupz("unknown");
 
     st->units = rrd_string_strdupz(ctr->units);
     st->title = rrd_string_strdupz(ctr->title);
@@ -220,12 +228,19 @@ static void rrdset_delete_callback(const DICTIONARY_ITEM *item __maybe_unused, v
 // would hand back the very same STRING - the whole update is provably a no-op and can be
 // skipped. A mismatch (including one that only sanitizing would resolve) falls through to
 // the full path, so this is one-directional and cannot skip a real change.
-static inline bool rrdset_metadata_field_update(STRING **field, const char *value) {
+//
+// With keep_if_blank, a value with nothing left after sanitizing is treated like an empty
+// one: as not given.
+static inline bool rrdset_metadata_field_update(STRING **field, const char *value, bool keep_if_blank) {
     if(!value || !*value || string_strcmp(*field, value) == 0)
         return false;
 
+    STRING *sanitized = rrd_string_strdupz(value);
+    if(!sanitized && keep_if_blank)
+        return false;
+
     STRING *old = *field;
-    *field = rrd_string_strdupz(value);
+    *field = sanitized;
     bool changed = (old != *field);
     string_freez(old);
 
@@ -253,22 +268,22 @@ static bool rrdset_conflict_callback(const DICTIONARY_ITEM *item __maybe_unused,
         ctr->react_action |= RRDSET_REACT_UPDATED;
     }
 
-    if(rrdset_metadata_field_update(&st->plugin_name, ctr->plugin))
+    if(rrdset_metadata_field_update(&st->plugin_name, ctr->plugin, false))
         ctr->react_action |= RRDSET_REACT_PLUGIN_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->module_name, ctr->module))
+    if(rrdset_metadata_field_update(&st->module_name, ctr->module, false))
         ctr->react_action |= RRDSET_REACT_MODULE_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->title, ctr->title))
+    if(rrdset_metadata_field_update(&st->title, ctr->title, false))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->units, ctr->units))
+    if(rrdset_metadata_field_update(&st->units, ctr->units, false))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->family, ctr->family))
+    if(rrdset_metadata_field_update(&st->family, ctr->family, false))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
-    if(rrdset_metadata_field_update(&st->context, ctr->context))
+    if(rrdset_metadata_field_update(&st->context, ctr->context, true))
         ctr->react_action |= RRDSET_REACT_UPDATED;
 
     if(st->chart_type != ctr->chart_type) {

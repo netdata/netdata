@@ -2273,6 +2273,85 @@ static int test_rrdset_context_switch_releases_old_instance(void) {
     return rc;
 }
 
+// A context with nothing left after sanitizing is treated as not given: a new chart gets its id as context and
+// an existing chart keeps the context it has. Either way the chart is linked to an instance and takes dimensions.
+static int test_rrdset_blank_context_is_not_used(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+
+    // long enough to push everything else out of the truncated chart id
+    char blank_type[RRD_ID_LENGTH_MAX + 10];
+    memset(blank_type, '_', sizeof(blank_type) - 1);
+    blank_type[sizeof(blank_type) - 1] = '\0';
+
+    static const char *blanks[] = { NULL, "", " ", " \t ", "\x01", "_", "___", " _ " };
+
+    for(size_t i = 0; i < _countof(blanks) * 2; i++) {
+        const char *blank = blanks[i / 2];
+        bool blank_id = i % 2;
+
+        RRDSET *st = rrdset_create_localhost(
+            blank_id ? blank_type : "netdata", "unittest-blank-context", NULL, "netdata", blank,
+            "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+
+        const char *expected = blank_id ? "unknown" : "netdata.unittest-blank-context";
+        if(strcmp(rrdset_context(st), expected) != 0 || !st->rrdcontexts.rrdinstance) {
+            fprintf(stderr, "%s: new chart, blank context %zu, blank id %d: context is '%s' instead of '%s'%s\n",
+                    __FUNCTION__, i / 2, blank_id, rrdset_context(st), expected,
+                    st->rrdcontexts.rrdinstance ? "" : ", without an instance");
+            rc = 1;
+        }
+        else {
+            RRDDIM *rd = rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+            if(!rd->rrdcontexts.rrdmetric) {
+                fprintf(stderr, "%s: new chart, blank context %zu: the dimension has no metric\n", __FUNCTION__, i / 2);
+                rc = 1;
+            }
+        }
+
+        rrdset_free(st);
+        dictionary_garbage_collect(localhost->rrdset_root_index_name);
+        dictionary_garbage_collect(localhost->rrdset_root_index);
+    }
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-blank-context", NULL, "netdata", "unittest.blank_context",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    RRDINSTANCE *ri = rrdinstance_acquired_value(st->rrdcontexts.rrdinstance);
+    uint32_t version = rrdset_metadata_version(st);
+
+    for(size_t i = 0; i < _countof(blanks); i++) {
+        rrdset_create_localhost(
+            "netdata", "unittest-blank-context", NULL, "netdata", blanks[i],
+            "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+
+        if(strcmp(rrdset_context(st), "unittest.blank_context") != 0 ||
+           rrdinstance_acquired_value(st->rrdcontexts.rrdinstance) != ri) {
+            fprintf(stderr, "%s: existing chart, blank context %zu: the context changed to '%s'\n",
+                    __FUNCTION__, i, rrdset_context(st));
+            rc = 1;
+        }
+
+        if(rrdset_metadata_version(st) != version) {
+            fprintf(stderr, "%s: existing chart, blank context %zu: reported as a metadata change\n", __FUNCTION__, i);
+            rc = 1;
+            version = rrdset_metadata_version(st);
+        }
+    }
+
+    rrdset_free(st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 // Health acquires the chart of every alert on every pass. That acquire must not touch last_accessed,
 // or an obsolete chart with an alert never ages past "cleanup obsolete charts after" and is never freed
 // (regressed by #23081). Real readers (rrdset_find_and_acquire()) must still touch it.
@@ -3657,6 +3736,9 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_rrdset_context_switch_releases_old_instance())
+        return 1;
+
+    if(test_rrdset_blank_context_is_not_used())
         return 1;
 
     if(test_health_acquire_keeps_obsolete_chart_unaccessed())
