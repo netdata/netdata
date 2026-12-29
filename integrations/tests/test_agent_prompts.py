@@ -4,6 +4,7 @@ the source entry or rendered from a template, always ending with the shared Rule
 
 import contextlib
 import copy
+import functools
 import io
 import json
 import re
@@ -21,11 +22,22 @@ import _common  # noqa: E402
 import gen_integrations  # noqa: E402
 import gen_npm_catalog  # noqa: E402
 from agent_prompts import INSTALL_COMMAND, finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
+from gen_docs_integrations import read_integrations_js  # noqa: E402
 from gen_integrations import (  # noqa: E402
     DEPLOY_VALIDATOR, DISTROS_FILE, get_jinja_env, load_deploy, render_deploy, render_sections,
 )
 
 RULES = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8').strip()
+
+
+@functools.cache
+def source_entries():
+    """Every entry of every source file, before rendering. Loading takes about 25 seconds, so the result is shared: do
+    not modify it."""
+    loaders = [value for name, value in vars(gen_integrations).items()
+               if name.startswith('load_') and name not in ('load_yaml', 'load_categories', 'load_stock_rules')]
+
+    return tuple(entry for load in loaders for entry in load())
 
 
 class FinishPromptTest(unittest.TestCase):
@@ -255,6 +267,13 @@ class CollectorPromptTest(unittest.TestCase):
         self.assertIn(check, self.prompt())
         self.assertNotIn(check, self.prompt(single_job=True))
         self.assertNotIn(check, self.prompt(plugin_name='ibm.d.plugin'))
+
+    def test_the_name_of_the_added_go_d_job_is_asked_for(self):
+        self.assertIn('Add one job under `jobs:`, and ask me for its `name`. Ask me whether a job with the same name',
+                      self.prompt())
+        for fields in ({'single_job': True}, {'plugin_name': 'ibm.d.plugin'}):
+            with self.subTest(fields):
+                self.assertNotIn('ask me for its `name`', self.prompt(**fields))
 
     def test_verify_checks_the_added_go_d_job(self):
         verify = (
@@ -1127,9 +1146,7 @@ class OtelPromptTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        loaders = [value for name, value in vars(gen_integrations).items()
-                   if name.startswith('load_') and name not in ('load_yaml', 'load_categories', 'load_stock_rules')]
-        cls.entries = [entry for load in loaders for entry in load()]
+        cls.entries = source_entries()
         cls.source = {entry.get('id') or entry['meta'].get('module_name'): entry['agent_prompt']
                       for entry in cls.entries if cls.SCOPE in entry.get('agent_prompt', '')}
         cls.prompts = {name: ' '.join(cls.source.get(name, '').split()) for name in cls.ENTRIES}
@@ -1315,6 +1332,127 @@ class SchemaTest(unittest.TestCase):
                     data = copy.deepcopy(source)
                     target(data[0])['agent_prompt'] = value
                     self.assertEqual(valid, DEPLOY_VALIDATOR.is_valid(data))
+
+
+class CatalogueTest(unittest.TestCase):
+    """The generated integrations.js (rich) and integrations.json (clean): run gen_integrations.py first."""
+
+    # Integrations that opt out of a prompt. Add an id only together with an explicit `agent_prompt: ''` in its source.
+    WITHOUT_PROMPT = {'service-discovery-k8s'}
+
+    SECTIONS = ['Goal', 'Before you start', 'Steps', 'Verify', 'Rules']
+    # Template syntax, folding HTML, and links that only work in this repository or on the integration's page.
+    LEFTOVER_RE = re.compile(r'\[%|%\]|\[\[ |\[# |</?(?:details|summary)|\]\(/|\]\(#')
+    PLACED_COMMAND_RE = re.compile(
+        rf'^(?P<fence>`{{3,}}|~{{3,}})[^\n]*\n(?:(?!(?P=fence)).*\n)*?{re.escape(INSTALL_COMMAND)}\n'
+        r'(?:(?!(?P=fence)).*\n)*?(?P=fence)$', re.MULTILINE)
+
+    @classmethod
+    def setUpClass(cls):
+        _, rich = read_integrations_js(INTEGRATIONS_DIR / 'integrations.js')
+        clean = json.loads((INTEGRATIONS_DIR / 'integrations.json').read_text(encoding='utf-8'))['integrations']
+        cls.artifacts = {'integrations.js': rich, 'integrations.json': clean}
+
+    @staticmethod
+    def methods_with_prompt(item):
+        return [method for method in item.get('methods', []) if 'agent_prompt' in method]
+
+    def prompts(self, artifact):
+        """(name, item, prompt) of every integration that has a prompt, and of every deploy method that has the key."""
+        for item in self.artifacts[artifact]:
+            if item['agent_prompt']:
+                yield item['id'], item, item['agent_prompt']
+            for method in self.methods_with_prompt(item):
+                yield f'{item["id"]}, method {method["method"]}', item, method['agent_prompt']
+
+    def assert_no_failures(self, failures, message):
+        if failures:
+            shown = '\n'.join(map(str, failures[:10]))
+            self.fail(f'{message}: {len(failures)} found, the first are\n{shown}')
+
+    def test_every_integration_has_the_field(self):
+        for artifact, items in self.artifacts.items():
+            with self.subTest(artifact):
+                self.assertGreater(len(items), 1000)
+                self.assert_no_failures([item['id'] for item in items if not isinstance(item.get('agent_prompt'), str)],
+                                        '`agent_prompt` is not a string')
+
+    def test_only_opted_out_integrations_have_an_empty_prompt(self):
+        hint = ('An integration has an empty agent_prompt, or no longer has one. Add an id to WITHOUT_PROMPT only together '
+                "with an explicit `agent_prompt: ''` in its source; otherwise fix the template or the metadata.")
+        for artifact, items in self.artifacts.items():
+            with self.subTest(artifact):
+                self.assertEqual(self.WITHOUT_PROMPT, {item['id'] for item in items if not item['agent_prompt']}, hint)
+        self.assertEqual(self.WITHOUT_PROMPT, {entry.get('id') or _common.make_id(entry['meta'])
+                                               for entry in source_entries() if entry.get('agent_prompt') == ''}, hint)
+
+    def test_a_method_has_a_prompt_or_no_key(self):
+        methods = {}
+        for artifact, items in self.artifacts.items():
+            found = [(item['id'], method) for item in items for method in self.methods_with_prompt(item)]
+            self.assert_no_failures([(name, method['method']) for name, method in found
+                                     if not isinstance(method['agent_prompt'], str) or not method['agent_prompt']],
+                                    f'{artifact}: method `agent_prompt` is not a non-empty string')
+            methods[artifact] = [(name, method['method']) for name, method in found]
+        self.assertTrue(methods['integrations.js'])
+        self.assertEqual(methods['integrations.js'], methods['integrations.json'])
+
+    def test_every_prompt_ends_with_the_rules_once(self):
+        for artifact in self.artifacts:
+            with self.subTest(artifact):
+                self.assert_no_failures(
+                    [name for name, _, prompt in self.prompts(artifact)
+                     if not prompt.endswith(f'\n\n{RULES}\n') or prompt.count(RULES) != 1],
+                    'the Rules block is not exactly once at the end')
+
+    def test_sections_follow_the_contract_order(self):
+        for artifact in self.artifacts:
+            failures = []
+            for name, _, prompt in self.prompts(artifact):
+                headings = re.findall(r'^##[ \t]+(.+?)[ \t]*$', prompt, re.MULTILINE)
+                if headings != [section for section in self.SECTIONS if section in headings] or headings[:1] != ['Goal']:
+                    failures.append((name, headings))
+            with self.subTest(artifact):
+                self.assert_no_failures(failures, f'the sections are not some of {self.SECTIONS}, in order')
+
+    def test_only_deploy_prompts_have_the_placeholder(self):
+        deploy, others = [], []
+        for name, item, prompt in self.prompts('integrations.js'):
+            if item['integration_type'] != 'deploy':
+                others += [name] if '{%' in prompt else []
+            elif prompt.count('{%') != 1 or not self.PLACED_COMMAND_RE.search(prompt):
+                deploy.append(name)
+        self.assert_no_failures(others, 'a prompt that is not for deployment has a `{%` tag')
+        self.assert_no_failures(deploy, f'`{INSTALL_COMMAND}` is not once, alone on its line, inside a code fence')
+        self.assert_no_failures([name for name, _, prompt in self.prompts('integrations.json') if '{%' in prompt],
+                                'a prompt of integrations.json has a `{%` tag')
+
+    def test_prompts_are_plain_markdown(self):
+        for artifact in self.artifacts:
+            failures = []
+            for name, _, prompt in self.prompts(artifact):
+                match = self.LEFTOVER_RE.search(prompt)
+                if match:
+                    failures.append((name, prompt[max(match.start() - 40, 0):match.end() + 40]))
+            with self.subTest(artifact):
+                self.assert_no_failures(failures, 'template syntax, folding HTML or a relative link is left')
+
+    def test_both_files_have_the_same_prompts(self):
+        rich, clean = (list(self.prompts(artifact)) for artifact in self.artifacts)
+        self.assertEqual([name for name, _, _ in rich], [name for name, _, _ in clean])
+        failures = []
+        for (name, item, prompt), (_, _, clean_prompt) in zip(rich, clean):
+            # Only the install command differs, and only in a deploy prompt.
+            before, _, after = prompt.partition(INSTALL_COMMAND)
+            same = clean_prompt.startswith(before) and clean_prompt.endswith(after)
+            if not (same if item['integration_type'] == 'deploy' else prompt == clean_prompt):
+                failures.append(name)
+        self.assert_no_failures(failures, 'the prompts of integrations.js and integrations.json differ')
+
+    def test_no_page_generator_reads_the_field(self):
+        generators = sorted(INTEGRATIONS_DIR.glob('gen_doc*.py'))
+        self.assertIn('gen_docs_integrations.py', [path.name for path in generators])
+        self.assertEqual([], [path.name for path in generators if 'agent_prompt' in path.read_text(encoding='utf-8')])
 
 
 if __name__ == '__main__':

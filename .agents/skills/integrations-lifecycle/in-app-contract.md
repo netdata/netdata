@@ -44,7 +44,8 @@ export const integrations = [
   /* flat array; each object carries integration_type, id, meta, keywords, and the rendered section keys of its type
      (for collectors: alerts, metrics, functions, overview, related_resources, setup, troubleshooting) as Markdown
      strings; integrations.json carries the same objects with the clean variant of those strings. Every record except
-     deploy also carries `description`: the page meta description as one plain-text line, identical in both files */
+     deploy also carries `description`: the page meta description as one plain-text line, identical in both files.
+     Every record carries `agent_prompt` ("Agent prompts" below) */
 ];
 
 export const alerts = {
@@ -94,6 +95,27 @@ in-app, so the `<br/>` line breaks that Function aspect cells use in field text 
 surface that starts rendering one of these keys needs its raw HTML replaced first. `{% relatedResource %}` has no tag
 in the dashboard's schema, so it renders as its plain text.
 
+## Agent prompts
+
+`agent_prompt` is a prompt that a user copies into their own AI agent, built by `integrations/agent_prompts.py`.
+
+- **Every record** has it, as a string, in both files. It is `''` when the integration has no prompt: a surface that
+  offers the prompt MUST offer nothing then.
+- **Deploy methods** MAY have their own `methods[].agent_prompt`, for a method whose content is not a command to run (a
+  Compose file, Helm values). A method without one has no key, and the prompt of the record applies to it.
+- **Plain Markdown**: the text has no Markdoc markers and no `<details>` or `<summary>` tags. Links to repository files
+  are GitHub URLs, and other relative links are reduced to their text. It is meant to be copied as it is, not rendered
+  with Markdoc.
+- **Sections**: `## Goal`, `## Before you start`, `## Steps`, `## Verify`, `## Rules`, in that order. A section with
+  nothing to say is left out. The Rules block is the same in every prompt, and always last.
+- **Install command**: in `integrations.js`, every deploy prompt, method prompts included, has a placeholder line,
+  `{% install_command %}`, exactly once, alone at column 0 inside a code fence. Netdata Cloud replaces that line with
+  the install command it builds for the signed-in user. It is for text replacement, not a Markdoc tag.
+- **`integrations.json`** holds the substituted form: the placeholder is replaced with the first `stable` command of the
+  method, or its first command when none is `stable`, without the frontend's tags. The record's own prompt uses its
+  first method. All other prompts are identical in both files.
+- **Pages**: no page generator reads the field, so it is not on Learn.
+
 ## Rules
 
 1. Every public content section MUST reach `integrations.js` and `integrations.json` as a Markdown string, even when the
@@ -109,8 +131,8 @@ in the dashboard's schema, so it renders as its plain text.
 4. The frontend markers (`{% details %}`, `{% relatedResource %}`, `{% if %}`) are part of the contract. Test a new
    marker against both the dashboard and the tracked pages before relying on it: parse the produced `integrations.js`
    strings with cloud-frontend's `@markdoc/markdoc` and the attribute schema of its integrations tags, and regenerate
-   the affected pages. A scan of the transformed tree for literal tags skips `pre` and `code` nodes, whose children
-   hold fenced text.
+   the affected pages. The `{% install_command %}` placeholder is part of the contract too ("Agent prompts"). A scan of
+   the transformed tree for literal tags skips `pre` and `code` nodes, whose children hold fenced text.
 5. `deploy` entries live only in `integrations.js` (no page), sorted by `quick_start`; a negative value hides the entry
    from the "Add Nodes" dialog.
 6. Never commit `integrations.js` or `integrations.json` here; the dashboard pulls fresh on each build.
