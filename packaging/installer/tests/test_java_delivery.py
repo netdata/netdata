@@ -332,7 +332,9 @@ endif()
         self.assertEqual((stage / RULE_CONFIG).read_text(), (config / 'java/sd/jvm.conf').read_text())
         # Nothing is loaded into an application by default.
         self.assertRegex((stage / JOB_CONFIG).read_text(), r'\A(#.*\n|\n)+\Z')
-        self.assertEqual(re.findall(r'^[^#]*"load" (.+?) *}}$', (stage / RULE_CONFIG).read_text(), re.M), ['"never"'])
+        discovery = (stage / RULE_CONFIG).read_text()
+        self.assertEqual(re.findall(r'^ *load: *(.*)$', discovery, re.M), ['never'])
+        self.assertEqual(re.findall(r'^[^#]*"load" (.+?) *}}$', discovery, re.M), ['.Load'])
         for name in BUNDLE_FILES:
             self.assertTrue((stage / DATA / name).is_file(), name)
         # Every JVM loads the files from the path of the final installation.

@@ -89,8 +89,12 @@ jobs:
           test -s "$stock/java/java.conf"
           if grep -vE '^(#|$)' "$stock/java/java.conf"; then exit 1; fi
           cmp src/go/plugin/java/config/java/sd/jvm.conf "$stock/java/sd/jvm.conf"
-          test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load" "never" }}$')" -eq 1
-          test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load"')" -eq 1
+          # The discovery has "load: never", and its rule only copies this value into the jobs.
+          settings=$(grep -vE '^ *#' "$stock/java/sd/jvm.conf")
+          test "$(grep -cE '^ *load:' <<< "$settings")" -eq 1
+          test "$(grep -cE '^ *load: never$' <<< "$settings")" -eq 1
+          test "$(grep -c '"load"' <<< "$settings")" -eq 1
+          test "$(grep -c '"load" \.Load }}$' <<< "$settings")" -eq 1
       - name: Test the launcher, the Attach client and the agent extension
         run: |
           bundle="$PWD/build/java-bundle"
