@@ -190,8 +190,8 @@ func TestStateOfAJVM(t *testing.T) {
 			status: protocol.Unknown, detail: "helper", jvms: JVMs{Refused: 1},
 		},
 		"startup refused by the launcher": {
-			load: LoadStartup, refusal: "memory",
-			status: protocol.Blocked, detail: protocol.RefusalDetail("memory"), jvms: JVMs{Refused: 1},
+			load: LoadStartup, refusal: "m30",
+			status: protocol.Blocked, detail: protocol.RefusalDetail("m30"), jvms: JVMs{Refused: 1},
 		},
 		"startup and the agent did not start": {
 			load: LoadStartup, refusal: "failed",

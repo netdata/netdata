@@ -83,10 +83,19 @@ modules:
 
             Netdata creates jobs for at most 100 applications of one account. You can add jobs for the others.
 
-            Applications with other instrumentation or telemetry settings run without the agent. The same is true
-            when the host or a cgroup memory limit of the application, such as `MemoryMax=` or `MemoryHigh=`, leaves
-            less than 96 MiB for the agent. When the application starts with the launch option, its maximum heap must
-            fit in addition. This is a minimum check. It reserves no memory and does not limit actual usage.
+            Applications with other instrumentation or telemetry settings run without the agent.
+
+            The same is true for applications that could reach their memory limit with the agent and be killed.
+            Limits of a service are `MemoryMax=` and `MemoryHigh=`. The limit must have room for the maximum heap
+            (`-Xmx`, by default a quarter of the limit) and these amounts:
+
+            | When the agent is loaded | Memory besides the maximum heap |
+            | --- | --- |
+            | With the start of the application (`load: startup`) | 448 MiB for the whole application |
+            | Into the running JVM (`load: runtime`) | 256 MiB in addition to what the application uses |
+
+            The host needs the same free memory, but Netdata counts at most 256 MiB of the heap there. The **Java
+            applications** table tells how much memory is missing. The check reserves no memory.
         performance_impact:
           description: |
             Loading the agent into a running JVM can stall requests for a second or longer. On a busy host, other
@@ -96,11 +105,11 @@ modules:
             `TimeoutStartSec=` and health checks. While Netdata is stopped, the application needs up to a second
             longer to stop.
 
-            Allow for additional CPU and memory while the application runs. At 100 requests per second, the
-            monitored JVM used 97 to 106 MiB more private memory in testing, exceeding the 96 MiB minimum check.
-            It used another 6 to 7 percent of one CPU core during a 40-second sample. Actual usage depends on the
-            workload. Allow extra memory for each JVM, especially when several share a cgroup limit. The agent also
-            adds about ten threads, which count for limits such as `TasksMax=`.
+            Allow for additional CPU and memory while the application runs. In testing, the memory of a JVM grew by
+            120 to 190 MiB after the agent was loaded. At 100 requests per second, the JVM used another 6 to 7 percent
+            of one CPU core during a 40-second sample. Actual usage depends on the workload. Allow extra memory for
+            each JVM, especially when several share a memory limit: Netdata checks JVMs that start at the same time one
+            by one. The agent also adds about ten threads, which count for limits such as `TasksMax=`.
 
             Changing a job to `load: never`, disabling or removing it stops collection. The loaded agent keeps
             running and tries to send metrics every second. To recover its resources, remove the launch option if
@@ -420,9 +429,17 @@ modules:
               not start then. Netdata sees only the name of the profile, not its rules.
             fix: |
               Allow the application to read `/usr/share/netdata/java/**` and to connect to TCP port 338 on 127.0.0.1 in
-              its profile. Then add the lines from the description of the option `load` to the service and restart it.
-              If the application does not start, remove the lines.
-          - error: The application could not see all memory limits when it starts
+              its profile. Then run the command from the description of the option `load` for the service and restart
+              it. If the application does not start, remove the option.
+          - error: With the agent, the application could reach its memory limit and be killed
+            when: The **Details** column of the Java applications table shows this reason.
+            cause: |
+              The memory limit of the application or of a group around it is too small for the maximum heap, the other
+              memory of the JVM and the agent. Without `-Xmx`, Java uses a quarter of the limit as the maximum heap.
+            fix: |
+              Raise the limit by the amount in the table, for example `MemoryMax=` of the systemd service. Or set a
+              lower maximum heap with `-Xmx`, if the application works with it. Then restart the application.
+          - error: Netdata does not know whether the agent has enough memory
             when: The **Details** column of the Java applications table shows this reason.
             cause: |
               Before the agent starts, the launcher checks that enough memory is left. The options

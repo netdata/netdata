@@ -2,6 +2,7 @@
 
 package org.netdata.start;
 
+import com.sun.management.HotSpotDiagnosticMXBean;
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -36,12 +37,8 @@ public final class Launcher {
 
     /** The files of the bundle are incomplete or from another version. */
     private static final String BUNDLE = "BUNDLE";
-    private static final String MEMORY = "MEMORY";
     /** The agent did not start. */
     private static final String FAILED = "FAILED";
-
-    /** The helper has the same limit before a load into a running JVM. */
-    private static final long MINIMUM_FREE = 96L << 20;
 
     private static boolean called;
     /** Stays open, because the agent has the settings by the number of this descriptor. */
@@ -88,8 +85,8 @@ public final class Launcher {
             return Eligibility.JDK; // A runtime without the module java.management.
         }
         if (!Eligibility.supportedJar(Paths.get(System.getProperty("java.class.path")))) return Eligibility.STACK;
-        long maximumHeap = Runtime.getRuntime().maxMemory();
-        if (!hasMemory(Paths.get("/proc"), Paths.get("/sys/fs/cgroup"), maximumHeap)) return MEMORY;
+        refusal = new Memory(Paths.get("/proc"), "self", Paths.get("/sys/fs/cgroup")).refuseStart(maximumHeap());
+        if (refusal != null) return refusal;
 
         Path bundle = launcher.getParent();
         if (!isComplete(bundle)) return BUNDLE;
@@ -154,46 +151,15 @@ public final class Launcher {
         return null;
     }
 
-    /**
-     * Checks the host and every memory limit around the process. The heap counts as fully used, because
-     * the application has just started. Unreadable or unexpected values count as too little memory. So does a
-     * cgroup namespace of the application, because it hides the limits above. Then the process is at the root.
-     */
-    static boolean hasMemory(Path proc, Path cgroups, long maximumHeap) {
+    /** Returns the size that the heap can reach. */
+    private static long maximumHeap() {
         try {
-            if (availableMemory(proc) - maximumHeap < MINIMUM_FREE) return false;
-            String groups = read(proc.resolve("self/cgroup"));
-            if (!groups.startsWith("0::/") || groups.length() == 4) return false;
-            for (Path group = cgroups.resolve(groups.substring(4)); ; group = group.getParent()) {
-                // Only the root of a namespace, such as the one of a container with a whole system, has limits.
-                if (group.equals(cgroups) && !Files.exists(group.resolve("memory.max"))) return true;
-                // Above memory.high, the kernel slows the application down until it hardly runs.
-                long limit = Math.min(readLimit(group.resolve("memory.max")), readLimit(group.resolve("memory.high")));
-                if (limit != Long.MAX_VALUE) {
-                    long used = Long.parseLong(read(group.resolve("memory.current")));
-                    if (limit - used - maximumHeap < MINIMUM_FREE) return false;
-                }
-                if (group.equals(cgroups)) return true;
-            }
-        } catch (IOException | RuntimeException e) {
-            return false;
+            return Long.parseLong(ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
+                    .getVMOption("MaxHeapSize").getValue());
+        } catch (LinkageError | RuntimeException e) {
+            // A runtime without the module jdk.management. This number leaves out a small part of the heap.
+            return Runtime.getRuntime().maxMemory();
         }
-    }
-
-    private static long readLimit(Path file) throws IOException {
-        String limit = read(file);
-        return limit.equals("max") ? Long.MAX_VALUE : Long.parseLong(limit);
-    }
-
-    private static long availableMemory(Path proc) throws IOException {
-        for (String line : read(proc.resolve("meminfo")).split("\n")) {
-            if (line.startsWith("MemAvailable:")) return Long.parseLong(line.split(" +")[1]) << 10;
-        }
-        return 0;
-    }
-
-    private static String read(Path file) throws IOException {
-        return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
     }
 
     private static boolean hasAgentThread() {

@@ -61,10 +61,6 @@ func checkAdmission(ctx context.Context, req protocol.Request) error {
 	if err := checkAttachable(procfs.Root, req); err != nil {
 		return err
 	}
-	if !hasHeadroom(procfs.Root, cgroupfsRoot, req.PID) {
-		return errors.New("Insufficient or unknown host or cgroup memory headroom. " +
-			"Free memory or raise the memory limit, then restart the job.")
-	}
 	if withdrawn(ctx) {
 		return errors.New("Activation cancelled" + tryAgain)
 	}

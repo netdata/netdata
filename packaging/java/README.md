@@ -87,7 +87,7 @@ bundle="$PWD/build/java-bundle"
 jdk="$bundle/tools/jdk-21.0.12.1+1"
 deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
 classes="$bundle/launcher:$bundle/install/attach:$bundle/extension-build/classes:$deps"
-"$jdk/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
+"$jdk/bin/javac" --add-modules jdk.attach -cp "$classes" \
     -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
 "$jdk/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest

@@ -24,6 +24,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const cgroupfsRoot = "/sys/fs/cgroup"
+
 // Environment of the workers and of the Java client that replaces them.
 var workerEnv = []string{"LANG=C", "LC_ALL=C"}
 
@@ -87,6 +89,9 @@ func runAttachWorker(input io.Reader, output io.Writer) error {
 	if !sees(procfs.Root, req.PID, agentJar, agentExtension, agentProperties) {
 		return refuse(output, protocol.RefusedHidden)
 	}
+	if _, unified := cgroupPath(procfs.Root, req.PID); !unified {
+		return refuse(output, protocol.RefusedCgroups)
+	}
 	// Only the two one-word grants remain on stdin.
 	return runClient("attach", pid, bundlePath(agentJar), bundlePath(agentProperties))
 }
@@ -111,6 +116,8 @@ func hiddenFrom(procRoot string, pid int) string {
 		return protocol.RefusedHidden
 	case !unified:
 		return protocol.RefusedCgroups
+	case !targetOpens(procRoot, pid, filepath.Join(procfs.Root, "meminfo")):
+		return protocol.RefusedMeminfo
 	case !seesLimits(procRoot, pid, group):
 		return protocol.RefusedLimits
 	default:
@@ -129,7 +136,7 @@ func runClient(arguments ...string) error {
 	java := jvm.BundledJava()
 	return execSupervised(java, append([]string{
 		java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
-		"-cp", bundlePath(attachClientDir), attachClientClass,
+		"--add-exports=jdk.attach/sun.tools.attach=ALL-UNNAMED", "-cp", bundlePath(attachClientDir), attachClientClass,
 	}, arguments...))
 }
 
@@ -192,23 +199,36 @@ func sees(procRoot string, pid int, files ...string) bool {
 	return !slices.ContainsFunc(files, func(name string) bool { return !visible(procRoot, pid, bundlePath(name)) })
 }
 
-// seesLimits reports whether the launcher can read the memory of the host and the
-// limits of its service. A service with a cgroup namespace of its own cannot.
+// cgroupPath returns the cgroup v2 path of a process. Supported hosts have no other hierarchy.
+func cgroupPath(procRoot string, pid int) (string, bool) {
+	data, err := os.ReadFile(procfs.Path(procRoot, pid, "cgroup"))
+	if err != nil {
+		return "", false
+	}
+	path, ok := strings.CutPrefix(strings.TrimSuffix(string(data), "\n"), "0::")
+	if !ok || !filepath.IsAbs(path) || strings.Contains(path, "\n") || filepath.Clean(path) != path {
+		return "", false
+	}
+	return path, true
+}
+
+// seesLimits reports whether the launcher can read the limits of its service. A
+// service with a cgroup namespace of its own cannot. A service without memory
+// accounting has no limits, and only the other file.
 func seesLimits(procRoot string, pid int, group string) bool {
-	if group == "/" {
+	dir := filepath.Join(cgroupfsRoot, group)
+	return group != "/" && (targetOpens(procRoot, pid, filepath.Join(dir, "memory.max")) ||
+		targetOpens(procRoot, pid, filepath.Join(dir, "cgroup.controllers")))
+}
+
+// targetOpens reports whether the target can read a file of the kernel. A service can
+// have a procfs of its own, so it is not always the same file.
+func targetOpens(procRoot string, pid int, path string) bool {
+	file, err := os.Open(procfs.Path(procRoot, pid, filepath.Join("root", path)))
+	if err != nil {
 		return false
 	}
-	for _, path := range []string{
-		filepath.Join(procfs.Root, "meminfo"),
-		filepath.Join(cgroupfsRoot, group, "memory.max"),
-	} {
-		// The service can have a procfs of its own, so the files are not the same.
-		file, err := os.Open(procfs.Path(procRoot, pid, filepath.Join("root", path)))
-		if err != nil {
-			return false
-		}
-		_ = file.Close()
-	}
+	_ = file.Close()
 	return true
 }
 

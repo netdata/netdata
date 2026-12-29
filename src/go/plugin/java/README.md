@@ -142,11 +142,12 @@ the agent stays out.
 5. The JVM runs the [launcher](../../../collectors/java.plugin/launcher/org/netdata/start/Launcher.java) before the
    application. It works on Java 8 and later and never lets an error reach the application. It makes the
    [same checks](../../../collectors/java.plugin/launcher/org/netdata/start/Eligibility.java) as the Attach client,
-   compares the checksums of the agent files, needs 96 MiB in addition to the maximum heap and starts the agent.
+   compares the checksums of the agent files, [checks the memory](#memory) and starts the agent.
    Otherwise the application runs without it. JDK tools and other Java programs of the service never get the agent, but
    they read the option, too.
 6. When `java -jar` starts without the agent on Java 17, 21 or 25, an idle thread keeps the
-   [reason](internal/protocol/refusal.go) in its name, such as `netdata-memory`. The table explains it.
+   [reason](internal/protocol/refusal.go) in its name, such as `netdata-options`. The table explains it. A name like
+   `netdata-m120` also has the missing MiB.
 
 The option alone is the consent to load. Netdata loads nothing itself, so these JVMs don't count for the limit of six.
 
@@ -180,11 +181,29 @@ service:
 - Later changes of the runtime or the isolation of the service, or a deleted launcher.
   [Installation and removal](../../../../packaging/java/README.md) keep the launcher readable at every moment.
 
-Memory never keeps an application from starting, because the launcher decides about it. The host and each enclosing
-group must have room for the maximum heap and 96 MiB, below both `memory.max` and `memory.high`. When the launcher
-cannot read the limits, the application runs without the agent. The check finds three reasons for that: `ProcSubset=pid`
-hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service, and hosts with
-cgroup v1 have them elsewhere.
+### Memory
+
+An application with a memory limit must not be killed because of the agent. The
+[check](../../../collectors/java.plugin/launcher/org/netdata/start/Memory.java) runs in the launcher, and in the Attach
+client right before a load. It assumes that the heap grows to its maximum, and adds what a JVM with the agent needs
+besides. These amounts are above the highest values measured with Java 21, with many clients and many classes.
+
+| When | Memory that must be free below every limit |
+| --- | --- |
+| The JVM starts | The maximum heap and 448 MiB, minus what the JVM uses already, but at least 256 MiB |
+| The JVM runs | What the heap can still grow, and 256 MiB |
+
+- The limits are `memory.max` and `memory.high` of all enclosing groups. A group without them doesn't count. Inactive
+  file pages count as free, because the kernel reclaims them. The tables of the garbage collector add 1/32 to the heap.
+- The host needs the same amount of available memory, but at most 256 MiB of the heap count there. Without `-Xmx`, Java
+  takes a quarter of the memory as the maximum, whatever the application needs. Few hosts have that much left, and
+  their applications run nevertheless. A limit, however, is meant for this application.
+- The table tells how much memory is missing, or which value cannot be read.
+- JVMs that start at the same moment below one limit see the same free memory. The check cannot add them up.
+
+When the launcher cannot read a value, the application runs without the agent. The check finds three reasons for that:
+`ProcSubset=pid` hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service,
+and hosts with cgroup v1 have them elsewhere.
 
 ### The option in one java command
 

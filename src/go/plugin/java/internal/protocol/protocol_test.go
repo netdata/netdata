@@ -53,6 +53,7 @@ func TestJavaRefusalsAreExplained(t *testing.T) {
 	for file, launcher := range map[string]bool{
 		"launcher/org/netdata/start/Eligibility.java": true,
 		"launcher/org/netdata/start/Launcher.java":    true,
+		"launcher/org/netdata/start/Memory.java":      true,
 		"NetdataAttach.java":                          false,
 	} {
 		source, err := os.ReadFile(javaSources + file)
@@ -73,4 +74,32 @@ func TestJavaRefusalsAreExplained(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The amount comes from the JVM, so nothing else of its word may get into the text.
+func TestMissingMemory(t *testing.T) {
+	unknown := protocol.RefusalDetail("something of the application")
+	for word, want := range map[string]string{
+		"M1":       " 1 MiB",
+		"H1":       " 1 MiB",
+		"m999999":  " 999999 MiB",
+		"h999999":  " 999999 MiB",
+		"m0":       "",
+		"m01":      "",
+		"m1000000": "",
+		"m":        "",
+		"m-1":      "",
+		"m1x":      "",
+		"m1\n":     "",
+		"x1":       "",
+	} {
+		detail := protocol.RefusalDetail(word)
+		if want == "" {
+			assert.Equal(t, unknown, detail, word)
+		} else {
+			assert.Contains(t, detail, want, word)
+		}
+		assert.Equal(t, want != "", protocol.IsLauncherRefusal(strings.ToLower(word)), word)
+	}
+	assert.NotEqual(t, protocol.RefusalDetail("m1"), protocol.RefusalDetail("h1"))
 }
