@@ -212,8 +212,16 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the agent is loaded"))
 	require.Equal(t, 4, log.count("process "), "%s", log)
 
-	// An application that keeps failing right after its start would fill the log.
+	// While the lists fail, nothing is known about new JVMs, and nothing changes for the others.
 	f.Proc.Remove(refused.PID)
+	f.Proc.Remove(1)
+	for range 3 {
+		h.refresh(t.Context())
+	}
+	require.Equal(t, 4, log.count("process "), "%s", log)
+	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+
+	// An application that keeps failing right after its start would fill the log.
 	f.Proc.SetAge(jvm.StartupAge - time.Second)
 	f.Proc.StartThread(add(5, "orders.jar").PID, "netdata-stack")
 	h.refresh(t.Context())

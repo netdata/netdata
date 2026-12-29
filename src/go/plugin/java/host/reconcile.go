@@ -108,6 +108,10 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 		h.targets[id] = t
 		targets = append(targets, t)
 	}
+	for _, reg := range h.registrations {
+		// After a failed list, the targets still contain JVMs that have exited.
+		maps.DeleteFunc(reg.reported, func(id procfs.ID, _ string) bool { return h.targets[id] == nil })
+	}
 	h.listErr = nil
 	h.full = len(marked) >= maxProducers
 
@@ -158,7 +162,6 @@ func (h *Host) forgetExited() {
 	for _, reg := range h.registrations {
 		known = slices.AppendSeq(known, maps.Keys(reg.tried))
 		known = slices.AppendSeq(known, maps.Keys(reg.checked))
-		known = slices.AppendSeq(known, maps.Keys(reg.reported))
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
 			known = append(known, id)
@@ -172,7 +175,6 @@ func (h *Host) forgetExited() {
 		for _, id := range exited {
 			delete(reg.tried, id)
 			delete(reg.checked, id)
-			delete(reg.reported, id)
 			reg.revoke(id.String())
 		}
 	}
