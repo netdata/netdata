@@ -103,10 +103,10 @@ the redesign touches them; `metrics.dynamic_collect_plugins` in `metadata.yaml` 
   anchors and profile-table code cells round-trip to the clean form; `test_prometheus_profile_docs` checks the latter
   over every stock profile catalogue.
 - `integrations/tests/test_agent_prompts.py` (both workflows): how `agent_prompt` is built, the safety wording of the
-  Rules, the shared templates and the hand-written install, SCIM, SNMP trap and OpenTelemetry prompts, and the contract
-  (`in-app-contract.md`, "Agent prompts") on every record of the generated `integrations.js` and `integrations.json`, so
-  run `gen_integrations.py` first. An empty prompt fails, except for the ids in `WITHOUT_PROMPT`: add one there only
-  together with an explicit `agent_prompt: ''` in its source.
+  Rules, the shared templates and the hand-written install, SCIM, SNMP trap, OpenTelemetry, BMP and syslog prompts, and
+  the contract (`in-app-contract.md`, "Agent prompts") on every record of the generated `integrations.js` and
+  `integrations.json`, so run `gen_integrations.py` first. An empty prompt fails, except for the ids in
+  `WITHOUT_PROMPT`: add one there only together with an explicit `agent_prompt: ''` in its source.
 - `collecttest.AssertConfigSchemaMatchesMetadata` (opt-in, per collector test): option descriptions and tabs agree
   between `config_schema.json` and `metadata.yaml`.
 - `collecttest.AssertConfigSchemaDefaults` (opt-in, per collector test): `config_schema.json` defaults agree with the

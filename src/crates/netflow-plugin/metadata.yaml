@@ -2737,8 +2737,84 @@ modules:
         AS-path and communities columns.
       availability: []
       scopes: []
-    # No prompt: it would open a TCP listener that has no authentication or TLS, on every interface by default.
-    agent_prompt: ''
+    # BMP has no authentication, TLS or list of allowed senders, and its default address is every interface: the prompt
+    # must ask for the address and never keep that default. The facts in it are from src/routing/bmp/ and src/main.rs.
+    agent_prompt: |
+      ## Goal
+
+      The routers I name send their BGP routes to Netdata on this machine over BMP (BGP Monitoring Protocol), so that Netdata adds BGP data to the network flows it collects.
+
+      In scope for this task: Netdata's `netflow.yaml`, and in it only the `enrichment.routing_dynamic.bmp` section.
+
+      Every router, a routing daemon on this machine included, and every firewall count as another system in the rules below: tell me exactly what to change there, and wait for me.
+
+      ## Before you start
+
+      Tell me all of this first:
+
+      - BMP is plain TCP. Netdata's BMP listener has no authentication and no encryption: whoever can reach its port can send it false routes, and whoever can read the traffic can read the routes, which can be the full routing table of a router.
+      - Netdata cannot restrict who connects: it has no list of allowed senders for BMP. Only the network can restrict it.
+      - With a full BGP table, expect Netdata to use several hundred MB more memory for each BGP peer.
+      - BMP only adds data to network flows. It shows nothing until Netdata receives flows over NetFlow, IPFIX or sFlow.
+
+      Then ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until I confirm it.
+
+      - The IP address of this machine to listen on. It must be on this machine each time Netdata starts, because Netdata opens the listener only once, at its start.
+      - The TCP port to listen on, 1024 or above: Netdata's packages do not give this plugin the right to open a lower port.
+      - The routers, and the address that each one connects from.
+      - Whether Netdata runs directly on this machine or in a container.
+
+      Netdata's documentation says never to expose this port to the internet. Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I explicitly choose it after you have told me that anyone who can reach this machine over any of its networks, or over the internet, can then send it routes. Suggest an address in a management network instead, or `127.0.0.1` if the only router is a routing daemon on this machine.
+
+      ## Steps
+
+      1. Check that Netdata's network flows plugin runs: `curl -s http://localhost:19999/api/v1/charts` must list a chart with the context `netdata.netflow.input_packets`. If it does not, change nothing, tell me which of these is the reason, and stop. If it is none of these, say so and show me the recent Netdata log lines about the plugin.
+         - The plugin is not available on Windows and in the static build for 32-bit ARMv6.
+         - The package `netdata-plugin-netflow` is not installed. Check this only if Netdata was installed from Linux packages, with `dpkg -s netdata-plugin-netflow` or `rpm -q netdata-plugin-netflow`.
+         - Netdata was built from source without `--enable-plugin-netflow`.
+         - Netdata is older than v2.11.0, the first version with this plugin.
+         - `netdata.conf` has `netflow = no` under `[plugins]`, or `netflow.yaml` has `enabled: false` at its top level.
+         - The plugin is still starting. It first reads the flows that it stored before. Wait a few minutes and check again.
+         - A setting in `netflow.yaml` is not valid. The recent Netdata log lines about the plugin name it.
+         - Another program uses one of the UDP ports of the plugin, 2055 and 6343 by default.
+      2. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), `/usr/local/netdata/etc/netdata` (macOS), or `/opt/homebrew/etc/netdata` or `/usr/local/etc/netdata` (Homebrew). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me. If it has a `netflow.yaml`, read it, but do not change it yet. Show me only its `enrichment.routing_dynamic.bmp` section, because `enrichment.network_sources` can hold tokens. If there is no such file, BMP is off. If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that without a `listen` value it listens on every interface, on port 10179. Ask me whether to change it, and tell me that another address or port cuts off the routers that already send to it.
+      3. If Netdata runs in a container that does not use the host's network, tell me and stop. The ports that the container publishes then decide who can reach BMP, and this prompt does not cover that.
+      4. Check that the TCP port is free. On Linux, `ss -ltnp 'sport = :<port>'` must show no listener. It names the program that uses the port only for your own processes, unless it runs as root. On macOS, `netstat -an -p tcp | grep '[.]<port> .*LISTEN'` must show nothing. If anything other than the BMP listener of step 2 uses the port, show me and stop.
+      5. Tell me what the network must restrict: only the addresses of my routers may reach the TCP port on the address I chose. Do not change a firewall yourself. Wait until I say that this is done, or that I accept that whoever can reach the port can send routes. With `127.0.0.1`, only programs on this machine can reach the port, so there is nothing to restrict.
+      6. Prepare this change, without applying it. Show it to me with my values in it, and wait for my approval:
+
+         ```yaml
+         enrichment:
+           routing_dynamic:
+             bmp:
+               enabled: true
+               listen: "<listen address>:<listen port>"
+         ```
+
+         Never leave `listen` out, because Netdata then listens on every interface, on port 10179. It takes an IP address, not a host name; put an IPv6 address in square brackets. Leave every other setting of the section as it is.
+      7. If `netflow.yaml` exists there, back it up. If it does not, create it from that directory with `./edit-config --editor true netflow.yaml`, which creates it from the stock file when there is one, without opening an editor. Make only the change I approved, in the place where the file has this section, or add the section if the file does not have it, and keep everything else as it is. Do not remove the `listener`, `protocols` and `journal` sections: without one of them, or with a mistake in the file, the whole plugin stops, and Netdata collects no flows.
+      8. Tell me that a restart interrupts the collection of flows and clears the routes that Netdata learned before. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or restart its container. Wait a minute, then check both of these:
+         - The check of step 1 finds the chart again. The plugin can need a few minutes to start.
+         - The port is open on the address I chose, and on no other address. On Linux, run `ss -ltn 'sport = :<port>'`. On macOS, run `netstat -an -p tcp | grep '[.]<port> .*LISTEN'`. The chart does not show this: if Netdata cannot open the port, the plugin goes on without BMP and logs `dynamic BMP routing listener failed`.
+
+         If one of them fails, show me the error in the Netdata log and offer to restore the backup, or to remove `netflow.yaml` if you created it. Do that only after I agree, and ask me again before you restart Netdata.
+      9. Never log in to a router, and never change the configuration of one. Tell me what to set on each router, and wait until I say that it is done:
+         - The router opens the TCP connection, to the address and port I chose. Netdata only waits for it.
+         - It must send BMP version 3. Netdata ignores version 4 and rejects older versions.
+         - It must send the routes of the BGP neighbors I want. Ask me for these neighbors and for the AS number of the router.
+
+         Use the example for the system of my router in Netdata's guide, [BMP (BGP Monitoring Protocol)](/src/crates/netflow-plugin/integrations/bmp_bgp_monitoring_protocol.md), with my values in place of its addresses, port, AS number and neighbors. If the guide has no example for it, ask me for the documentation of the router, and do not guess a command.
+
+      ## Verify
+
+      Netdata has no chart and no counter for BMP, so these checks use the connection and the log. Wait a minute after I say that the routers are set.
+
+      1. On Linux, run `ss -tn state established 'sport = :<port>'`. On macOS, run `netstat -an -p tcp | grep '[.]<port> .*ESTABLISHED'`. There must be a connection from the address of each router. If there is one from an address I did not name, tell me at once: others than my routers can reach the port.
+      2. Read the Netdata log since the restart. On Linux with systemd, run `sudo journalctl --namespace=netdata --since '10 minutes ago' --no-pager | grep BMP`, with an earlier time if the restart was before that. Elsewhere, look for the same lines where Netdata writes the log of its collectors. There must be a line `BMP exporter connected:` with the address of each router. If a later line about that router has `BMP decode error` or `closing BMP exporter`, show it to me and stop. If check 1 shows the connection but the log has no line about it, tell me that Netdata may be set to log only warnings and errors, and do not change that.
+      3. Tell me what checks 1 and 2 show: the routers are connected, and the log has no error about what they sent. They do not show that a route arrived. Ask me to check on each router that its BMP session is up and that it sends routes.
+      4. Ask me to open Network Flows in Netdata and look at the fields `DST_AS_PATH` and `DST_COMMUNITIES` of new flows to a destination that my routers have a BGP route for. NetFlow and IPFIX flows do not bring these fields themselves, so a value there comes from routing data such as BMP. sFlow can bring its own. After a restart, a router can need minutes to send all its routes. Network Flows needs a signed-in member of the node's Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial.
+
+      If a router does not connect, show me what the checks show and stop. Do not change the listen address or a firewall to make it connect.
   - meta:
       plugin_name: netflow-plugin
       module_name: bioris

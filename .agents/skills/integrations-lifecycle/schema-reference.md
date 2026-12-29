@@ -42,10 +42,14 @@ the generated prompt; on a deploy method it adds that method's own prompt.
 - It MUST NOT have its own `## Rules` section: the generator appends the shared one, and fails on a second one.
 - On a deploy entry or method, it MUST have the line `{% install_command %}` once, alone at column 0 inside a code
   fence. Generation fails without it.
+- Write one by hand when the generated prompt would not be safe. The BMP entry of `netflow-plugin` and the NPM catalog's
+  syslog entry are examples: each opens a listener without authentication. Such a prompt MUST make the agent ask for the
+  address, refuse a wildcard address unless the user explicitly chooses it, and wait before it applies anything. Pin
+  every sentence that restricts the agent in `integrations/tests/test_agent_prompts.py`.
 - `agent_prompt: ''` on an entry means that the integration has no prompt. Use it only when no prompt would help, or when
-  a generated one would not be safe (the BMP entry of `netflow-plugin` opens an unauthenticated listener), say why in a
-  comment in the source, and add the id to `WITHOUT_PROMPT` in `integrations/tests/test_agent_prompts.py`. No other
-  empty prompt passes the tests. An empty string on a deploy method is the same as no key.
+  neither a generated nor a hand-written one would be safe, say why in a comment in the source, and add the id to
+  `WITHOUT_PROMPT` in `integrations/tests/test_agent_prompts.py`. No other empty prompt passes the tests. An empty
+  string on a deploy method is the same as no key.
 
 **The marker** is `agent_prompt: true` on an item of `setup.prerequisites.list` or `setup.configuration.examples.list`,
 in `full_setup` only. It lets the generated prompt carry that content. Without it, the prompt names a prerequisite by
@@ -60,7 +64,7 @@ its title only and has no example.
 
 Metadata that a producer generates needs the key in the producer. The ibm.d `docgen` emits neither key, so ibm.d modules
 always get the generated prompt. The NPM catalog sets the override of its SNMP trap entries in
-`integrations/gen_npm_catalog.py` (`SNMP_TRAPS_PROMPT`), and the empty one of its syslog entry (`build_syslog_modules`).
+`integrations/gen_npm_catalog.py` (`SNMP_TRAPS_PROMPT`), and the one of its syslog entry (`SYSLOG_PROMPT`).
 
 ## Collector-shaped schemas
 

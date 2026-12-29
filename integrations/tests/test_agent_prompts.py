@@ -1307,9 +1307,9 @@ class TrapPromptTest(unittest.TestCase):
         self.assertEqual(1, len({self.prompts[name] for name in self.vendors}))
         self.assertEqual(4, len(self.distinct))
 
-    def test_other_entries_get_the_generated_prompt_or_none(self):
+    def test_only_syslog_of_the_other_entries_has_its_own_prompt(self):
         others = [module for module in self.modules if module['meta']['module_name'] != 'snmp_traps']
-        self.assertEqual({'Syslog from Network Devices': ''},
+        self.assertEqual({'Syslog from Network Devices': gen_npm_catalog.SYSLOG_PROMPT},
                          {module['meta']['monitored_instance']['name']: module['agent_prompt'] for module in others
                           if 'agent_prompt' in module})
 
@@ -1698,6 +1698,385 @@ class OtelPromptTest(unittest.TestCase):
                     self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
 
 
+class ListenerPromptTest(unittest.TestCase):
+    """The prompts that open a listener without authentication for other machines: BMP and syslog."""
+
+    BMP = 'netflow-plugin-bmp-BMP_(BGP_Monitoring_Protocol)'
+    SYSLOG = 'otel.plugin-otel-Syslog_from_Network_Devices'
+    REPOSITORY = 'https://github.com/netdata/netdata/blob/master/'
+
+    # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
+    SAFETY = {
+        BMP: {
+            'bounded scope': (
+                "In scope for this task: Netdata's `netflow.yaml`, and in it only the "
+                '`enrichment.routing_dynamic.bmp` section.',
+                'Every router, a routing daemon on this machine included, and every firewall count as another system '
+                'in the rules below: tell me exactly what to change there, and wait for me.',
+            ),
+            'told first': (
+                'Tell me all of this first:',
+                "Netdata's BMP listener has no authentication and no encryption: whoever can reach its port can send "
+                'it false routes, and whoever can read the traffic can read the routes, which can be the full routing '
+                'table of a router.',
+                'Netdata cannot restrict who connects: it has no list of allowed senders for BMP. Only the network '
+                'can restrict it.',
+                'With a full BGP table, expect Netdata to use several hundred MB more memory for each BGP peer.',
+            ),
+            'nothing assumed': (
+                'Then ask me for each of these, and wait for my answers. You may suggest what you find, but do not '
+                'use it until I confirm it.',
+                'The IP address of this machine to listen on.',
+                "The TCP port to listen on, 1024 or above: Netdata's packages do not give this plugin the right to "
+                'open a lower port.',
+                'The routers, and the address that each one connects from.',
+                'Whether Netdata runs directly on this machine or in a container.',
+            ),
+            'no wildcard and no public address': (
+                "Netdata's documentation says never to expose this port to the internet.",
+                'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
+                'explicitly choose it after you have told me that anyone who can reach this machine over any of its '
+                'networks, or over the internet, can then send it routes.',
+                'Suggest an address in a management network instead, or `127.0.0.1` if the only router is a routing '
+                'daemon on this machine.',
+                'Never leave `listen` out, because Netdata then listens on every interface, on port 10179.',
+                'If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that '
+                'without a `listen` value it listens on every interface, on port 10179.',
+                'The port is open on the address I chose, and on no other address.',
+            ),
+            'plugin not running': (
+                'If it does not, change nothing, tell me which of these is the reason, and stop.',
+                'If it is none of these, say so and show me the recent Netdata log lines about the plugin.',
+            ),
+            'existing configuration': (
+                'If there is none, stop and tell me.',
+                'If it has a `netflow.yaml`, read it, but do not change it yet.',
+                'Show me only its `enrichment.routing_dynamic.bmp` section, because `enrichment.network_sources` can '
+                'hold tokens.',
+                'Ask me whether to change it, and tell me that another address or port cuts off the routers that '
+                'already send to it.',
+                'Leave every other setting of the section as it is.',
+                'If `netflow.yaml` exists there, back it up.',
+                'Make only the change I approved, in the place where the file has this section, or add the section if '
+                'the file does not have it, and keep everything else as it is.',
+                'Do not remove the `listener`, `protocols` and `journal` sections: without one of them, or with a '
+                'mistake in the file, the whole plugin stops, and Netdata collects no flows.',
+            ),
+            'containers': (
+                "If Netdata runs in a container that does not use the host's network, tell me and stop. The ports "
+                'that the container publishes then decide who can reach BMP, and this prompt does not cover that.',
+            ),
+            'the port': (
+                "Check that the TCP port is free. On Linux, `ss -ltnp 'sport = :<port>'` must show no listener.",
+                "On macOS, `netstat -an -p tcp | grep '[.]<port> .*LISTEN'` must show nothing.",
+                'If anything other than the BMP listener of step 2 uses the port, show me and stop.',
+            ),
+            'who can connect': (
+                'Tell me what the network must restrict: only the addresses of my routers may reach the TCP port on '
+                'the address I chose.',
+                'Do not change a firewall yourself.',
+                'Wait until I say that this is done, or that I accept that whoever can reach the port can send routes.',
+            ),
+            'show before applying': (
+                'Prepare this change, without applying it. Show it to me with my values in it, and wait for my '
+                'approval:',
+            ),
+            'restart': (
+                'Tell me that a restart interrupts the collection of flows and clears the routes that Netdata learned '
+                'before.',
+                'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with '
+                'Homebrew, its launchd service on macOS without Homebrew, or restart its container.',
+                'The chart does not show this: if Netdata cannot open the port, the plugin goes on without BMP and '
+                'logs `dynamic BMP routing listener failed`.',
+                'If one of them fails, show me the error in the Netdata log and offer to restore the backup, or to '
+                'remove `netflow.yaml` if you created it.',
+                'Do that only after I agree, and ask me again before you restart Netdata.',
+            ),
+            'routers': (
+                'Never log in to a router, and never change the configuration of one.',
+                'Tell me what to set on each router, and wait until I say that it is done:',
+                'It must send the routes of the BGP neighbors I want. Ask me for these neighbors and for the AS '
+                'number of the router.',
+                'If the guide has no example for it, ask me for the documentation of the router, and do not guess a '
+                'command.',
+            ),
+            'what the checks prove': (
+                'Netdata has no chart and no counter for BMP, so these checks use the connection and the log.',
+                'If there is one from an address I did not name, tell me at once: others than my routers can reach '
+                'the port.',
+                'If a later line about that router has `BMP decode error` or `closing BMP exporter`, show it to me '
+                'and stop.',
+                'If check 1 shows the connection but the log has no line about it, tell me that Netdata may be set to '
+                'log only warnings and errors, and do not change that.',
+                'Tell me what checks 1 and 2 show: the routers are connected, and the log has no error about what '
+                'they sent.',
+                'They do not show that a route arrived.',
+                'Ask me to check on each router that its BMP session is up and that it sends routes.',
+            ),
+            'a missing router': (
+                'If a router does not connect, show me what the checks show and stop.',
+                'Do not change the listen address or a firewall to make it connect.',
+            ),
+        },
+        SYSLOG: {
+            'bounded scope': (
+                'In scope for this task: the configuration of the one OpenTelemetry Collector that I name, only to '
+                'make it receive syslog from my devices and send it to Netdata.',
+                'The Collector counts as another service in the rules below, even when Netdata runs it: prepare its '
+                'configuration, show it to me, and wait until I have applied it.',
+                'Write to its configuration file or restart it only if I explicitly tell you to do that yourself.',
+                'Never change Netdata, any other program, a network device or a firewall: tell me exactly what to '
+                'change there, and wait for me.',
+            ),
+            'told first': (
+                'Tell me all of this first:',
+                'Netdata does not listen for syslog.',
+                'In the configuration that Netdata documents, this listener has no authentication and no encryption: '
+                'whoever can reach it can send messages that look like those of my devices, and whoever can read the '
+                'traffic can read the messages.',
+                "Netdata's documentation does not say whether the Collector can restrict who sends to this listener. "
+                'Do not tell me that it can or that it cannot. If I want that, ask me for the documentation of my '
+                'Collector. Otherwise only the network can restrict it.',
+            ),
+            'nothing assumed': (
+                'Then ask me for each of these, and wait for my answers. You may suggest what you find, but do not '
+                'use it until I confirm it.',
+                'The Collector: which one it is, its version, where its configuration file is, and how it is started.',
+                'The address of this machine and the port on which the Collector must listen for syslog.',
+                'Whether my devices send over UDP or TCP, and in which format: `rfc3164` or `rfc5424`.',
+                'For `rfc3164`, the time zone of my devices as a name such as `Europe/Athens`, because these messages '
+                'do not carry one.',
+                'The devices, and the address that each one sends from.',
+                'The service name under which Netdata must show these messages.',
+                'Whether the Collector and Netdata run directly on this machine or in containers.',
+            ),
+            'no wildcard and no public address': (
+                'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
+                'explicitly choose it after you have told me that anyone who can reach this machine over any of its '
+                'networks, or over the internet, can then send it messages.',
+                "The example in Netdata's guide listens on every interface: do not copy its address.",
+                'It must now show a listener on the address I chose, and on no other address.',
+                'If it does not, tell me and stop.',
+            ),
+            'the collector is mine': (
+                'If the Collector has a configuration file, read it, but do not change it.',
+                'If there is no Collector on this machine, do not install one and do not turn one on.',
+                'Tell me that I can turn on the Collector that comes with Netdata on Linux, which is off by default, '
+                'with the guide [Run a Collector as a Netdata '
+                'job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job), or install '
+                'OpenTelemetry Collector Contrib.',
+                'Wait until I tell you which one I use.',
+                'Do not stop that program.',
+                'Ask me to apply the change and to start or restart the Collector, and wait until I say that it is '
+                'done.',
+                'If I explicitly tell you to do it yourself, back up the configuration file first, with the same '
+                'owner and permissions, and write only what I approved.',
+                'Ask me for the command that restarts this Collector, and ask me again before you run it.',
+                'If the Collector does not start, show me the error and offer to restore the backup.',
+                'Do that only after I agree, and ask me again before you restart the Collector.',
+            ),
+            'secrets': (
+                'Never show me the value of a key, token or password in the configuration of the Collector, or of '
+                '`remote_storage.uri` in `otel.yaml`: say only that it is set.',
+            ),
+            'plugin not running': (
+                'If it does not, change nothing, tell me which of these is the reason, and stop.',
+                'If it is none of these, say so and show me the recent Netdata log lines about the plugin.',
+            ),
+            'Netdata stays as it is': (
+                'If there is none, stop and tell me.',
+                'If it has an `otel.yaml`, read it, but do not change it.',
+                "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
+                'Never change the address of a listener of Netdata.',
+            ),
+            'loopback only': (
+                'This prompt covers only a Collector that sends to Netdata over `127.0.0.1`.',
+                'Check whether one of these is the case:',
+                'The Collector is on another machine, or must be.',
+                "The Collector or Netdata is in a container that does not use the host's network, so the Collector "
+                'cannot reach `127.0.0.1` of Netdata.',
+                'The OTLP/gRPC listener of Netdata is off, has an address other than `127.0.0.1`, or has a '
+                'certificate.',
+                'I ask you to expose the receiver of Netdata.',
+                'If so, change nothing and tell me which one it is.',
+                'Tell me that the receiver has no authentication by default, so whoever can reach it can send data to '
+                "Netdata, that exposing it needs TLS, and that I must set this up by hand with Netdata's guide, "
+                '[Securing the OTLP Endpoint](/docs/opentelemetry/securing-the-otlp-endpoint.md).',
+                'Then stop and wait for me.',
+            ),
+            'nothing guessed': (
+                'If it already receives syslog, tell me the address and port, and whether that is every interface, '
+                'and ask me whether to change that receiver or add another one.',
+                'For any other Collector or version, ask me for its documentation, and do not guess a name or a '
+                'setting.',
+                'For a port below 1024, ask me whether my Collector may open it.',
+                'If it already uses one of these names, ask me before you choose another one.',
+                'Ask me for that name, and for the documentation of the exporter.',
+                'If this is a new Collector, tell me, and ask me whether to turn it off with `level: none` under '
+                '`service.telemetry.metrics`.',
+            ),
+            'the port': (
+                "Check that the port is free. On Linux, `ss -ulnp 'sport = :<port>'` for UDP, or `ss -ltnp 'sport = "
+                ":<port>'` for TCP, must show no listener.",
+                "On macOS, `netstat -an -p udp | grep '[.]<port> '` for UDP, or `netstat -an -p tcp | grep '[.]<port> "
+                ".*LISTEN'` for TCP, must show nothing.",
+                'If anything other than the receiver I chose to change uses the port, show me and stop.',
+            ),
+            'who can send': (
+                'Tell me what the network must restrict: only the addresses of my devices may reach the port on the '
+                'address I chose.',
+                'Do not change a firewall yourself.',
+                'Wait until I say that this is done, or that I accept that whoever can reach the port can send '
+                'messages.',
+            ),
+            'show before applying': (
+                'Prepare this configuration, without applying it.',
+                '`tls.insecure: true` is right only for this loopback address.',
+                'If the Collector already has a configuration, add these parts to it and keep everything else as it '
+                'is.',
+                'Show me the complete change, and wait for my approval.',
+            ),
+            'devices': (
+                'Never log in to a device, and never change the configuration of one.',
+                'Tell me what to set on each device, and wait until I say that it is done: the address and port to '
+                'send syslog to, UDP or TCP, and the format.',
+            ),
+            'what the checks prove': (
+                'Do not send one yourself, because that does not show that a device can reach the Collector.',
+                'It does not show which device sent it.',
+                'The host name is what the message says, so it does not prove which device sent it.',
+            ),
+            'a missing message': (
+                'If only `accepted` is above 0, data arrives, but it can be that of others: do check 4.',
+                'If all are 0, nothing reached Netdata in the last 90 seconds: ask me for the errors of the Collector.',
+                'Show me what the checks show and stop.',
+                'Do not change the address of a listener or a firewall to make a message arrive.',
+            ),
+        },
+    }
+    WILDCARDS = {
+        BMP: 'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
+             'explicitly',
+        SYSLOG: 'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
+                'explicitly',
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        catalogue = json.loads((INTEGRATIONS_DIR / 'integrations.json').read_text(encoding='utf-8'))['integrations']
+        cls.rendered = {item['id']: item['agent_prompt'] for item in catalogue if item['id'] in cls.SAFETY}
+        cls.prompts = {name: ' '.join(prompt.split()) for name, prompt in cls.rendered.items()}
+
+    @staticmethod
+    def snippet(prompt):
+        return _common.YAML(typ='safe').load(re.search(r'```yaml\n(.*?)```', prompt, re.DOTALL)[1])
+
+    def test_every_safety_requirement_is_in_its_prompt(self):
+        self.assertEqual(set(self.SAFETY), set(self.prompts))
+        for name, requirements in self.SAFETY.items():
+            for requirement, sentences in requirements.items():
+                for sentence in sentences:
+                    with self.subTest(name, requirement=requirement, sentence=sentence):
+                        self.assertEqual(1, self.prompts[name].count(sentence.replace('](/', f']({self.REPOSITORY}')))
+
+    def test_a_wildcard_address_is_only_named_to_refuse_it(self):
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertEqual(1, prompt.count(self.WILDCARDS[name]))
+                self.assertNotRegex(prompt.replace(self.WILDCARDS[name], ''), r'0\.0\.0\.0|::')
+
+    def test_no_prompt_has_a_firewall_command(self):
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertTrue(prompt)
+                self.assertNotRegex(prompt, r'(?i)iptables|nftables|\bnft\b|\bufw\b|firewall-cmd|firewalld|pfctl|netsh')
+
+    def test_syslog_does_not_configure_the_receiver_of_netdata(self):
+        prompt = self.prompts[self.SYSLOG]
+        self.assertTrue(prompt)
+        for allowed in ('that exposing it needs TLS, and that I must set this up by hand', 'tls: insecure: true',
+                        '`tls.insecure: true` is right only for this loopback address.'):
+            self.assertEqual(1, prompt.count(allowed))
+            prompt = prompt.replace(allowed, '')
+        self.assertNotRegex(prompt, r'(?i)\btls|cert_file|key_file|client_ca|edit-config')
+
+    def test_links_go_to_files_of_the_repository(self):
+        for name, prompt in self.rendered.items():
+            paths = re.findall(rf'\]\({re.escape(self.REPOSITORY)}([^)#]+)', prompt)
+            self.assertTrue(paths, name)
+            self.assertEqual([], [path for path in paths if not (REPO_ROOT / path).is_file()])
+
+    def test_bmp_facts_are_those_of_the_plugin(self):
+        source = REPO_ROOT / 'src/crates/netflow-plugin'
+        # A new option can be a list of allowed senders: the prompt says that there is none.
+        config = re.search(r'struct RoutingDynamicBmpConfig \{(.*?)\n\}',
+                           (source / 'src/plugin_config/types/routing.rs').read_text(encoding='utf-8'), re.DOTALL)[1]
+        self.assertEqual({'enabled', 'listen', 'rds', 'collect_asns', 'collect_as_paths', 'collect_communities',
+                          'receive_buffer', 'max_consecutive_decode_errors', 'keep'},
+                         set(re.findall(r'pub\(crate\) (\w+):', config)))
+        self.assertIn('fn default_dynamic_bmp_listen() -> String {\n    "0.0.0.0:10179".to_string()',
+                      (source / 'src/plugin_config/defaults.rs').read_text(encoding='utf-8'))
+        module, *_ = _common.load_yaml(source / 'metadata.yaml')['modules']
+        contexts = [metric['name'] for scope in module['metrics']['scopes'] for metric in scope['metrics']]
+        self.assertIn('netdata.netflow.input_packets', contexts)
+        self.assertEqual([], [context for context in contexts if 'bmp' in context])
+        code = ''.join(path.read_text(encoding='utf-8') for path in
+                       (source / 'src/main.rs', source / 'src/routing/bmp/session/looping.rs'))
+        prompt = self.prompts[self.BMP]
+        for line in ('BMP exporter connected:', 'BMP decode error', 'closing BMP exporter',
+                     'dynamic BMP routing listener failed'):
+            self.assertIn(f'"{line}', code)
+            self.assertIn(f'`{line}`', prompt)
+
+    def test_bmp_change_is_the_two_settings_of_the_stock_file(self):
+        stock = _common.load_yaml(REPO_ROOT / 'src/crates/netflow-plugin/configs/netflow.yaml')
+        self.assertFalse(stock['enrichment']['routing_dynamic']['bmp']['enabled'])
+        self.assertLessEqual({'listener', 'protocols', 'journal'}, set(stock))
+        self.assertEqual({'enrichment': {'routing_dynamic': {'bmp': {
+            'enabled': True, 'listen': '<listen address>:<listen port>'}}}}, self.snippet(self.rendered[self.BMP]))
+
+    def test_syslog_configuration_is_the_one_of_the_guide(self):
+        guide = self.snippet((REPO_ROOT / 'docs/npm/syslog/otel-collector.md').read_text(encoding='utf-8'))
+        config = self.snippet(self.rendered[self.SYSLOG])
+        receiver = config['receivers']['syslog']
+        self.assertEqual({'location': '<time zone>', 'udp': {'listen_address': '<listen address>:<listen port>'},
+                          'protocol': '<rfc3164 or rfc5424>'}, receiver)
+        self.assertEqual({'location', 'udp', 'protocol'}, set(guide['receivers']['syslog']))
+        statements = config['processors']['transform/syslog']['log_statements']
+        self.assertEqual('set(resource.attributes["service.name"], "<service name>")', statements.pop(0))
+        for part in (guide, config):
+            del part['receivers']
+        self.assertEqual(guide, config)
+
+    def test_wording_is_the_one_of_the_other_prompts(self):
+        collector, _ = render_agent_prompt(
+            get_jinja_env(), CollectorPromptTest.collector_item(file={'name': 'netflow.yaml'}))
+        create = re.search(r'^2\. (.+)$', collector, re.MULTILINE)[1].replace(WINDOWS_SHELL, '')
+        self.assertIn(create, self.prompts[self.BMP])
+        module, = _common.load_yaml(REPO_ROOT / 'src/crates/otel-plugin/metadata.yaml')['modules']
+        otel = module['agent_prompt']
+        directory = re.search(r'Find the Netdata configuration directory: .+? stop and tell me\.', otel)[0]
+        restart = re.search(r'Ask me, then restart Netdata: .+? restart its container\.', otel)[0]
+        self.assertIn(restart, self.prompts[self.BMP])
+        plugin = re.search(r'1\. Check that .+?Netdata is restarted\.', ' '.join(otel.split()))[0]
+        self.assertIn(plugin, self.prompts[self.SYSLOG])
+        for prompt in self.prompts.values():
+            self.assertIn(directory, prompt)
+            self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
+                          'data, on a paid plan or an active trial', prompt)
+
+    def test_sections_and_numbered_steps(self):
+        self.assertEqual(set(self.SAFETY), set(self.rendered))
+        for name, prompt in self.rendered.items():
+            with self.subTest(name):
+                self.assertEqual(['Goal', 'Before you start', 'Steps', 'Verify', 'Rules'],
+                                 re.findall(r'^## (.+)$', prompt, re.MULTILINE))
+                for section in ('Steps', 'Verify'):
+                    body = prompt.split(f'## {section}\n')[1].split('\n## ')[0]
+                    numbers = [int(number) for number in re.findall(r'^(\d+)\. ', body, re.MULTILINE)]
+                    self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
+
+
 class SchemaTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1736,8 +2115,6 @@ class CatalogueTest(unittest.TestCase):
 
     # Integrations that opt out of a prompt. Add an id only together with an explicit `agent_prompt: ''` in its source.
     WITHOUT_PROMPT = {
-        'netflow-plugin-bmp-BMP_(BGP_Monitoring_Protocol)',
-        'otel.plugin-otel-Syslog_from_Network_Devices',
         'service-discovery-k8s',
     }
 
