@@ -10,6 +10,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import org.netdata.start.Eligibility;
+import org.netdata.start.Memory;
 
 /** Standalone checks. Does not contact a JVM or require elevated privileges. */
 public final class NetdataAttachTest {
@@ -188,6 +189,15 @@ public final class NetdataAttachTest {
         require(NetdataAttach.maximumHeap(List.of("-Xms512m"), 4096 * mib) == 1024 * mib);
         require(NetdataAttach.maximumHeap(List.of("-Xms2g"), 4096 * mib) == 2048 * mib);
         require(NetdataAttach.maximumHeap(List.of("-XX:InitialHeapSize=2g"), 4096 * mib) == 2048 * mib);
+        // What Java 21 chooses with these options.
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAMFraction=2"), 4096 * mib) == 2048 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAMPercentage=10", "-XX:MaxRAMFraction=2"), 5120 * mib)
+                == 512 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAMPercentage=0"), 4096 * mib) == 124 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAM=1g"), 4096 * mib) == 256 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAM=4g", "-XX:MaxRAMFraction=2"), 1024 * mib) == 2048 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAM=1g", "-Xms512m"), 4096 * mib) == 512 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAM=1g", "-Xmx300m"), 4096 * mib) == 300 * mib);
         // Java takes the last value, whatever its spelling.
         require(NetdataAttach.maximumHeap(List.of("-XX:MaxHeapSize=1G", "-XX:MaxRAMPercentage=50", "-Xmx64m"), 0)
                 == 64 * mib);
@@ -216,6 +226,32 @@ public final class NetdataAttachTest {
         }
         for (String info : new String[]{"", " ZHeap used 40M, capacity 256M, max capacity 4096M\n"}) {
             require(NetdataAttach.residentHeap(info, smaps.lines(), 384 * mib) == 0);
+        }
+    }
+
+    private static void testMemoryAnswers() throws IOException {
+        Path proc = Files.createTempDirectory("netdata-attach");
+        Path process = Files.createDirectory(proc.resolve("7"));
+        Path cgroups = Files.createDirectories(proc.resolve("cgroups"));
+        List<Path> files = List.of(process.resolve("cmdline"), process.resolve("cgroup"), proc.resolve("meminfo"),
+                cgroups.resolve("cgroup.controllers"), cgroups.resolve("shop/cgroup.controllers"));
+        Files.createDirectory(cgroups.resolve("shop"));
+        List<String> contents = List.of("java\0-Xmx64m\0-jar\0a.jar\0", "0::/shop\n",
+                "MemTotal: 2097152 kB\nMemAvailable: 2097152 kB\n", "", "");
+        try {
+            for (int i = 0; i < files.size(); i++) Files.writeString(files.get(i), contents.get(i));
+            var memory = new Memory(proc, "7", cgroups);
+            require(NetdataAttach.examineStart(process, memory).equals("READY"));
+            Files.writeString(files.get(2), "MemTotal: 2097152 kB\nMemAvailable: 1024 kB\n");
+            require(NetdataAttach.examineStart(process, memory).startsWith("H"));
+            // The answer names what cannot be read.
+            Files.writeString(files.get(2), "");
+            require(NetdataAttach.examineStart(process, memory).equals("MEMINFO"));
+            Files.writeString(files.get(1), "");
+            require(NetdataAttach.examineStart(process, memory).equals("CGROUP"));
+        } finally {
+            for (Path file : files) Files.deleteIfExists(file);
+            for (Path directory : List.of(cgroups.resolve("shop"), cgroups, process, proc)) Files.delete(directory);
         }
     }
 
@@ -260,6 +296,7 @@ public final class NetdataAttachTest {
         testRuntimes();
         testLaunches();
         testHeaps();
+        testMemoryAnswers();
         testJVMs();
         testApplications();
         System.out.println("Java launch, configuration and application checks passed");

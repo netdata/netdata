@@ -86,15 +86,27 @@ public final class Memory {
         }
     }
 
-    /** Returns the share of the memory that Java takes for the heap, or 0 when an option sets the maximum. */
+    /** Returns the share of a higher limit that Java takes for the heap, or 0 when an option sets its maximum. */
     public static double heapShare(Iterable<String> options) {
-        String percentage = "-XX:MaxRAMPercentage=";
-        double share = 0.25;
         for (String option : options) {
-            if (option.startsWith("-Xmx") || option.startsWith("-XX:MaxHeapSize=")) return 0;
+            if (option.startsWith("-Xmx") || option.startsWith("-XX:MaxHeapSize=") || option.startsWith("-XX:MaxRAM=")) {
+                return 0;
+            }
+        }
+        return defaultHeapShare(options);
+    }
+
+    /** Returns the share of the memory that Java takes for the heap when no option sets its maximum. */
+    public static double defaultHeapShare(Iterable<String> options) {
+        String percentage = "-XX:MaxRAMPercentage=";
+        String fraction = "-XX:MaxRAMFraction=";
+        double older = 0.25;
+        double share = -1;
+        for (String option : options) {
+            if (option.startsWith(fraction)) older = 1 / Double.parseDouble(option.substring(fraction.length()));
             if (option.startsWith(percentage)) share = Double.parseDouble(option.substring(percentage.length())) / 100;
         }
-        return share;
+        return share < 0 ? older : share; // The percentage wins, wherever it is.
     }
 
     /** Returns the memory from which a JVM derives its maximum heap. */
@@ -120,20 +132,21 @@ public final class Memory {
     /** Compares the need with the room below every limit, and the other need with the room of the host. */
     private String refuse(long need, long needOnHost, long maximumHeap, double share) throws IOException {
         Path own = cgroups.resolve(group());
-        long missing = 0;
-        for (Path group = own; ; group = group.getParent()) {
-            long lacking = need - freeBelowLimit(group);
-            if (lacking > 0 && group.equals(own)) lacking = raise(lacking, maximumHeap, share, group);
-            missing = Math.max(missing, lacking);
-            if (group.equals(cgroups)) break;
+        long lacking = need - freeBelowLimit(own);
+        long missing = lacking;
+        for (Path group = own; !group.equals(cgroups); ) {
+            group = group.getParent();
+            missing = Math.max(missing, need - freeBelowLimit(group));
         }
+        // The larger heap counts below the limits of the other groups, too.
+        if (lacking > 0) missing = raise(missing, maximumHeap, share, own);
         if (missing > 0) return "M" + mebibytes(missing);
         missing = needOnHost - (number(proc.resolve("meminfo"), "MemAvailable:", MEMINFO) << 10);
         return missing > 0 ? "H" + mebibytes(missing) : null;
     }
 
     /**
-     * Returns by how much the limit must grow. Java derives the maximum heap from the limit of its own group, unless
+     * Returns by how much the limits must grow. Java derives the maximum heap from the limit of its own group, unless
      * an option sets it. Then a part of a higher limit goes to a larger heap.
      */
     private static long raise(long lacking, long maximumHeap, double share, Path group) throws IOException {

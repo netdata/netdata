@@ -409,6 +409,14 @@ public final class LauncherTest {
         return process.memory().refuseStart(Math.max((long) (share * limit * MIB), 124 * MIB), share);
     }
 
+    /** The same below two limits. This much is free below the other one, and both have grown by the last number. */
+    private static String startBelow(Path root, long limit, long free, long more) throws IOException {
+        var process = new FakeProcess(root);
+        process.limit(process.service, limit + more, "max", 60, 0);
+        process.limit(process.service.getParent(), 9000 + more, "max", 9000 - free, 0);
+        return process.memory().refuseStart((limit + more) * MIB / 4, 0.25);
+    }
+
     private static void testMemory(Path root) throws IOException {
         // A start needs 320 MiB of heap, 10 MiB for its tables and 464 MiB for the rest, and 48 MiB of that
         // are in use. A load needs 64 MiB, 2 MiB and the same rest.
@@ -461,6 +469,11 @@ public final class LauncherTest {
                 require(startBelow(root, enough - 2, share) != null);
             }
         }
+        // The number is for every limit. A smaller one around the own group must have room for the larger heap, too.
+        String refusal = startBelow(root, 512, 300, 0);
+        long more = Long.parseLong(refusal.substring(1)) - 16;
+        require(startBelow(root, 512, 300, more) == null);
+        require(startBelow(root, 512, 300, more - 2) != null);
         // The heap takes all of a higher limit.
         var greedy = new FakeProcess(root);
         greedy.limit(greedy.service, 1000, "max", 60, 0).start("M999999", 1000, 1);
@@ -474,6 +487,9 @@ public final class LauncherTest {
         require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=50", "-XX:MaxRAMPercentage=75.0")) == 0.75);
         require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=75.0", "-Xmx1g")) == 0);
         require(Memory.heapShare(List.of("-XX:MaxHeapSize=1g")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxRAM=1g", "-XX:MaxRAMPercentage=50")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxRAMFraction=2")) == 0.5);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=10", "-XX:MaxRAMFraction=2")) == 0.1);
 
         // A group without memory accounting has no limits.
         var plain = new FakeProcess(root);

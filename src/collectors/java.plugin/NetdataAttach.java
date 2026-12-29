@@ -203,10 +203,12 @@ public final class NetdataAttach {
 
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
     static long maximumHeap(List<String> options, long memory) {
-        double share = Memory.heapShare(options);
-        if (share == 0) return bytes(lastValue(options, "-Xmx", "-XX:MaxHeapSize="));
+        String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
+        if (maximum != null) return bytes(maximum);
+        String assumed = lastValue(options, "-XX:MaxRAM=");
+        long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
         String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
-        return Math.max(Math.max((long) (memory * share), SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
     }
 
     private static String lastValue(List<String> options, String... names) {
@@ -259,14 +261,19 @@ public final class NetdataAttach {
     }
 
     /** Answers like the launcher at the next start. */
-    private static String examineMemory(String pid) throws IOException {
-        Memory memory = memory(pid);
-        List<String> options = launchOptions(Path.of("/proc", pid));
-        String refusal = memory.refuseStart(maximumHeap(options, memory.visible()), Memory.heapShare(options));
+    static String examineStart(Path process, Memory memory) throws IOException {
+        List<String> options = launchOptions(process);
+        long visible;
+        try {
+            visible = memory.visible();
+        } catch (IOException e) {
+            return e.getMessage(); // The word for what cannot be read.
+        }
+        String refusal = memory.refuseStart(maximumHeap(options, visible), Memory.heapShare(options));
         return refusal == null ? READY : refusal;
     }
 
-    private static String examineMemory(HotSpotVirtualMachine vm, String pid) throws IOException {
+    private static String examineLoad(HotSpotVirtualMachine vm, String pid) throws IOException {
         Path proc = Path.of("/proc", pid);
         long maximum = Long.parseLong(reply(vm.printFlag("MaxHeapSize")).trim().split("=")[1]);
         long resident;
@@ -304,7 +311,7 @@ public final class NetdataAttach {
                         || !launch.equals(supportedApplication(proc))) {
                     outcome = Eligibility.STACK;
                 } else {
-                    String refusal = examineMemory((HotSpotVirtualMachine) vm, pid);
+                    String refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
                     if (refusal != null) return refusal;
                     requestGrant(in, "LOAD");
                     outcome = "UNKNOWN";
@@ -331,8 +338,10 @@ public final class NetdataAttach {
             if (args[0].equals("attach") && args.length == 4) {
                 outcome = attach(args[1], args[2], args[3]);
             } else if (args[0].equals("examine") && args.length == 3) {
-                outcome = examine(Path.of("/proc", args[1]), Path.of(args[2]));
-                if (outcome.equals(READY)) outcome = examineMemory(args[1]);
+                Path process = Path.of("/proc", args[1]);
+                String launch = examine(process, Path.of(args[2]));
+                // An error in the second part must not look like a success.
+                outcome = launch.equals(READY) ? examineStart(process, memory(args[1])) : launch;
             }
         } catch (Throwable ignored) {
             // As above.

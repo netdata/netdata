@@ -219,8 +219,9 @@ least 160 MiB for the agent. This is more than the launcher asks for only when t
 - The host needs the same amount of available memory, but at most 256 MiB of the heap count there. Without `-Xmx`, Java
   takes a quarter of the memory as the maximum, whatever the application needs. Few hosts have that much left, and
   their applications run nevertheless. A limit, however, is meant for this application.
-- The table tells how much memory is missing, or which value cannot be read. The number has a reserve of 16 MiB. When
-  the maximum heap follows from the limit, the number includes the larger heap.
+- The table tells how much memory is missing, or which value cannot be read. The number is enough for each limit that
+  is too small, and has a reserve of 16 MiB. When the maximum heap follows from the limit, the number includes the
+  larger heap.
 - JVMs that start at the same moment below one limit see the same free memory. The check cannot add them up.
 
 When the launcher cannot read a value, the application runs without the agent. The check finds three reasons for that:

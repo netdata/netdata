@@ -457,8 +457,9 @@ modules:
               memory of the JVM and the agent. Without `-Xmx`, Java uses a quarter of the limit as the maximum heap,
               so a higher limit also makes the heap larger. The amount in the table includes that.
             fix: |
-              Raise the limit by the amount in the table, for example `MemoryMax=` of the systemd service. Or set a
-              lower maximum heap with `-Xmx`, if the application works with it. Then restart the application.
+              Raise the limit by the amount in the table, for example `MemoryMax=` of the systemd service. If its slice
+              has a limit, too, that one may need the same amount. Or set a lower maximum heap with `-Xmx`, if the
+              application works with it. Then restart the application.
           - error: Netdata does not know whether the agent has enough memory
             when: The **Details** column of the Java applications table shows this reason.
             cause: |

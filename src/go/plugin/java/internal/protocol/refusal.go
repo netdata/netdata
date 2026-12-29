@@ -134,7 +134,7 @@ func memoryDetail(word string) string {
 		return ""
 	case missing[1] == "m":
 		return fmt.Sprintf("With the agent, the application could reach its memory limit and be killed. "+
-			"Raise the limit by at least %s MiB, such as MemoryMax= and MemoryHigh= in a systemd service, "+
+			"Raise the limit by at least %s MiB, such as MemoryMax= and MemoryHigh= in a systemd service and its slice, "+
 			"or lower the maximum heap (-Xmx), then restart the application.", missing[2])
 	default:
 		return fmt.Sprintf("The host has too little free memory for the application with the agent. "+
