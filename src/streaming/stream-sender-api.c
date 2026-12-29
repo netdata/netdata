@@ -33,6 +33,7 @@ void stream_sender_structures_init(RRDHOST *host, bool stream, STRING *parents, 
 
     host->sender->connector.id = -1;
     host->sender->host = host;
+    host->sender->function_replies = stream_function_replies_create(host->sender);
     host->sender->scb = stream_circular_buffer_create();
     waitq_init(&host->sender->waitq);
     host->sender->capabilities = stream_our_capabilities(host, true);
@@ -80,6 +81,11 @@ void stream_sender_structures_free(struct rrdhost *host) {
 
     // stop a possibly running thread
     stream_sender_signal_to_stop_and_wait(host, STREAM_HANDSHAKE_SND_DISCONNECT_HOST_CLEANUP, true);
+
+    // function calls of the parent may still be pending - their replies use everything freed below
+    stream_function_replies_retire(host->sender->function_replies);
+    host->sender->function_replies = NULL;
+
     stream_circular_buffer_destroy(host->sender->scb);
     host->sender->scb = NULL;
     waitq_destroy(&host->sender->waitq);
