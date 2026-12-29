@@ -674,18 +674,57 @@ class DeployCatalogueTest(unittest.TestCase):
 
     def test_a_missing_claim_token_is_asked_for_before_use(self):
         wording = {
-            'deploy-docker, Docker Compose': ('file shows', 'save it'),
-            'deploy-docker, Docker Swarm': ('file shows', 'save it'),
-            'deploy-kubernetes, Existing Cluster': ('values show', 'save them'),
+            'deploy-docker, Docker Compose': ('file shows', 'save it', 'Save the content below'),
+            'deploy-docker, Docker Swarm': ('file shows', 'save it', 'Save the content below'),
+            'deploy-kubernetes, Existing Cluster': ('values show', 'save them', 'Copy the current values'),
         }
         prompts = dict(self.prompts(self.rich))
         self.assertEqual(23, len(prompts))
         for name, prompt in prompts.items():
             with self.subTest(name):
-                subject, use = wording.get(name, ('command shows', 'run the command'))
-                self.assertEqual(1, prompt.count(
-                    f'. If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token and put '
-                    f'it in that place before you {use}.\n'))
+                subject, use, use_step = wording.get(name, ('command shows', 'run the command', '[Rr]un the command'))
+                question = (f'If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token and '
+                            f'put it in that place before you {use}.')
+                steps = re.findall(r'^\d+\. (.+)$', prompt.split('\n## Steps\n')[1].split('\n## Verify\n')[0], re.M)
+                self.assertEqual(1, steps.count(question))
+                asked = steps.index(question)
+                used = [index for index, step in enumerate(steps) if step != question and re.search(use_step, step)]
+                self.assertTrue(used)
+                self.assertLess(asked, used[0])
+
+                if name != 'deploy-kubernetes, Existing Cluster':
+                    self.assertIn('approval', steps[asked - 1])
+
+    def test_secrets_are_not_printed(self):
+        for name, prompt in self.prompts(self.rich):
+            with self.subTest(name):
+                self.assertIn('Do not print the claim token.', prompt)
+                for command in ('kubectl describe', 'docker container inspect', 'docker inspect',
+                                '`kubectl config view --minify`'):
+                    self.assertNotIn(command, prompt)
+
+    def test_installer_side_effects_are_approved(self):
+        for name, texts in {
+            'deploy-linux-generic': ('`netdata` user', '`docker`', 'automatic updates'),
+            'deploy-macos': ('`netdata` user', 'automatic updates'),
+            'deploy-freebsd': ('`netdata` user', '`docker`', 'automatic updates'),
+            'deploy-windows': ('Windows Firewall',),
+            'deploy-kubernetes': ('service account', 'Secrets', 'Ingress'),
+        }.items():
+            step = re.search(r'^\d+\. (.*approval.*)$', self.rich[name]['agent_prompt'], re.M)[1]
+            for text in texts:
+                with self.subTest(name, text=text):
+                    self.assertIn(text, step)
+
+    def test_the_claim_check_can_be_left_to_the_user(self):
+        for name in ('deploy-linux-generic', 'deploy-macos', 'deploy-freebsd', 'deploy-windows'):
+            with self.subTest(name):
+                self.assertRegex(self.rich[name]['agent_prompt'],
+                                 r'(?m)^\d+\. .*aclk-state.*, or ask me to run it and show you the output\. ')
+
+    def test_swarm_goes_on_after_the_ignored_options_it_announced(self):
+        prompt = dict(self.prompts(self.rich))['deploy-docker, Docker Swarm']
+        self.assertIn('ignores an option other than `network_mode`, `pid` and `security_opt`', prompt)
 
     def test_methods_that_are_files_have_their_own_prompt(self):
         expected = ['Docker Compose', 'Docker Swarm', 'Existing Cluster']
