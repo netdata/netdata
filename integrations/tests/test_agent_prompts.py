@@ -48,12 +48,45 @@ class FinishPromptTest(unittest.TestCase):
             '[a](../../R.md#y)': 'a',
             '[a](../x.md "Title")': 'a',
             '[`a[0]`](#option-a)': '`a[0]`',
+            '[![i](https://img/x.svg)](../x.md)': '![i](https://img/x.svg)',
+            '[![i](../x.svg)](https://example.com)': '[i](https://example.com)',
+            "[a](../y 'T')": 'a',
+            '[a [b] c](../x.md)': 'a [b] c',
+            '[a](<../x y.md>)': 'a',
+            '[a](<https://example.com>)': '[a](<https://example.com>)',
+            '[a](HTTPS://example.com)': '[a](HTTPS://example.com)',
             '[a](https://example.com/x)': '[a](https://example.com/x)',
             '[a](mailto:x@example.com)': '[a](mailto:x@example.com)',
         }
         for source, expected in cases.items():
             with self.subTest(source):
                 self.assertEqual((f'{expected}\n\n{RULES}\n', []), self.finish(source))
+
+    def test_repository_links_become_absolute_whatever_the_link_form(self):
+        url = 'https://github.com/netdata/netdata/blob/master/docs/x'
+        cases = {
+            '[![i](https://img/x.svg)](/docs/x.md)': f'[![i](https://img/x.svg)]({url}.md)',
+            '[a [b] c](/docs/x.md)': f'[a [b] c]({url}.md)',
+            "[a](/docs/x.md 'T')": f"[a]({url}.md 'T')",
+            '[a](/docs/x_((y)).md)': f'[a]({url}_((y)).md)',
+            '[a](</docs/x.md>)': f'[a](<{url}.md>)',
+        }
+        for source, expected in cases.items():
+            with self.subTest(source):
+                self.assertEqual((f'{expected}\n\n{RULES}\n', []), self.finish(source))
+
+    def test_a_relative_link_that_cannot_be_reduced_is_a_problem(self):
+        for source, target in {'[a](../x_((y)).md)': '../x_((y', '[a [b [c]]](../x.md)': '../x.md'}.items():
+            with self.subTest(source):
+                _, problems = self.finish(source)
+                self.assertEqual(1, len(problems))
+                self.assertIn(repr(target), problems[0])
+
+    def test_a_stray_backtick_does_not_expose_the_code_after_it(self):
+        fence = '```sh\necho `date` [x](/docs/y)\n```'
+        for stray in ('Press the ` key', 'Press the \\` key', '- Press the ` key\n- Run `x` and [`y`](https://y)'):
+            with self.subTest(stray):
+                self.assertEqual((f'{stray}\n{fence}\n\n{RULES}\n', []), self.finish(f'{stray}\n{fence}\n'))
 
     def test_code_is_left_alone(self):
         code = 're: ^[0-9](#.*)$ [t](../x.md) [d](/docs/x.md) <details>'
@@ -64,6 +97,8 @@ class FinishPromptTest(unittest.TestCase):
             'fence opening a list item': f'- ```yaml\n  {code}\n\n  {code}\n  ```',
             'code span': f'Set `{code}` here',
             'code span with a longer fence': f'Set ``{code} ` `` here',
+            'unparseable link in a fence': '```\n[a](../x_((y)).md) ](z\n```',
+            'unparseable link in a code span': '`[a](../x_((y)).md) ](z`',
             'install placeholder': '```bash\n{% install_command %}\n```',
         }
         for name, region in regions.items():
