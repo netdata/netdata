@@ -2121,24 +2121,28 @@ static void reg_serving_worker(void *arg) {
 // The extra rounds also sleep while the entry is live: on a busy host the main
 // thread may only get to run while the worker is preempted, possibly always in
 // a dead window.
-// The time limit makes a race that is never hit fail the test, not hang it.
+// The time limit on the extra rounds makes a race that is never hit fail the
+// test, not hang it.
 #define REG_STORM_TIMEOUT_UT (10 * USEC_PER_SEC)
 
 struct reg_storm {
-    size_t rounds;      // worker only, until it is joined
-    usec_t started_ut;  // worker only
-    bool observed;      // set by the main thread
-    bool done;          // set by the worker
+    size_t rounds;            // worker only, until it is joined
+    usec_t extra_started_ut;  // worker only, when the minimum rounds ended
+    bool observed;            // set by the main thread
+    bool done;                // set by the worker
 };
 
 static bool reg_storm_next_round(struct reg_storm *s, size_t min_rounds) {
-    if(!s->rounds)
-        s->started_ut = now_monotonic_usec();
+    if(s->rounds >= min_rounds) {
+        if(__atomic_load_n(&s->observed, __ATOMIC_ACQUIRE))
+            return false;
 
-    if(s->rounds >= min_rounds &&
-       (__atomic_load_n(&s->observed, __ATOMIC_ACQUIRE) ||
-        now_monotonic_usec() - s->started_ut >= REG_STORM_TIMEOUT_UT))
-        return false;
+        usec_t now_ut = now_monotonic_usec();
+        if(s->rounds == min_rounds)
+            s->extra_started_ut = now_ut;
+        else if(now_ut - s->extra_started_ut >= REG_STORM_TIMEOUT_UT)
+            return false;
+    }
 
     s->rounds++;
     return true;
