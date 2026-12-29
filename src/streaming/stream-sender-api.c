@@ -143,7 +143,16 @@ void stream_sender_signal_to_stop_and_wait(struct rrdhost *host, STREAM_HANDSHAK
 
     stream_sender_send_opcode(host->sender, msg);
 
-    while(wait && rrdhost_flag_check(host, RRDHOST_FLAG_STREAM_SENDER_ADDED)) {
+    while(wait) {
+        // The thread that removes the sender clears the flag under this lock, as the last thing it does with the
+        // sender. Check it under the same lock, so that the sender is not in use when we return.
+        stream_sender_lock(host->sender);
+        bool added = rrdhost_flag_check(host, RRDHOST_FLAG_STREAM_SENDER_ADDED);
+        stream_sender_unlock(host->sender);
+
+        if(!added)
+            break;
+
         sleep_usec(10 * USEC_PER_MS);
         stream_connector_remove_host(host);
     }

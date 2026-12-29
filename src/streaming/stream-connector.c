@@ -260,8 +260,20 @@ bool stream_connect(struct sender_state *s, uint16_t default_port, time_t timeou
         return false;
     }
 
+    // Wait a second at a time: a thread removing the host waits for us to finish with its sender.
     char response[4096];
-    bytes = nd_sock_recv_timeout(&s->sock, response, sizeof(response) - 1, 0, timeout);
+    time_t waited = 0;
+    do {
+        if(stream_connector_is_signaled_to_stop(s)) {
+            // the connector removes the sender on its next pass
+            nd_sock_close(&s->sock);
+            return false;
+        }
+
+        s->sock.error = ND_SOCK_ERR_NONE; // a closed connection returns 0 too, but does not set the error
+        bytes = nd_sock_recv_timeout(&s->sock, response, sizeof(response) - 1, 0, 1);
+    } while(bytes == 0 && s->sock.error == ND_SOCK_ERR_TIMEOUT && (timeout <= 0 || ++waited < timeout));
+
     if(bytes <= 0) { // timeout is 0
         nd_sock_close(&s->sock);
 
@@ -321,6 +333,10 @@ struct connector {
         // all other threads leave new senders here, to be connected to their parents
         SPINLOCK spinlock;
         SENDERS_JudyLSet senders;
+
+        // the queued sender the connector thread is connecting now, without holding the spinlock
+        // only the connector thread may remove it from the queue
+        struct sender_state *connecting;
     } queue;
 };
 
@@ -497,6 +513,7 @@ static void stream_connector_thread(void *ptr) {
 
             switch(cmd) {
                 case STRCNT_CMD_CONNECT:
+                    sc->queue.connecting = s;
                     spinlock_unlock(&sc->queue.spinlock);
                     worker_is_busy(WORKER_SENDER_CONNECTOR_JOB_CONNECTING);
 
@@ -504,7 +521,14 @@ static void stream_connector_thread(void *ptr) {
                     bool move_to_sender =
                         stream_connect(s, stream_send.parents.default_port, stream_send.parents.timeout_s);
 
+                    if(move_to_sender && stream_connector_is_signaled_to_stop(s)) {
+                        // stopped while connecting: leave it queued, the next pass removes it
+                        nd_sock_close(&s->sock);
+                        move_to_sender = false;
+                    }
+
                     spinlock_lock(&sc->queue.spinlock);
+                    sc->queue.connecting = NULL;
 
                     if (move_to_sender) {
                         connected_nodes++;
@@ -564,6 +588,11 @@ void stream_connector_remove_host(RRDHOST *host) {
 
         if(s != host->sender)
             continue;
+
+        // The connector thread is using it. It has been signaled to stop, so it will be removed when the
+        // connection attempt ends.
+        if(s == sc->queue.connecting)
+            break;
 
         ND_LOG_STACK lgs[] = {
             ND_LOG_FIELD_STR(NDF_NIDL_NODE, s->host->hostname),
