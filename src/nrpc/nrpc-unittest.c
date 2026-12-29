@@ -2118,6 +2118,9 @@ static void reg_serving_worker(void *arg) {
 // The storms of sections 6, 7 and 9 run on a worker thread, for a minimum
 // number of rounds AND until the main thread reports that it hit the race:
 // a fixed number of rounds can be over before the main thread gets to look.
+// The extra rounds also sleep while the entry is live: on a busy host the main
+// thread may only get to run while the worker is preempted, possibly always in
+// a dead window.
 // The time limit makes a race that is never hit fail the test, not hang it.
 #define REG_STORM_TIMEOUT_UT (10 * USEC_PER_SEC)
 
@@ -2139,6 +2142,12 @@ static bool reg_storm_next_round(struct reg_storm *s, size_t min_rounds) {
 
     s->rounds++;
     return true;
+}
+
+// call it once per round, while the entry is live
+static void reg_storm_live_window(struct reg_storm *s, size_t min_rounds) {
+    if(s->rounds > min_rounds && !__atomic_load_n(&s->observed, __ATOMIC_ACQUIRE))
+        sleep_usec(1 * USEC_PER_MS);
 }
 
 static void reg_storm_observed(struct reg_storm *s) {
@@ -2166,7 +2175,7 @@ struct reg_race_ctx {
 
 static void reg_race_worker(void *arg) {
     struct reg_race_ctx *c = arg;
-    while(reg_storm_next_round(&c->storm, REG_RACE_N))
+    while(reg_storm_next_round(&c->storm, REG_RACE_N)) {
         nrpc_method_register(&(struct nrpc_method_desc) {
             .owner = rrdhost_nrpc_owner(c->host),
             .name = "reg-race-fn",
@@ -2180,6 +2189,8 @@ static void reg_race_worker(void *arg) {
             .source = NRPC_SOURCE_DAEMON,
             .handler = nrpc_unittest_noop_cb,
         });
+        reg_storm_live_window(&c->storm, REG_RACE_N);
+    }
 
     reg_storm_finished(&c->storm);
 }
@@ -2247,6 +2258,7 @@ static void reg_destroy_worker(void *arg) {
         nrpc_method_register(&desc);
         nrpc_method_unregister(c->synth, "reg-destroy-del-fn", NRPC_SOURCE_DAEMON);
 
+        reg_storm_live_window(&c->storm, REG_DESTROY_N);
         nrpc_registry_destroy(c->synth);
     }
 
@@ -2355,7 +2367,7 @@ struct reg_idrace_ctx {
 static void reg_idrace_worker(void *arg) {
     struct reg_idrace_ctx *c = arg;
     nrpc_serving_started();
-    while(reg_storm_next_round(&c->storm, REG_IDRACE_N))
+    while(reg_storm_next_round(&c->storm, REG_IDRACE_N)) {
         nrpc_method_register(&(struct nrpc_method_desc) {
             .owner = rrdhost_nrpc_owner(c->host),
             .name = "reg-idrace-fn",
@@ -2369,6 +2381,8 @@ static void reg_idrace_worker(void *arg) {
             .source = NRPC_SOURCE_DAEMON,
             .handler = nrpc_unittest_noop_cb,
         });
+        reg_storm_live_window(&c->storm, REG_IDRACE_N);
+    }
     nrpc_serving_finished();
     reg_storm_finished(&c->storm);
 }
