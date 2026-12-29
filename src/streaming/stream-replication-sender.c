@@ -1781,7 +1781,7 @@ void *replication_thread_main(void *ptr) {
     usec_t last_now_mono_ut = now_monotonic_usec();
 
     size_t last_executed = 0;
-    size_t executed_when_idle = 0; // the requests executed before the current replication started
+    size_t executed_when_idle = 0; // the requests executed when nothing was waiting for the last time
     size_t last_sender_resets = 0;
 
     while(service_running(SERVICE_REPLICATION)) {
@@ -1811,11 +1811,12 @@ void *replication_thread_main(void *ptr) {
             size_t waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room +
                              __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED);
 
+            // reset the statistics about completion percentage
+            if(!waiting)
+                executed_when_idle = current_executed;
+
             if(--run_verification_countdown == 0) {
                 if (!waiting) {
-                    // reset the statistics about completion percentage
-                    executed_when_idle = current_executed;
-
                     verify_all_hosts_charts_are_streaming_now();
 
                     run_verification_countdown = LONG_MAX;
@@ -2063,6 +2064,29 @@ static int replication_unittest_queue_order(struct sender_state *s) {
     errors += replication_unittest_queue_overtaken(s, "empty requests", 0, REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW);
     replication_sender_delete_pending_requests(s);
 
+    // after a request with data, the empty ones go first again
+    name = "empty requests take turns";
+    replication_globals.unsafe.queue.empty_in_a_row = 0;
+    replication_unittest_queue_add(s, "data1", 100, 1);
+    replication_unittest_queue_add(s, "data2", 200, 1);
+    replication_unittest_queue_add(s, "empty", 0, 2);
+    for(size_t turn = 0; turn < 2; turn++) {
+        for(size_t i = 0; i < REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW; i++) {
+            errors += replication_unittest_queue_expect(s, name, "empty");
+            replication_unittest_queue_add(s, "empty", 0, 2);
+        }
+        errors += replication_unittest_queue_expect(s, name, turn ? "data2" : "data1");
+    }
+    errors += replication_unittest_queue_expect(s, name, "empty");
+
+    // without requests with data, the empty ones have no limit
+    name = "only empty requests";
+    for(size_t i = 0; i < REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW * 2; i++) {
+        replication_unittest_queue_add(s, "empty", 0, 1);
+        errors += replication_unittest_queue_expect(s, name, "empty");
+    }
+    errors += replication_unittest_queue_expect(s, name, "nothing");
+
     // each answer makes the parent ask for the next part of the chart: this is a new request
     name = "next request of the same chart";
     replication_unittest_queue_add(s, "x", 100, 1);
@@ -2071,6 +2095,21 @@ static int replication_unittest_queue_order(struct sender_state *s) {
     replication_unittest_queue_add(s, "x", 200, 3);
     errors += replication_unittest_queue_expect(s, name, "y");
     errors += replication_unittest_queue_expect(s, name, "x");
+
+    // requests get the slot of the time they arrive
+    Word_t slot_before = now_monotonic_sec() / REPLICATION_ARRIVAL_SLOT_SECONDS;
+    replication_sender_request_add(s, "now", 100, 101, true);
+    Word_t slot_after = now_monotonic_sec() / REPLICATION_ARRIVAL_SLOT_SECONDS;
+    struct replication_request rq = replication_request_get_first_available();
+    if(!rq.found || rq.arrival_slot < slot_before || rq.arrival_slot > slot_after) {
+        fprintf(stderr, "REPLICATION UNITTEST: arrival slot: FAILED, got %zu, expected %zu to %zu\n",
+                (size_t)rq.arrival_slot, (size_t)slot_before, (size_t)slot_after);
+        errors++;
+    }
+    if(rq.found) {
+        dictionary_del(s->replication.requests, string2str(rq.chart_id));
+        replication_pipeline_slot_release(&rq);
+    }
 
     // parked requests keep their slot, even when a duplicate changes them
     name = "full sender buffer";
