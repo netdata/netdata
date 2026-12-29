@@ -822,6 +822,7 @@ static struct replication_thread {
         size_t received;                // the number of replication requests received
         size_t executed;                // the number of replication requests executed
         size_t replied;
+        size_t in_flight;               // the number of requests picked from the queue, but not finished yet
         size_t error_not_found;         // the number of replication requests ignored because the chart was not found
         size_t error_duplicate;         // the number of replication requests found duplicate (same chart)
         size_t error_flushed;           // the number of replication requests deleted due to disconnections
@@ -862,6 +863,7 @@ static struct replication_thread {
         .atomic = {
                 .unique_id = 0,
                 .executed = 0,
+                .in_flight = 0,
                 .memory = 0,
         },
         .main_thread = {
@@ -1084,6 +1086,7 @@ static struct replication_request replication_request_get_first_available() {
         rq_to_return.found = true;
 
         replication_sort_entry_unlink_and_free_unsafe(rse, &pos, true);
+        __atomic_add_fetch(&replication_globals.atomic.in_flight, 1, __ATOMIC_RELAXED);
     }
 
     replication_recursive_unlock();
@@ -1525,9 +1528,12 @@ static __thread struct replication_thread_pipeline {
         .queue_rounds = 0,
 };
 
-// end the life of a pipeline slot: cancel its query (if any) and release
-// the chart_id reference taken by replication_request_get_first_available()
+// end the life of a pipeline slot: cancel its query (if any) and release what
+// replication_request_get_first_available() took: the chart_id reference and the in-flight count
 static void replication_pipeline_slot_release(struct replication_request *rq) {
+    if(rq->found)
+        __atomic_sub_fetch(&replication_globals.atomic.in_flight, 1, __ATOMIC_RELAXED);
+
     replication_response_cancel_and_finalize(rq->q);
     rq->q = NULL;
 
@@ -1802,8 +1808,11 @@ void *replication_thread_main(void *ptr) {
                 slow = false;
             }
 
+            size_t waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room +
+                             __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED);
+
             if(--run_verification_countdown == 0) {
-                if (!replication_globals.unsafe.pending && !replication_globals.unsafe.pending_no_room) {
+                if (!waiting) {
                     // reset the statistics about completion percentage
                     executed_when_idle = current_executed;
 
@@ -1818,7 +1827,6 @@ void *replication_thread_main(void *ptr) {
 
             // completion percentage statistics
             size_t done = current_executed - executed_when_idle;
-            size_t waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room;
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, waiting ?
                               (NETDATA_DOUBLE)done * 100.0 / (NETDATA_DOUBLE)(done + waiting) : 100.0);
 
@@ -1935,6 +1943,12 @@ static int replication_unittest_check(struct sender_state *s, const char *name, 
         errors++;
     }
 
+    size_t in_flight = __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED);
+    if(in_flight) {
+        fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, %zu requests are still in flight\n", name, in_flight);
+        errors++;
+    }
+
     replication_sender_delete_pending_requests(s);
 
     size_t entries = replication_unittest_string_entries();
@@ -1968,7 +1982,7 @@ static int replication_unittest_queue_expect(struct sender_state *s, const char 
 
     if(rq.found) {
         dictionary_del(s->replication.requests, string2str(rq.chart_id));
-        string_freez(rq.chart_id);
+        replication_pipeline_slot_release(&rq);
     }
 
     return errors;
@@ -1989,7 +2003,7 @@ static int replication_unittest_queue_overtaken(struct sender_state *s, const ch
 
         bool is_waiting = strcmp(string2str(rq.chart_id), "waiting") == 0;
         dictionary_del(s->replication.requests, string2str(rq.chart_id));
-        string_freez(rq.chart_id);
+        replication_pipeline_slot_release(&rq);
 
         if(is_waiting) {
             if(i == overtaken)
@@ -2079,6 +2093,7 @@ static int replication_unittest_queue_order(struct sender_state *s) {
     errors += replication_unittest_queue_expect(s, name, "nothing");
 
     if(replication_globals.unsafe.pending || replication_globals.unsafe.pending_no_room ||
+        __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED) ||
         replication_globals.unsafe.queue.with_data || replication_globals.unsafe.queue.empty) {
         fprintf(stderr, "REPLICATION UNITTEST: queue order: FAILED, the queue is not empty at the end\n");
         errors++;
@@ -2149,6 +2164,12 @@ int replication_sender_unittest(void) {
             errors++;
         }
         rq->executed = false;
+    }
+    size_t in_flight = __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED);
+    if(in_flight != REPLICATION_UNITTEST_REQUESTS) {
+        fprintf(stderr, "REPLICATION UNITTEST: worker exit: FAILED, %zu of %d requests are in flight\n",
+                in_flight, REPLICATION_UNITTEST_REQUESTS);
+        errors++;
     }
     replication_pipeline_cancel_and_cleanup();
     errors += replication_unittest_check(s, "discard on worker exit", baseline, removed);
