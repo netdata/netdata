@@ -140,8 +140,8 @@ go generate ./...
 
 ## Debugging Tips
 
-- Run the plugin in dump mode: `script -c 'sudo /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=3s --dump-summary 2>&1' /dev/null`
-- The summary tree should match what is declared in `contexts.yaml`.
+- [Run the plugin in debug mode](../AGENTS.md#testing--debugging) as the `netdata` user.
+- Check the collected metrics against the definitions in `contexts.yaml`.
 - Use the framework logger (`c.Infof`, `c.Warningf`, etc.) for human-friendly messages when a feature is unavailable.
 
 ## Additional Resources

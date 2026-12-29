@@ -91,10 +91,7 @@ Regenerate after modifying:
 
 ### Verifying Generated Code
 
-After regeneration, verify the module works:
-```bash
-sudo script -c '/usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=3s --dump-summary 2>&1' /dev/null
-```
+After regeneration, [rebuild the plugin](#building-the-plugin) and [run the module in debug mode](#testing--debugging).
 
 ## Building the Plugin
 
@@ -113,7 +110,7 @@ The build target downloads the driver if it is not already present; see the pack
 1. Update `contexts/contexts.yaml` and `config.go` (see [Source Files](#source-files-editable)).
 2. Run `go generate ./...` in the module directory (see [Regenerating Code](#regenerating-code)).
 3. Run `gofmt -w contexts/zz_generated_contexts.go` to format generated code.
-4. Validate with `script -c 'sudo /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=3s --dump-summary 2>&1' /dev/null`.
+4. [Verify the generated code](#verifying-generated-code).
 5. Commit changed runtime outputs (`zz_generated_contexts.go` and
    `config_schema.json`) with runtime source changes. Inspect generated
    documentation locally; the post-merge workflow commits `README.md` and
@@ -121,18 +118,13 @@ The build target downloads the driver if it is not already present; see the pack
 
 ## Testing & Debugging
 
-### Command-line dump mode
-Works exactly like go.d:
+Run the plugin in a terminal as the `netdata` user. Replace `MODULE` with the name of a configured collector, such as `db2`.
+
 ```bash
-script -c 'sudo /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=2s --dump-summary 2>&1' /dev/null
+sudo -u netdata /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE
 ```
 
-### Structured fixture dumps
-Generate JSON/SQL artifacts for automated tests:
-```bash
-ibm.d.plugin --module MODULE --dump-data ./testdata/MODULE
-```
-The flag implicitly enables dump mode and exits once every job has produced at least one collection.
+Check the debug output for connection or collection errors. Press Ctrl+C to stop the plugin.
 
 ## Contributing Guidelines
 
