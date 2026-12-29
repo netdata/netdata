@@ -2878,20 +2878,7 @@ int nrpc_registry_unittest(void) {
         struct reg_race_ctx ctx = { .host = host };
         struct reg_race_check check = { 0 };
 
-        nrpc_method_register(&(struct nrpc_method_desc) {
-            .owner = rrdhost_nrpc_owner(host),
-            .name = "reg-race-fn",
-            .help = REG_RACE_HELP_A,
-            .tags = REG_RACE_TAGS_A,
-            .timeout_s = 10,
-            .priority = 0,
-            .version = 1,
-            .access = HTTP_ACCESS_ANONYMOUS_DATA,
-            .sync = true,
-            .source = NRPC_SOURCE_DAEMON,
-            .handler = nrpc_unittest_noop_cb,
-        });
-
+        // only the worker registers it: an entry from before the storm would count as a hit
         ND_THREAD *t = nd_thread_create("reg-race", NETDATA_THREAD_OPTION_DONT_LOG, reg_race_worker, &ctx);
         if(!t) {
             fprintf(stderr, "  FAILED race: could not create the worker thread\n");
