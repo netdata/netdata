@@ -138,8 +138,8 @@ func TestIndependentStatusAndPublication(t *testing.T) {
 	require.Len(t, snapshot, 1)
 	assert.Equal(t, Application{
 		Name: fixtureApplication, Instance: fixtureInstance, LastSeen: observed,
-		HTTP:  "Baseline only · 20 requests, 7 5xx, 0 unclassified since " + observed.Add(-time.Second).UTC().Format(time.RFC3339),
-		Pools: "1 observed", Fresh: true,
+		HTTP:  "Starting · 20 requests, 7 server errors since 2026-10-09 10:01 UTC",
+		Pools: "Collecting · pools: 1", Fresh: true,
 	}, snapshot[0])
 	rows := s.Collect(observed, maxAge)
 	require.Len(t, rows, 1)
@@ -153,8 +153,8 @@ func TestIndependentStatusAndPublication(t *testing.T) {
 	require.Empty(t, s.Collect(observed.Add(time.Second), maxAge))
 	stale := s.Snapshot(observed.Add(maxAge), maxAge)[0]
 	assert.False(t, stale.Fresh)
-	assert.Contains(t, stale.HTTP, "Stale")
-	assert.Contains(t, stale.Pools, "Stale")
+	assert.Contains(t, stale.HTTP, "No current data")
+	assert.Contains(t, stale.Pools, "No current data")
 	assert.Equal(t, observed, stale.LastSeen)
 	s.Remove(fixtureInstance)
 	assert.Empty(t, s.Snapshot(observed, maxAge))

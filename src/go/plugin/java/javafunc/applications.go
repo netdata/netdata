@@ -6,26 +6,22 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-const applicationsHelp = "Java applications with their jobs, monitoring status and fresh HTTP and HikariCP coverage"
+const applicationsHelp = "Java applications of this host: whether Netdata monitors them, and if not, what to do"
 
 // Application is one row: a JVM and what is currently known about it.
 type Application struct {
 	Name string
-	// Job is empty when no running job monitors the application.
-	Job string
-	// Service is the systemd service. Account is only set outside a service.
-	Service    string
-	Account    string
-	JAR        string
-	Instance   string
-	PID        int
-	Status     string
+	// Owner is the unit file of the systemd service, or the account outside a service.
+	Owner  string
+	PID    int
+	Status string
+	// Detail tells what to do. It has a line for every command.
+	Detail     string
 	HTTP       string
 	Pools      string
 	LastSample string
-	// Restart is set when only a restart removes instrumentation that was or may have been loaded.
-	Restart bool
-	Detail  string
+	JAR        string
+	Instance   string
 }
 
 type applicationColumn struct {
@@ -33,24 +29,13 @@ type applicationColumn struct {
 	value func(Application) any
 }
 
-// applicationColumns is the table layout. Its order is the order of the cells.
+// applicationColumns is the table layout. Its order is the order of the cells. A user
+// needs no more than the visible columns to see the state and the next step.
 var applicationColumns = []applicationColumn{
-	textColumn("Application", true, func(a Application) string { return a.Name }),
-	textColumn("Job", true, func(a Application) string { return a.Job }),
-	textColumn("Service", true, func(a Application) string { return a.Service }),
-	textColumn("Account", true, func(a Application) string { return a.Account }),
-	textColumn("JAR file", true, func(a Application) string { return a.JAR }),
-	{
-		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "Instance",
-			Tooltip:   "Instance",
-			Type:      funcapi.FieldTypeString,
-			Sortable:  true,
-			UniqueKey: true,
-			Filter:    funcapi.FieldFilterMultiselect,
-		},
-		value: func(a Application) any { return a.Instance },
-	},
+	textColumn("Application", "Name of the JAR file without its version", true,
+		func(a Application) string { return a.Name }),
+	textColumn("Owner", "The systemd service of the application, or its account outside a service", true,
+		func(a Application) string { return a.Owner }),
 	{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name:     "PID",
@@ -62,39 +47,46 @@ var applicationColumns = []applicationColumn{
 		},
 		value: func(a Application) any { return a.PID },
 	},
-	textColumn("Status", true, func(a Application) string { return a.Status }),
-	textColumn("HTTP", true, func(a Application) string { return a.HTTP }),
-	textColumn("Pools", true, func(a Application) string { return a.Pools }),
+	textColumn("Status", "Whether Netdata monitors this process", true,
+		func(a Application) string { return a.Status }),
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "Last sample",
-			Tooltip:  "Newest observed source sample in UTC",
-			Type:     funcapi.FieldTypeString,
-			Visible:  true,
-			Sortable: true,
-			Filter:   funcapi.FieldFilterMultiselect,
+			Name:      "Details",
+			Tooltip:   "What Netdata waits for, or what to do",
+			Type:      funcapi.FieldTypeString,
+			Visible:   true,
+			FullWidth: true,
+			Wrap:      true,
+			Filter:    funcapi.FieldFilterMultiselect,
 		},
-		value: func(a Application) any { return a.LastSample },
+		value: func(a Application) any { return a.Detail },
 	},
+	textColumn("HTTP", "HTTP requests that the agent has seen", true,
+		func(a Application) string { return a.HTTP }),
+	textColumn("Pools", "HikariCP pools that the agent has seen", false,
+		func(a Application) string { return a.Pools }),
+	textColumn("Last sample", "Time of the newest data in UTC", false,
+		func(a Application) string { return a.LastSample }),
+	textColumn("JAR file", "Name of the JAR file", false,
+		func(a Application) string { return a.JAR }),
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:     "Restart to unload",
-			Tooltip:  "Restart the application, without the launch option of Netdata, to remove instrumentation that was or may have been loaded",
-			Type:     funcapi.FieldTypeBoolean,
-			Visible:  true,
-			Sortable: true,
-			Filter:   funcapi.FieldFilterMultiselect,
+			Name:      "Instance",
+			Tooltip:   "The process: its PID and its start",
+			Type:      funcapi.FieldTypeString,
+			Sortable:  true,
+			UniqueKey: true,
+			Filter:    funcapi.FieldFilterMultiselect,
 		},
-		value: func(a Application) any { return a.Restart },
+		value: func(a Application) any { return a.Instance },
 	},
-	textColumn("Details", false, func(a Application) string { return a.Detail }),
 }
 
-func textColumn(name string, visible bool, value func(Application) string) applicationColumn {
+func textColumn(name, tooltip string, visible bool, value func(Application) string) applicationColumn {
 	return applicationColumn{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name:     name,
-			Tooltip:  name,
+			Tooltip:  tooltip,
 			Type:     funcapi.FieldTypeString,
 			Visible:  visible,
 			Sortable: true,

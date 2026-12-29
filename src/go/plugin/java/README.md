@@ -108,7 +108,8 @@ The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its
 `java: no` below `modules` removes the jobs and the discovery. The host part keeps listing JVMs, and the Function keeps
 showing them.
 
-The **Details** column of the Java applications table tells why an application has no running job and what to do.
+The **Details** column of the Java applications table names the job of an application that isn't monitored, or tells why
+it has none and what to do.
 
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file and replaces the whole
 job. The plugin requires an Agent that restores saved choices before starting a job.
@@ -124,17 +125,28 @@ the agent stays out.
 
 1. The user sets `load: startup`. The helper examines the running JVMs of the application and answers for each whether
    its next start would work with the launch option. This reads files only and does not contact the JVM.
-2. The Java applications table shows the status **Restart required** with [what to add](host/launch.go), or the reason
-   and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every JVM of
-   the service belongs to this application and passes the check. For a service that also runs other Java programs, and
-   outside a service, the table shows the option for [one `java` command](#the-option-in-one-java-command) instead. That
-   reaches no other JVM, so the other JVMs don't matter. Netdata does not examine programs whose job has `load: never`.
-   JVMs that the helper has loaded before cannot be checked and have to restart once.
-3. The user adds the lines and restarts the application.
+2. The Java applications table shows the status **Launch option missing** with [a command](host/launch.go), or the
+   reason and what to change first. An option for a systemd service reaches all its JVMs, so the command appears only
+   when every JVM of the service belongs to this application and passes the check. For a service that also runs other
+   Java programs, and outside a service, the table shows the option for
+   [one `java` command](#the-option-in-one-java-command) instead. That reaches no other JVM, so the other JVMs don't
+   matter. Netdata does not examine programs whose job has `load: never`. JVMs that the helper has loaded before cannot
+   be checked and have to restart once.
+3. The user copies the command. It creates one file for the service and lets systemd read it. The name of the unit is
+   an argument of the script and never a part of it, and a name that systemd would not accept gets no command.
 
-   ```ini
-   [Service]
-   EnvironmentFile=-/usr/share/netdata/java/start.env
+   ```bash
+   sudo sh -c 'umask 022; d=/etc/systemd/system/$0.d; mkdir -p "$d" && printf "%s\n" "[Service]" "EnvironmentFile=-/usr/share/netdata/java/start.env" > "$d/netdata-java.conf" && systemctl daemon-reload' shop.service
+   ```
+
+   Then the user restarts the application, or its instances one after the other. The table names the restart command of
+   each JVM. Netdata [reads the file](host/option.go) if it can. For a JVM that is older than the file, the table shows
+   the status **Restart required**. For a JVM that has started since then without the agent, it tells that the option
+   has not reached the application. `ls /etc/systemd/system/*.d/netdata-java.conf` lists all services with the option.
+   This command removes it, and the next restart ends the monitoring:
+
+   ```bash
+   sudo rm /etc/systemd/system/shop.service.d/netdata-java.conf && sudo systemctl daemon-reload
    ```
 
 4. systemd reads `start.env` at each start. It sets `JDK_JAVA_OPTIONS`, which adds
@@ -160,22 +172,22 @@ which program runs. The table names the option that they refuse.
 ### What can keep an application from starting
 
 The launcher cannot help when the JVM ends before it runs, or when something else fails because of the option. The check
-finds these causes in the running JVMs and then shows no lines:
+finds these causes in the running JVMs and then shows no command:
 
 - The service cannot read the launcher, for example with `InaccessiblePaths=` or a different root directory. systemd
   reads `start.env` outside these restrictions, so the option is set anyway.
 - The JVM runs in a profile of AppArmor or a domain of SELinux. It can deny access, but `/proc` tells only its name.
   The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services without a
   policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
-  reads the files as the application user. Users who have allowed access can add the lines without the check.
+  reads the files as the application user. Users who have allowed access can add the option without the check.
 - The Java runtime has no module `java.instrument`.
 - The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
   agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
   doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
   applications for both values of `load`.
 
-The check cannot see the following, so the table tells how to go back. The first two concern only the lines for a
-service:
+The check cannot see the following, so the table tells how to go back. The first two concern only the option for a
+whole service:
 
 - Other `java` commands of the service that aren't running, for example in `ExecStartPre=` or earlier in a start
   script. The causes above apply to them, too.
@@ -220,17 +232,20 @@ file first. It deletes the launcher seconds later, and only when no process has 
 for services that also run other Java programs and for applications outside a service, which include the services of
 `systemd --user`.
 
-Use it, too, when the lines for a service have no effect. They reach only programs that inherit the environment of
-the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then shows the same
-lines again after the restart.
+Use it, too, when the option for a service has no effect. It reaches only programs that inherit the environment of
+the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then tells after the
+restart that the process started without the option.
 
 The command must be in a shell script. Programs that start `java` themselves, such as systemd with `ExecStart=` and
 supervisord with `command=`, don't expand `$(…)`. Let them start a script that runs the command with `exec`.
 
 ## From a running JVM to charts
 
-1. The host part lists the JVMs when the plugin starts and every minute. [Listing](internal/jvm/) needs no privileges.
-   It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
+1. The host part lists the JVMs when the plugin starts and at least every minute. Every five seconds it looks whether
+   other `java` processes run than before, and [lists them again](host/host.go) if so. It also does that when a job
+   starts, when a JVM is old enough for a load or an application for its job, and at the first export of an unknown JVM.
+   Lists take less than a tenth of the time, however often applications start. [Listing](internal/jvm/) needs no
+   privileges. It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
    [load markers](internal/marker/) and the registrations.
 2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: startup` or
    `load: runtime` opens the receiver on a port that only privileged processes can open. The
@@ -250,7 +265,8 @@ supervisord with `command=`, don't expand `$(…)`. Let them start a script that
 
 The read-only [Java applications Function](javafunc/router.go) reads a [snapshot](host/applications.go) without listing
 processes or loading agents. The chart of JVMs by monitoring state and the Function use the same
-[assessment](host/target.go) of each JVM.
+[assessment](host/target.go) of each JVM. The [log](host/report.go) has one line for each JVM of a job that got the
+agent or cannot have it.
 
 ## When something fails or ends
 
@@ -312,8 +328,8 @@ application has it, and restart the application. Until then, the agent tries to 
 to the application's output. Only the JVM itself can write a few lines there, once, about the agent or the launch
 option.
 
-Removing Netdata needs no order. The removal deletes `start.env` first, so services with the lines start without the
-option from then on. It keeps the launcher while a running process still has the option.
+Removing Netdata needs no order. The removal deletes `start.env` first, so services with the option start without
+it from then on. It keeps the launcher while a running process still has the option.
 
 Run `java.plugin --status` as root or as the Netdata account to list the JVMs that need a restart. This works after
 monitoring stops. Use `--help` or `--version` for command information.

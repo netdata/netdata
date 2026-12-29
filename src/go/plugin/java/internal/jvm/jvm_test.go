@@ -74,15 +74,15 @@ func TestInspect(t *testing.T) {
 		},
 		"starting": {
 			change: func(r fakeproc.Root) { r.SetAge(fakeproc.JVMAge - tick) },
-			want:   refused("Waiting for JVM startup", aged(fakeproc.JVMAge-tick)),
+			want:   refused(jvm.ReasonStarting, aged(fakeproc.JVMAge-tick)),
 		},
 		"started after the uptime was read": {
 			change: func(r fakeproc.Root) { r.SetAge(-tick) },
-			want:   refused("Waiting for JVM startup", aged(0)),
+			want:   refused(jvm.ReasonStarting, aged(0)),
 		},
 		"unknown uptime": {
 			change: func(r fakeproc.Root) { r.Write("uptime", "broken") },
-			want:   refused("Waiting for JVM startup", aged(0)),
+			want:   refused(jvm.ReasonStarting, aged(0)),
 		},
 		"refused launch": {
 			change: func(r fakeproc.Root) {

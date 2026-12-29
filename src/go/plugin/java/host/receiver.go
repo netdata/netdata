@@ -143,6 +143,8 @@ func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
 	h.adopted[id] = struct{}{}
 	if t := h.targets[id]; t != nil {
 		t.agent = jvm.Agent{Running: true}
+	} else {
+		h.requestList()
 	}
 	return reg
 }

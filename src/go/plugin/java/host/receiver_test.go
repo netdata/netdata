@@ -391,7 +391,7 @@ func TestExportsReachTheirOwnJob(t *testing.T) {
 			require.LessOrEqual(t, len(reg.ingress.Instances()), 1)
 		}
 	}
-	require.Equal(t, []string{statusCollecting, statusCollecting, statusNotMonitored}, statuses(applications(t, h)))
+	require.Equal(t, []string{statusNotMonitored, statusCollecting, statusCollecting}, statuses(applications(t, h)))
 }
 
 // countingReader is an empty request body.

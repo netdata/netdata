@@ -27,10 +27,10 @@ func (a *appState) enqueue(f frame, now time.Time) {
 			// More than two fresh exports exceed the one-second cadence.
 			newer := a.dropLate(a.pop(), now, exportWindow)
 			if old.interval != nil || newer.interval != nil {
-				a.http.reason = "HTTP backlog dropped"
+				a.http.reason = "Skipped delayed data"
 			}
 			if len(old.pools) > 0 || len(newer.pools) > 0 {
-				a.pools.reason = "Pool backlog dropped"
+				a.pools.reason = "Skipped delayed data"
 			}
 		}
 	}
@@ -51,11 +51,11 @@ func (a *appState) pop() frame {
 func (a *appState) dropLate(f frame, now time.Time, maxAge time.Duration) frame {
 	if f.interval != nil && !current(f.interval.stamp, now, maxAge) {
 		f.interval = nil
-		a.http.reason = "Late HTTP interval omitted"
+		a.http.reason = "Skipped late data"
 	}
 	if len(f.pools) > 0 && !current(f.poolStamp, now, maxAge) {
 		f.pools = nil
-		a.pools.reason = "Late pool snapshot omitted"
+		a.pools.reason = "Skipped late data"
 	}
 	return f
 }

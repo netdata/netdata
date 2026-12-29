@@ -5,7 +5,7 @@ to `netdata-installer.sh` or configure CMake with `-DENABLE_PLUGIN_JAVA=ON`. Bot
 native packages reject the option.
 
 The source build installs two executables in `plugins.d`. The long-running `java.plugin` receives metrics and publishes
-charts. It lists Java processes without privileges when it starts and every minute after that. Only for a load it invokes
+charts. It lists Java processes without privileges within seconds after one starts or ends. Only for a load it invokes
 `nd-java-monitor` through the fixed `ndsudo` command `java-attach-v2`, and only for a check before a job shows the launch
 option through `java-check-v2`. Metric collection runs every second.
 
@@ -35,8 +35,9 @@ Applications with the launch option need the launcher whenever a JVM starts, als
 Netdata. [The install script](install-bundle.cmake) replaces each file with a rename and `start.env` last.
 [The removal script](remove-bundle.sh) deletes `start.env` first. It keeps `netdata-java-start.jar` while a process
 still has the option, because the JVMs that this process starts would end without the file. Remove the option from the
-service, restart the application and delete the remaining file. The script removes itself last, so the next run of the
-installer or uninstaller finishes an interrupted removal.
+service, restart the application and delete the remaining file. `ls /etc/systemd/system/*.d/netdata-java.conf` lists the
+services with the option. The script removes itself last, so the next run of the installer or uninstaller finishes an
+interrupted removal.
 
 Three stock configuration files install under `usr/lib/netdata/conf.d`.
 

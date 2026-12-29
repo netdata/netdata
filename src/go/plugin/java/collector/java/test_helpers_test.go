@@ -64,6 +64,8 @@ func newTestSystem(f *fakehost.Host) host.System {
 		MarkerDir:     f.Markers,
 		Now:           time.Now,
 		Interval:      time.Minute,
+		LookInterval:  20 * time.Millisecond,
+		ListPause:     time.Millisecond,
 		Listen:        f.Listen,
 		NewPeerLookup: f.NewPeerLookup,
 		Attach:        f.Attach,

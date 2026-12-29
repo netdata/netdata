@@ -40,13 +40,16 @@ type Registration struct {
 	// running counts the running task.
 	running sync.WaitGroup
 
-	// tried holds the outcomes of the loads or checks. A JVM is tried once more after
-	// a change of the job. A marker outlives the plugin and prevents a second load.
-	// The host's tasks and mu guard it.
-	tried map[procfs.ID]protocol.Result
+	// tried holds the outcomes of the loads, and checked those of the checks. A JVM is
+	// tried once more after a change of the job. A marker outlives the plugin and
+	// prevents a second load. The host's tasks and mu guard them.
+	tried   map[procfs.ID]protocol.Result
+	checked map[procfs.ID]protocol.Result
 
 	// The host's mu guards these.
 	ingress *ingest.Store
+	// reported has the JVMs whose agent or refusal is in the log.
+	reported map[procfs.ID]struct{}
 	// ended names the JVMs whose admission has ended since the last Collect.
 	ended []string
 }
@@ -60,6 +63,8 @@ func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 		ctx:         ctx,
 		cancel:      cancel,
 		tried:       make(map[procfs.ID]protocol.Result),
+		checked:     make(map[procfs.ID]protocol.Result),
+		reported:    make(map[procfs.ID]struct{}),
 		ingress:     ingest.New(),
 	}
 }
@@ -72,6 +77,7 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	}
 	if load.collects() {
 		if err := h.joinReceiver(); err != nil {
+			h.noteFailure(app, err)
 			return nil, err
 		}
 	}
@@ -80,6 +86,7 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	taken := h.registrations[app] != nil
 	if !taken {
 		h.registrations[app] = reg
+		delete(h.failures, app)
 	}
 	h.mu.Unlock()
 	if taken {
@@ -90,6 +97,29 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	}
 	h.requestList()
 	return reg, nil
+}
+
+// failure is why a job has not started.
+type failure struct {
+	cause error
+	at    time.Time
+}
+
+// noteFailure remembers why a job has not started, so that the Function can tell.
+func (h *Host) noteFailure(app jvm.Application, cause error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failures[app] = failure{cause: cause, at: h.sys.Now()}
+}
+
+// recentFailure returns nil for a job that nobody has tried to start lately. The caller
+// holds mu.
+func (h *Host) recentFailure(app jvm.Application, now time.Time) error {
+	// A job is tried again every minute, unless its user has changed that.
+	if last, ok := h.failures[app]; ok && now.Sub(last.at) < 2*time.Minute {
+		return last.cause
+	}
+	return nil
 }
 
 // Wait returns nil when ctx ends and ErrStopped when the host part ends first.

@@ -3,6 +3,7 @@
 package jvm
 
 import (
+	"cmp"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,10 +13,13 @@ func TestParseUnit(t *testing.T) {
 	tests := map[string]struct {
 		cgroups string
 		want    string
+		// file is the unit file if it has another name.
+		file    string
 		service string
 	}{
-		"service":               {cgroups: "0::/system.slice/orders.service\n", want: "orders.service", service: "orders"},
-		"instance":              {cgroups: "0::/system.slice/system-orders.slice/orders@2.service\n", want: "orders@.service", service: "orders"},
+		"service":  {cgroups: "0::/system.slice/orders.service\n", want: "orders.service", service: "orders"},
+		"instance": {cgroups: "0::/system.slice/system-orders.slice/orders@2.service\n", want: "orders@2.service", file: "orders@.service", service: "orders"},
+		"template with an instance like a template": {cgroups: "0::/x.slice/orders@a@b.service\n", want: "orders@a@b.service", file: "orders@.service", service: "orders"},
 		"own slice":             {cgroups: "0::/shop.slice/shop-api.slice/orders.service\n", want: "orders.service", service: "orders"},
 		"escaped name":          {cgroups: "0::/system.slice/orders\\x2deu:1.service\n", want: `orders\x2deu:1.service`, service: `orders\x2deu:1`},
 		"name of a kernel file": {cgroups: "0::/system.slice/_memory.service\n", want: "memory.service", service: "memory"},
@@ -35,7 +39,8 @@ func TestParseUnit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			unit := parseUnit(test.cgroups)
 			require.Equal(t, test.want, unit)
-			require.Equal(t, test.service, serviceName(unit))
+			require.Equal(t, cmp.Or(test.file, test.want), unitFile(unit))
+			require.Equal(t, test.service, serviceName(unitFile(unit)))
 		})
 	}
 }

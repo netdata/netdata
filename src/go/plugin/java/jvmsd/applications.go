@@ -25,6 +25,8 @@ const (
 	// maxPerAccount keeps an account from filling the host with jobs. Any account can
 	// start processes that look like Java applications.
 	maxPerAccount = 100
+	// creation is how long a new target can take to become a job.
+	creation = 10 * time.Second
 )
 
 // Applications decides which applications have a target. There is one for the whole
@@ -45,6 +47,8 @@ type Applications struct {
 	limited map[uint32]bool
 	// pipelines receive a signal after every change of the known applications.
 	pipelines map[chan struct{}]struct{}
+	// followed is when the newest pipeline came. It creates all jobs anew.
+	followed time.Time
 }
 
 // application is one that has a target.
@@ -52,6 +56,7 @@ type application struct {
 	target target
 	// account is charged for the target.
 	account uint32
+	since   time.Time
 	// goneSince is the time of the first list without a JVM of the application.
 	goneSince time.Time
 }
@@ -81,8 +86,9 @@ func NewApplications(now func() time.Time) *Applications {
 	}
 }
 
-// Listed updates the targets from a complete list of the JVMs.
-func (a *Applications) Listed(processes []jvm.Process) {
+// Listed updates the targets from a complete list of the JVMs. It returns the time
+// until the next application is old enough for a target, or 0.
+func (a *Applications) Listed(processes []jvm.Process) time.Duration {
 	processes = slices.DeleteFunc(slices.Clone(processes), func(p jvm.Process) bool { return !p.Monitorable })
 	// After a restart of the plugin, the applications that have run longest come first.
 	slices.SortFunc(processes, func(p, q jvm.Process) int {
@@ -102,6 +108,19 @@ func (a *Applications) Listed(processes []jvm.Process) {
 			}
 		}
 	}
+	return a.nextAge(processes)
+}
+
+// nextAge returns the time until the oldest of the applications that are too young
+// has the age for a target.
+func (a *Applications) nextAge(processes []jvm.Process) time.Duration {
+	for _, p := range processes {
+		// The oldest one comes first. The age is 0 when it is not known.
+		if a.waiting[p.Application].kind == tooYoung {
+			return minAge - p.Age
+		}
+	}
+	return 0
 }
 
 // expire forgets the applications that have been gone for too long. The time
@@ -164,6 +183,7 @@ func (a *Applications) admit(processes []jvm.Process) (changed bool) {
 			a.known[app] = &application{
 				target:  newTarget(app),
 				account: p.UID,
+				since:   a.now(),
 			}
 			delete(a.waiting, app)
 			used[p.UID]++
@@ -205,6 +225,7 @@ func (a *Applications) follow() (changes <-chan struct{}, leave func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pipelines[pipeline] = struct{}{}
+	a.followed = a.now()
 	return pipeline, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()

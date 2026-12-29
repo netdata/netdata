@@ -17,6 +17,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -51,33 +52,114 @@ func (l *silentListener) Close() error { l.close(); return nil }
 
 func (l *silentListener) Addr() net.Addr { return &net.TCPAddr{} }
 
-func TestListRunsImmediatelyThenEveryMinute(t *testing.T) {
+func TestTimeOfTheNextList(t *testing.T) {
+	jvmOf := func(i int) jvm.Process { return fakeproc.JVM(fakeproc.PID+i, fakehost.Account, "orders.jar") }
+	tests := map[string]struct {
+		// change runs right after the first list.
+		change func(f *fakehost.Host, h *Host)
+		// next is what the discovery asks for.
+		next time.Duration
+		// want has the times of the lists of two minutes, in seconds.
+		want []int
+	}{
+		"nothing changes": {want: []int{0, 60, 120}},
+		"a JVM starts": {
+			change: func(f *fakehost.Host, _ *Host) { time.Sleep(12 * time.Second); f.Proc.Add(jvmOf(1)) },
+			want:   []int{0, 15, 75},
+		},
+		"a JVM ends": {
+			change: func(f *fakehost.Host, _ *Host) { time.Sleep(12 * time.Second); f.Proc.Remove(fakeproc.PID) },
+			want:   []int{0, 15, 75},
+		},
+		"a JVM is restarted": {
+			change: func(f *fakehost.Host, _ *Host) { f.Proc.Remove(fakeproc.PID); f.Proc.Add(jvmOf(1)) },
+			want:   []int{0, 5, 65},
+		},
+		"a JVM starts every second": {
+			change: func(f *fakehost.Host, _ *Host) {
+				for i := range 19 {
+					f.Proc.Add(jvmOf(i + 1))
+					time.Sleep(time.Second)
+				}
+			},
+			want: []int{0, 5, 10, 15, 20, 80},
+		},
+		"a JVM gets old enough": {
+			change: func(f *fakehost.Host, _ *Host) { f.Proc.SetAge(jvm.StartupAge - 7*time.Second); f.Proc.Add(jvmOf(1)) },
+			want:   []int{0, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117},
+		},
+		"the list fails": {
+			change: func(f *fakehost.Host, _ *Host) {
+				f.Proc.Remove(1)
+				f.Proc.Add(jvmOf(1))
+				time.Sleep(30 * time.Second)
+				f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+			},
+			want: []int{0, 65},
+		},
+		"an application gets old enough":            {next: 50 * time.Second, want: []int{0, 50, 100}},
+		"no list without a request comes too early": {next: time.Millisecond, want: steps(0, 5, 120)},
+		"many requests": {
+			change: func(_ *fakehost.Host, h *Host) {
+				for range 30 {
+					h.requestList()
+					time.Sleep(100 * time.Millisecond)
+				}
+			},
+			want: []int{0, 1, 2, 3, 63},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, h := newHost(t)
+				h.sys.ListPause = time.Second
+				began := time.Now()
+				var got []int
+				h.discovery = listRecorder{func() time.Duration {
+					got = append(got, int(time.Since(began).Seconds()))
+					return test.next
+				}}
+				defer start(t, h)()
+				synctest.Wait()
+				if test.change != nil {
+					test.change(f, h)
+				}
+				time.Sleep(2*time.Minute - time.Since(began))
+				synctest.Wait()
+				require.Equal(t, test.want, got)
+			})
+		})
+	}
+}
+
+// steps returns the times from the first to the last one.
+func steps(first, step, last int) []int {
+	var times []int
+	for at := first; at <= last; at += step {
+		times = append(times, at)
+	}
+	return times
+}
+
+type listRecorder struct{ listed func() time.Duration }
+
+func (r listRecorder) Listed([]jvm.Process) time.Duration { return r.listed() }
+
+func (r listRecorder) WhyNoJob(_, _ jvm.Application) string { return "" }
+
+// A request by a job or by the first export of a JVM needs no more time.
+func TestRequestedListRunsAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, h := newHost(t)
 		bubble(t, h)
 		defer start(t, h)()
-		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR))
 		_, withdraw := register(t, h, checkout, LoadRuntime)
 		defer withdraw()
 		synctest.Wait()
-		require.Len(t, f.Attached(), 1, "a new job needs no more time")
-
-		init := fakeproc.Stat("systemd", "S", 1)
-		for minute, change := range []func(){
-			func() {},
-			// A failed list uses the same delay.
-			func() { f.Proc.WriteOf(1, "stat", init) },
-		} {
-			f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+minute, fakehost.Account, fakehost.JAR))
-			time.Sleep(59 * time.Second)
-			synctest.Wait()
-			require.Len(t, f.Attached(), minute+1)
-			change()
-			time.Sleep(time.Second)
-			synctest.Wait()
-			require.Len(t, f.Attached(), minute+2)
-			f.Proc.Remove(1)
-		}
+		require.Len(t, f.Attached(), 2)
 	})
 }
 
@@ -91,13 +173,14 @@ func TestListContinuesWithoutJob(t *testing.T) {
 
 		orders := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
 		f.Proc.Add(orders)
-		time.Sleep(time.Minute)
+		time.Sleep(h.sys.LookInterval)
 		synctest.Wait()
 		require.Len(t, applications(t, h), 2)
 
-		// A new job requests a list at once, also when it never loads the agent.
+		// A new job requests a list, also when it never loads the agent.
 		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "orders.jar"))
 		reg, withdraw := register(t, h, orders.Application, LoadNever)
+		time.Sleep(h.sys.ListPause)
 		synctest.Wait()
 		require.Equal(t, &JVMs{NotLoaded: 2}, reg.Collect().JVMs)
 		withdraw()
@@ -115,7 +198,6 @@ func TestListContinuesWithoutJob(t *testing.T) {
 // queue and one that already reports.
 func TestWithdrawWhileAttaching(t *testing.T) {
 	f, h := newHost(t)
-	h.sys.Interval = 20 * time.Millisecond
 	loaded := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
 	f.Proc.Add(loaded)
 	f.Load(loaded.ID)
@@ -126,6 +208,7 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 		}
 		// A further JVM must appear in the list while this load is running.
 		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "orders.jar"))
+		h.refresh(ctx)
 		close(started)
 		<-ctx.Done()
 		// The load succeeded nevertheless.
@@ -149,7 +232,7 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 	require.Empty(t, reg.ingress.Instances())
 	row := applications(t, h)[0]
 	assert.Equal(t, statusNotMonitored, row.Status)
-	assert.True(t, row.Restart)
+	assert.True(t, mayBeLoaded(t, h, row))
 
 	// The other job continues with its queue and keeps its admission.
 	waitForStatuses(t, h, statusNotMonitored, statusWaitingForData, statusWaitingForData)
@@ -198,11 +281,11 @@ func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
 // the same JVM again.
 func TestListDuringLoadsQueuesNoSecondLoad(t *testing.T) {
 	f, h := newHost(t)
-	h.sys.Interval = time.Microsecond
 	for i := range maxProducers - 1 {
 		f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.JAR))
 	}
 	start(t, h)
+	keepListing(t, h)
 	register(t, h, checkout, LoadRuntime)
 	require.Eventually(t, func() bool { return len(f.Attached()) >= maxProducers }, 5*time.Second, time.Millisecond)
 	time.Sleep(50 * time.Millisecond)

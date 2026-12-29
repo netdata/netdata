@@ -71,7 +71,7 @@
       "ui:options": {
         "inline": true
       },
-      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **startup**: The agent starts together with the application, so running requests never stall. Netdata checks the running JVM, and then the **Details** column of the **Java applications** table shows the launch option. You add it to the service or start script and restart the application. Netdata never edits a service.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. After a restart, Netdata loads it again.\n\nThe agent uses CPU and memory until the application restarts, also after you change this back to `never`. With the launch option, every start loads the agent, whatever is set here. Remove the option to stop that."
+      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **startup**: The agent starts together with the application, so running requests never stall. Netdata checks the running JVM, and then the **Details** column of the **Java applications** table shows a command that adds the launch option to the service. You run it and restart the application. Netdata never edits a service.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. After a restart, Netdata loads it again.\n\nThe agent uses CPU and memory until the application restarts, also after you change this back to `never`. With the launch option, every start loads the agent, whatever is set here. Remove the option to stop that."
     }
   }
 }
