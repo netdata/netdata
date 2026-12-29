@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
@@ -12,8 +13,8 @@ import (
 )
 
 // refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
-// helper. A failed list changes nothing else, so exports of known JVMs are still
-// accepted.
+// helper. A failed list ends only the admissions of JVMs that have exited, so exports
+// of the others are still accepted.
 func (h *Host) refresh(ctx context.Context) {
 	h.tasks.Lock()
 	defer h.tasks.Unlock()
@@ -24,6 +25,7 @@ func (h *Host) refresh(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	h.forgetExited()
 	if err != nil {
 		h.pending = nil
 		h.setListError(err)
@@ -37,7 +39,6 @@ func (h *Host) refresh(ctx context.Context) {
 			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
 		})
 	}
-	h.forgetExited()
 	h.discovery.Listed(listed)
 	h.commit(targets, marked)
 	signal(h.queued)
@@ -131,23 +132,27 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	}
 }
 
-// forgetExited drops the attempts of processes that have exited. The caller holds
-// tasks.
+// forgetExited drops the attempts and admissions of processes that have exited. It
+// does not need a list. JVMs with the launch option are admitted without one, so they
+// would add up while lists fail. The caller holds tasks.
 func (h *Host) forgetExited() {
 	h.mu.Lock()
-	var tried []procfs.ID
+	var known []procfs.ID
 	for _, reg := range h.registrations {
-		for id := range reg.tried {
-			tried = append(tried, id)
+		known = slices.AppendSeq(known, maps.Keys(reg.tried))
+		for _, instance := range reg.ingress.Instances() {
+			id, _ := procfs.ParseID(instance)
+			known = append(known, id)
 		}
 	}
 	h.mu.Unlock()
-	exited := slices.DeleteFunc(tried, func(id procfs.ID) bool { return !procfs.Exited(h.sys.ProcDir, id) })
+	exited := slices.DeleteFunc(known, func(id procfs.ID) bool { return !procfs.Exited(h.sys.ProcDir, id) })
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, reg := range h.registrations {
 		for _, id := range exited {
 			delete(reg.tried, id)
+			reg.revoke(id.String())
 		}
 	}
 }

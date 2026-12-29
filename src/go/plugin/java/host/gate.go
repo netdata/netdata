@@ -91,7 +91,7 @@ func (h *Host) collectsFrom(app jvm.Application) bool {
 	return h.collector(app) != nil
 }
 
-// pause keeps work that any client can cause below a tenth of one CPU.
+// pause keeps work that any client can cause below a tenth of the time.
 type pause struct{ until time.Time }
 
 func (p *pause) over(now time.Time) bool { return !now.Before(p.until) }

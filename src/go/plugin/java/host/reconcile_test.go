@@ -36,11 +36,16 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
 	// A failed list proves nothing.
-	f.Proc.Remove(f.JVM.PID)
 	f.Proc.Remove(1)
 	h.refresh(t.Context())
 	require.Empty(t, h.pending)
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
+
+	// Lists can fail for as long as the host runs, so exited processes must not wait for the next one.
+	f.Proc.Remove(f.JVM.PID)
+	h.refresh(t.Context())
+	require.Error(t, h.listErr)
+	assert.Empty(t, reg.ingress.Instances())
 
 	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	h.refresh(t.Context())
