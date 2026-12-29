@@ -782,11 +782,13 @@ class TrapPromptTest(unittest.TestCase):
     SAFETY = {
         'existing jobs': (
             'tell me for each one its name, address and port, and whether it accepts any sender or any community.',
-            'It accepts any sender when `allowlist.source_cidrs` is missing or empty, or covers every address.',
+            'It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 '
+            'address) or `::/0` (every IPv6 address), or has ranges that together cover every address.',
             'It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or '
             'empty.',
-            'If its `source.trusted_relays` covers every address, show me that too: any sender it accepts can then '
-            'name another address as the source of a trap.',
+            'If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every address, '
+            'show me that too: any such sender it accepts can then name another address as the source of a trap.',
+            'In a job I choose to change, keep the settings it has, except as the steps below say, and',
             'Never show me its communities or keys.',
             'Tell me that this prompt does not restrict a job I do not choose to change.',
             'ask me below only for what is missing or open to everyone.',
@@ -809,6 +811,7 @@ class TrapPromptTest(unittest.TestCase):
             '`communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not '
             'go on without one.',
         ),
+        'unencrypted versions': ('Tell me that v1 and v2c send the community and the trap unencrypted.',),
         'SNMPv3': (
             'Leaving out `auth_proto` or `priv_proto`, or setting it to `none`, turns off authentication or '
             'encryption: do so only if I explicitly say so.',
@@ -816,24 +819,43 @@ class TrapPromptTest(unittest.TestCase):
         ),
         'secrets': (
             'For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value.',
-            'Do not open it or print it.',
+            'I create that file myself, with only that one secret in it, where Netdata runs, and readable only by the '
+            '`netdata` user. Do not open it or print it.',
             'If I decline, tell me that the value will be stored in plain text in `go.d/snmp_traps.conf` and in any '
             'backup made of it, which other users of this machine may be able to read. Then wait for my answer before '
             'you write it.',
             'Show me the job without its communities and keys.',
             'Do not send one yourself, because the command would show the community or keys.',
+            'with the community or user I gave you, which you do not repeat.',
+            'If the chart is missing or failing, show me the recent Netdata log lines about it, without any community '
+            'or key, and stop.',
+        ),
+        'the port': (
+            'If anything other than the job I chose to change uses the port, show me and stop.',
+            'If it is not, tell me what to change and stop.',
+            'If Netdata cannot bind the port, show me the error and stop.',
         ),
         'other jobs and settings': (
+            'Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is.',
             'Do not uncomment the stock example, because it accepts every sender.',
             'if so, stop, because it overrides this file.',
         ),
         'relays': (
-            'Keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask '
-            'for them. Trust a relay only by an address I give you, never by a subnet or a range that covers every '
-            'address.',
+            'In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, '
+            'unless I ask for them.',
+            'If the job I choose to change already has trusted relays, show me them and ask me which to keep.',
+            'Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.',
         ),
         'devices': ('Do not change any device or firewall.',),
+        'the pipeline': (
+            '`committed` must now be above 0: the job accepted a trap and passed it to its journal or OTLP output.',
+            'If `write_failed` is above 0, the output could not keep a trap: show me and stop.',
+            'If `received` is 0, no packet reached the job.',
+            'If `dropped` is above 0, the job rejected a packet.',
+            'Without it, check 3 proves that the trap arrived, not that it was stored.',
+        ),
         'a missing trap': (
+            'If the trap does not arrive, tell me what check 3 shows and stop.',
             'Do not widen `allowlist.source_cidrs`, `communities` or `versions` to make it arrive.',
         ),
     }
@@ -902,8 +924,23 @@ class TrapPromptTest(unittest.TestCase):
         self.assertIn('Ask me for the address of each relay, and add it, as `/32` or `/128`, to '
                       '`source.trusted_relays` and to `allowlist.source_cidrs`', text)
 
-    def test_node_attribution_does_not_prescribe_the_address(self):
-        self.assertNotIn('must be the address their traps come from', self.prompts['SNMP Trap Node Attribution'])
+        self.assertIn('Before you do, explain the risk to me: Netdata takes the original source from '
+                      '`snmpTrapAddress.0` in the trap, so a trusted relay can name any address as the source.', text)
+
+    def test_node_attribution_leaves_the_devices_alone(self):
+        text = ' '.join(self.prompts['SNMP Trap Node Attribution'].split())
+        self.assertNotIn('must be the address their traps come from', text)
+        self.assertIn('tell me, and do not add or change SNMP jobs. Do not print `go.d/snmp.conf`, because it can hold '
+                      'communities and keys.', text)
+
+    def test_journal_command_prints_no_payload(self):
+        # TRAP_JSON, TRAP_VAR_* and MESSAGE hold what the device sent.
+        for prompt in self.distinct:
+            self.assertEqual(
+                ["`sudo journalctl --directory=<subdirectory> --since '10 minutes ago' --no-pager --output=json "
+                 '--output-fields=TRAP_REPORT_TYPE,TRAP_NAME,TRAP_OID,TRAP_SOURCE_IP,TRAP_SOURCE_UDP_PEER,'
+                 'TRAP_REVERSE_DNS,ND_NIDL_NODE`'],
+                re.findall(r'`[^`]*journalctl[^`]*`', prompt))
 
     def test_trap_is_verified_on_the_chart_before_the_journal(self):
         charts = _common.load_yaml(REPO_ROOT / 'src/go/plugin/go.d/collector/snmp_traps/charts.yaml')
@@ -912,7 +949,7 @@ class TrapPromptTest(unittest.TestCase):
         context = '.'.join([charts['context_namespace'], group['context_namespace'], chart['context']])
         dimensions = {dimension['name'] for dimension in chart['dimensions']}
         self.assertEqual(['job_name'], chart['instances']['by_labels'])
-        self.assertLessEqual({'received', 'committed', 'dropped'}, dimensions)
+        self.assertLessEqual({'received', 'committed', 'dropped', 'write_failed'}, dimensions)
         # Without `unaligned`, the query answers for the last whole five minutes and misses a trap that just arrived.
         query = (f"curl -s 'http://localhost:19999/api/v1/data?context={context}&chart_labels_filter=job_name:<job>"
                  "&after=-300&points=1&group=max&options=unaligned&format=json'")

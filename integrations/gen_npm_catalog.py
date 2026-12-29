@@ -577,14 +577,15 @@ SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
     'without opening an editor.',
     'If the file already has trap jobs under `jobs:`, tell me for each one its name, address and port, and whether it '
     'accepts any sender or any community. Never show me its communities or keys. Ask me whether to change one of '
-    'these jobs or add another one. In a job I choose to change, keep the settings it has, and ask me below only for '
-    'what is missing or open to everyone. Tell me that this prompt does not restrict a job I do not choose to '
-    'change.\n'
-    '- It accepts any sender when `allowlist.source_cidrs` is missing or empty, or covers every address.\n'
+    'these jobs or add another one. In a job I choose to change, keep the settings it has, except as the steps below '
+    'say, and ask me below only for what is missing or open to everyone. Tell me that this prompt does not restrict a '
+    'job I do not choose to change.\n'
+    '- It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 address) '
+    'or `::/0` (every IPv6 address), or has ranges that together cover every address.\n'
     '- It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or '
     'empty.\n'
-    '- If its `source.trusted_relays` covers every address, show me that too: any sender it accepts can then name '
-    'another address as the source of a trap.\n'
+    '- If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every address, show me '
+    'that too: any such sender it accepts can then name another address as the source of a trap.\n'
     '\n'
     'Ask me whether other trap jobs were saved from the Netdata UI. They are not in this file, so this prompt neither '
     'sees nor restricts them: tell me to check there which senders and communities they accept.',
@@ -649,9 +650,9 @@ SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
     '    engine_id_whitelist:\n'
     '      - "<sender engine ID>"\n'
     '```',
-    'Keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask for them. '
-    'Trust a relay only by an address I give you, never by a subnet or a range that covers '
-    'every address.',
+    'In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I '
+    'ask for them. If the job I choose to change already has trusted relays, show me them and ask me which to keep. '
+    'Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.',
 )
 SNMP_TRAPS_PROMPT_STEPS_AFTER = (
     'Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, '
@@ -680,9 +681,10 @@ SNMP_TRAPS_PROMPT_VERIFY = (
     '\n'
     '   Then ask me to send a test trap from an allowed sender. Do not send one yourself, because the command would '
     'show the community or keys. Wait a minute, but no more than 5, and run the command again. `committed` must now be '
-    'above 0: the job accepted a trap and stored or exported it. If `received` is 0, no packet reached the job. If '
-    '`dropped` is above 0, the job rejected a packet. The numbers cover all senders: if `committed` was above 0 before '
-    'the test, tell me that only the next check can show my trap.\n'
+    'above 0: the job accepted a trap and passed it to its journal or OTLP output. If `write_failed` is above 0, the '
+    'output could not keep a trap: show me and stop. If `received` is 0, no packet reached the job. If `dropped` is '
+    'above 0, the job rejected a packet. The numbers cover all senders: if `committed` was above 0 before the test, '
+    'tell me that only the next check can show my trap.\n'
     '4. If the journal of the job can be read, look at the trap itself. The job stores each trap in its own directory, '
     '`/var/log/netdata/traps/<job>/` or `/opt/netdata/var/log/netdata/traps/<job>/` (static install), in a '
     'subdirectory named after the machine ID. On Linux with systemd 252 or later, read that subdirectory with `sudo '
@@ -691,7 +693,7 @@ SNMP_TRAPS_PROMPT_VERIFY = (
     'ND_NIDL_NODE`. There must be a new entry with `TRAP_REPORT_TYPE` `trap` and the sender\'s address. Elsewhere, ask '
     'me to look for it in the Logs tab of Netdata Cloud, under SNMP Trap Logs. That needs a signed-in member of the '
     'node\'s Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial. Without '
-    'it, check 3 is the proof that the trap arrived.\n'
+    'it, check 3 proves that the trap arrived, not that it was stored.\n'
     '\n'
     'If the trap does not arrive, tell me what check 3 shows and stop. Do not widen `allowlist.source_cidrs`, '
     '`communities` or `versions` to make it arrive.'
