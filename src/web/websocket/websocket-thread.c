@@ -749,12 +749,12 @@ static void ws_removal_test_on_disconnect(WS_CLIENT *wsc __maybe_unused) {
 
 static WS_CLIENT *ws_removal_test_client_create(WEBSOCKET_THREAD *wth, int *peer_fd) {
     int fds[2];
-    if(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+    if(!sock_create_loopback_pair(fds))
         return NULL;
 
-    if(fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1 || fcntl(fds[1], F_SETFL, O_NONBLOCK) == -1) {
-        close(fds[0]);
-        close(fds[1]);
+    if(sock_setnonblock(fds[0], true) != 1 || sock_setnonblock(fds[1], true) != 1) {
+        sock_close(fds[0]);
+        sock_close(fds[1]);
         return NULL;
     }
 
@@ -765,14 +765,14 @@ static WS_CLIENT *ws_removal_test_client_create(WEBSOCKET_THREAD *wth, int *peer
 
     if(!websocket_client_register(wsc)) {
         websocket_client_free(wsc);
-        close(fds[1]);
+        sock_close(fds[1]);
         return NULL;
     }
 
     wsc->wth = wth;
     if(!websocket_thread_add_client(wth, wsc)) {
         websocket_client_free(wsc);
-        close(fds[1]);
+        sock_close(fds[1]);
         return NULL;
     }
 
@@ -804,9 +804,8 @@ int websocket_client_removal_unittest(void) {
     // In production the write end of the pipe is blocking.
     // Here it is not, so that a thread that fills its own pipe fails the test, instead of blocking it.
     wth.ndpl = nd_poll_create();
-    if(!wth.ndpl || pipe(wth.cmd.pipe) != 0 ||
-        fcntl(wth.cmd.pipe[PIPE_READ], F_SETFL, O_NONBLOCK) == -1 ||
-        fcntl(wth.cmd.pipe[PIPE_WRITE], F_SETFL, O_NONBLOCK) == -1) {
+    if(!wth.ndpl || !nd_wakeup_create(wth.cmd.pipe, true, true, false) ||
+        !nd_poll_add(wth.ndpl, wth.cmd.pipe[PIPE_READ], ND_POLL_READ, &wth.cmd)) {
         fprintf(stderr, "  FAILED setup (thread)\n");
         errors++;
         goto cleanup;
@@ -833,7 +832,10 @@ int websocket_client_removal_unittest(void) {
         for(size_t i = 0; i < sizeof(data); i += sizeof(frame))
             memcpy(&data[i], frame, sizeof(frame));
 
-        WS_REMOVAL_TEST_CHECK(write(peers[0], data, sizeof(data)) == (ssize_t)sizeof(data), "case 1: write to the socket");
+        WS_REMOVAL_TEST_CHECK(nd_wakeup_write(peers[0], data, sizeof(data)) == (ssize_t)sizeof(data), "case 1: write to the socket");
+
+        struct pollfd client_pfd = { .fd = clients[0]->sock.fd, .events = POLLIN };
+        WS_REMOVAL_TEST_CHECK(poll(&client_pfd, 1, 1000) == 1, "case 1: the frames did not arrive");
         WS_REMOVAL_TEST_CHECK(websocket_receive_data(clients[0]) == (ssize_t)sizeof(data), "case 1: receive the frames");
         WS_REMOVAL_TEST_CHECK(cbuffer_used_size_unsafe(&clients[0]->in_buffer) == sizeof(data) - sizeof(frame),
                               "case 1: frames processed after the removal was requested");
@@ -871,7 +873,7 @@ cleanup_clients:
 
     for(size_t i = 0; i < 3; i++)
         if(peers[i] != -1)
-            close(peers[i]);
+            sock_close(peers[i]);
 
 cleanup:
     websocket_thread_close_command_pipe(&wth);
