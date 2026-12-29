@@ -1051,37 +1051,57 @@ class OtelPromptTest(unittest.TestCase):
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
     SAFETY = {
         'bounded scope': (
-            "This prompt names two things you may change: that application, although it is not part of Netdata, and "
+            'This prompt names two things you may change: that application, although it is not part of Netdata, and '
             "Netdata's `otel.yaml`. Every other application, and any OpenTelemetry Collector, counts as another service "
             'in the rules below: tell me exactly what to change there, and wait for me.',
             'Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until I '
             'confirm it. - The application, where its code and configuration are, and how it is started.',
             'If the application already sends telemetry elsewhere, tell me how these settings would affect that, and '
             'wait for my decision.',
+            'Change nothing in the application that is not needed to send telemetry.',
+            'Install dependencies only inside this application. If something must be installed system-wide, or set in a '
+            'file that other applications use, tell me what, and wait for me.',
         ),
-        'loopback default': (
-            'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, without TLS, and OTLP/HTTP is off. That '
-            'needs no change.',
-            'If the file sets a listener to an address other than `127.0.0.1`, tell me, and say whether it has TLS.',
-            'Do not solve this with another address yourself: tell me, and ask me whether I want step 6 or to stop.',
-            'Leave its address at `127.0.0.1:4318`.',
+        'plugin not running': (
+            'If it does not, change nothing, tell me which of these is the reason, and stop.',
         ),
-        'non-loopback only on request, with TLS': (
-            'Never make a listener use an address other than `127.0.0.1` unless I ask you to.',
-            'If I ask, first tell me that the plugin asks senders for no password or token: whoever can reach the port '
-            'can send data to Netdata, unless the listener requires client certificates.',
-            'TLS is then required: set `tls.cert_file` and `tls.key_file` of that listener together with its '
-            '`endpoint`, and stop if I have no certificate and key.',
-            'Recommend `tls.client_ca_file` too: senders must then present a certificate signed by that CA.',
-            "Tell me to restrict the listener's port, 4317 for OTLP/gRPC or 4318 for OTLP/HTTP, to the addresses of the "
-            'senders. Do not change a firewall yourself.',
+        'loopback only': (
+            'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, and OTLP/HTTP is off. That needs no change.',
+            'If it has an `otel.yaml`, read it, but do not change it yet.',
+            'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change nothing '
+            'about that listener.',
+            'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts off '
+            'everything that already sends to it.',
+            'If the address cannot be reached, or if I ask you to expose the receiver, change nothing. Tell me that the '
+            'receiver has no authentication by default, so whoever can reach it can send data to Netdata, that exposing '
+            "it needs TLS, and that I must set this up by hand with Netdata's guide, [Securing the OTLP Endpoint]"
+            '(/docs/opentelemetry/securing-the-otlp-endpoint.md). Then stop and wait for me.',
+            'Only if I say that the receiver is already exposed and working, use the address and protocol I give you.',
+            'Do not change the address of a listener or a firewall to make data arrive.',
+        ),
+        'OTLP/HTTP': (
+            'Use OTLP/gRPC, which needs no change to Netdata. Turn on OTLP/HTTP only if the application sends directly to '
+            'Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC.',
+            'If it is already on, leave it as it is and use it, as long as its address is `127.0.0.1`. Before you turn it '
+            'on, check both of these:',
+            'The address of the OTLP/HTTP listener must be `127.0.0.1`, in `otel.yaml` and in the variables of step 2. If '
+            'it is another address, do not turn on OTLP/HTTP: tell me and stop.',
+            'Its port, 4318 by default, must be free, because a port in use stops the whole plugin, OTLP/gRPC included.',
+            'If the port is in use, tell me and stop.',
+            'Do this only if step 5 turns on OTLP/HTTP.',
+            'Change only `receivers.otlp.protocols.http.enabled`, to `true`, in the place where the file has it, or '
+            'add it if the file does not have it, and keep everything else as it is.',
+            'If the chart is missing, show me the error in the Netdata log and offer to restore the backup, or to remove '
+            '`otel.yaml` if you created it. Do that only after I agree, and ask me again before you restart Netdata.',
         ),
         'secrets': (
-            'Do not open or print the key file.',
             'Never show me the value of a key, token or password, of `OTEL_EXPORTER_OTLP_HEADERS`, or of '
             '`remote_storage.uri` in `otel.yaml`: say only that it is set.',
+            'Ask me for the paths of any certificate files the exporter needs, and never open them or show me what is in '
+            'them.',
         ),
         'show before applying': (
+            'Prepare the change to the application, without applying it.',
             'Show me the complete change to the code, the dependencies and the configuration before you apply any of '
             'it, and wait for my approval.',
             'Show me the change to `otel.yaml` before you write it.',
@@ -1091,10 +1111,10 @@ class OtelPromptTest(unittest.TestCase):
             'Ask me, then restart Netdata:',
         ),
         'collector': (
-            'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration.',
-        ),
-        'nothing arrives': (
-            'Do not change the address of a listener, turn off TLS or change a firewall to make data arrive.',
+            'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether '
+            'the application must send to it or directly to Netdata. If to the Collector, tell me what to add to it, and '
+            'wait until I say it is done:',
+            'tell me to set this header in the Collector\'s exporter instead.',
         ),
     }
 
@@ -1137,48 +1157,87 @@ class OtelPromptTest(unittest.TestCase):
         self.assertEqual(self.ENTRIES, set(self.source))
         all_signals, logs = (self.source[name].splitlines() for name in ('otel', 'logs-opentelemetry'))
         expected = (
-            (logs, all_signals, ['My application sends its logs', '   - This prompt covers logs only', '1. Run this command.',
-                                 "2. Ask me to open the node's Logs tab"]),
+            (logs, all_signals, ['My application sends its logs', '3. If an OpenTelemetry Collector runs',
+                                 '   - This prompt covers logs only', '10. Ask me', '1. Run `curl', '2. The chart',
+                                 "3. Ask me to open the node's Logs tab", 'If check 1 or 2 finds nothing']),
             (all_signals, logs, ['My application sends the OpenTelemetry signals', '- The signals to send',
-                                 '   - Set `OTEL_METRICS_EXPORTER`', '   - For metrics, do not use exponential histograms',
-                                 '1. For logs, run the first', "   curl -s 'http", '2. For metrics,', '3. For logs, ask me']),
+                                 '3. If an OpenTelemetry Collector runs', '   - Set `OTEL_METRICS_EXPORTER`',
+                                 '   - For metrics, do not use exponential histograms', '10. For metrics, first',
+                                 '1. Run `curl', '   - Traces: a chart', '   - Metrics: charts', '2. For logs and traces',
+                                 '3. For logs, ask me', 'If check 1 or 2 finds nothing']),
         )
         for lines, others, starts in expected:
             own = [line for line in lines if line not in others]
             self.assertEqual(starts, [line[:len(start)] for line, start in zip(own, starts)])
             self.assertEqual(len(starts), len(own), own)
 
+    def test_collector_gets_only_the_signals_of_the_prompt(self):
+        exporter = ('an OTLP/gRPC exporter with `endpoint: "127.0.0.1:4317"` and `tls.insecure: true`, which is right '
+                    'only for this loopback address, in {}. It must keep')
+        self.assertIn(exporter.format('the pipeline of each signal I chose'), self.prompts['otel'])
+        self.assertIn(exporter.format('its logs pipeline only'), self.prompts['logs-opentelemetry'])
+
+    def test_no_prompt_configures_tls_or_another_address(self):
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertTrue(prompt)
+                rest = prompt.replace('that exposing it needs TLS, and that I must set this up by hand', '')
+                # The exporter of a Collector uses TLS unless told not to; the receiver on loopback has none.
+                rest = rest.replace('`tls.insecure: true`, which is right only for this loopback address', '')
+                self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
+                self.assertEqual({'127.0.0.1'}, set(re.findall(r'\b\d+\.\d+\.\d+\.\d+\b', rest)))
+                self.assertNotIn('journalctl', prompt)
+
+    def test_guide_link_works_outside_the_repository(self):
+        path = 'docs/opentelemetry/securing-the-otlp-endpoint.md'
+        self.assertTrue((REPO_ROOT / path).is_file())
+        self.assertEqual(self.ENTRIES, set(self.source))
+        for prompt in self.source.values():
+            text, _ = finish_prompt(get_jinja_env(), prompt)
+            self.assertIn(f'[Securing the OTLP Endpoint](https://github.com/netdata/netdata/blob/master/{path})', text)
+
     def test_settings_are_those_of_the_stock_file(self):
         stock = (REPO_ROOT / 'src/crates/otel-plugin/configs/otel.yaml.in').read_text(encoding='utf-8')
         protocols = _common.YAML(typ='safe').load(re.sub(r'@\w+@', '', stock))['receivers']['otlp']['protocols']
         self.assertEqual((True, '127.0.0.1:4317'), (protocols['grpc']['enabled'], protocols['grpc']['endpoint']))
         self.assertEqual((False, '127.0.0.1:4318'), (protocols['http']['enabled'], protocols['http']['endpoint']))
-        for name, prompt in self.prompts.items():
-            with self.subTest(name):
-                self.assertIn('`receivers.otlp.protocols.http.enabled: true`', prompt)
-                self.assertIn('`receivers.otlp.protocols.grpc` or `receivers.otlp.protocols.http`', prompt)
-                for key in re.findall(r'`tls\.(\w+)`', prompt):
-                    self.assertIn(key, protocols['grpc']['tls'])
-                self.assertNotIn('0.0.0.0', prompt)
-                self.assertNotIn('::', prompt)
 
-    def test_arrival_is_checked_on_the_charts_of_the_plugin(self):
+    def test_arrival_is_checked_on_the_charts_of_my_service(self):
         module, = _common.load_yaml(REPO_ROOT / 'src/crates/otel-plugin/metadata.yaml')['modules']
-        charts = {metric['name']: {dimension['name'] for dimension in metric['dimensions']}
+        scopes = {scope['name']: scope for scope in module['metrics']['scopes']}
+        label = 'resource.attributes.service.name'
+        self.assertIn(label, [item['name'] for item in scopes['service']['labels']])
+        derived = {metric['name']: {dimension['name'] for dimension in metric['dimensions']}
+                   for metric in scopes['service']['metrics']}
+        self.assertEqual({'success', 'error'}, derived['otel.derived_metrics.requests'])
+        totals = {metric['name']: {dimension['name'] for dimension in metric['dimensions']}
                   for scope in module['metrics']['scopes'] for metric in scope['metrics']}
-        expected = {'otel': ['netdata.otel.log_records', 'netdata.otel.spans'],
-                    'logs-opentelemetry': ['netdata.otel.log_records']}
+        expected = {'otel': ({'log_records', 'requests'}, {'log_records', 'spans', 'metric_data_points'}),
+                    'logs-opentelemetry': ({'log_records'}, {'log_records'})}
         for name, prompt in self.prompts.items():
             with self.subTest(name):
                 verify = prompt.partition('## Verify')[2]
-                queried = re.findall(r"curl -s 'http://localhost:19999/api/v1/data\?context=([\w.]+)&after=-300&points=1"
-                                     r"&group=max&options=unaligned&format=json'", verify)
-                self.assertEqual(expected[name], queried)
-                for context in queried:
-                    self.assertLessEqual({'accepted', 'rejected', 'failed'}, charts[context])
-                self.assertIn('`accepted` must now be above 0.', verify)
+                per_service, plugin = expected[name]
+                self.assertIn(f'whose label `{label}`, in `chart_labels`, is my service name', verify)
+                self.assertEqual(per_service, set(re.findall(r'`otel\.derived_metrics\.(\w+)`', verify)))
+                self.assertLessEqual({f'otel.derived_metrics.{chart}' for chart in per_service}, set(derived))
+                self.assertEqual(plugin, set(re.findall(r'`netdata\.otel\.(\w+)`', verify)))
+                for chart in plugin:
+                    self.assertLessEqual({'accepted', 'rejected'}, totals[f'netdata.otel.{chart}'])
+                self.assertIn("curl -s 'http://localhost:19999/api/v1/data?chart=<chart id>&after=-90&points=1&group=max"
+                              "&options=unaligned&format=json'", verify)
                 self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
                               'data, on a paid plan or an active trial', verify)
+
+    def test_derived_charts_are_not_taken_for_metrics_and_say_what_they_miss(self):
+        verify = self.prompts['otel']
+        self.assertIn('Ignore contexts that start with `otel.derived_metrics.`: Netdata makes those from logs and '
+                      'traces, so they do not show that a metric arrived. A chart that was not there in step 10 shows that '
+                      'metrics of my service arrived. If all of them were there, tell me that this check cannot show it: '
+                      'Netdata can repeat the last value of a metric for 15 minutes after its data stopped.', verify)
+        self.assertIn('It counts only spans that start a trace and spans of kind server or consumer, as `success` or '
+                      '`error`. If the application makes only other spans, this chart does not exist although its spans '
+                      'arrive: tell me so, and use check 3.', verify)
 
     def test_wording_is_the_one_of_the_collector_prompts(self):
         collector, _ = render_agent_prompt(
