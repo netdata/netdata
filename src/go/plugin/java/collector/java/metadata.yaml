@@ -151,6 +151,11 @@ modules:
               class loaders are outside this scope.
               Containers and applications with their own root directory or PID, user or network namespace are
               outside this scope. The Java applications table shows the reason.
+
+              Java options that change which program runs, such as `-cp`, are not supported. Netdata accepts options
+              that begin with `-X` or `-D`, `--add-opens`, `--add-exports`, `--add-reads`, `--add-modules`,
+              `--enable-native-access`, `--enable-preview`, `-verbose`, and those that turn assertions on or off.
+              For any other option, the table shows its name.
           - title: Build Netdata from source with Java monitoring
             description: |
               Java application monitoring is experimental and available for development builds

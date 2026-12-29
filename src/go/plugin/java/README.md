@@ -152,7 +152,10 @@ the agent stays out.
 The option alone is the consent to load. Netdata loads nothing itself, so these JVMs don't count for the limit of six.
 
 `EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that
-already have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.
+already have their own `JDK_JAVA_OPTIONS`, because the file would replace these options without a message.
+
+The launcher and the helper accept only [Java options that they know](internal/jvm/launch.go), because others can change
+which program runs. The table names the option that they refuse.
 
 ### What can keep an application from starting
 
