@@ -1113,3 +1113,63 @@ int web_client_static_redirect_unittest(void)
 
     return errors;
 }
+
+// needs localhost
+int web_client_host_selection_unittest(void)
+{
+    int errors = 0;
+
+    fprintf(stderr, "\n%s() running...\n", __FUNCTION__);
+
+    // The last component is not an API endpoint, so a path whose host selections
+    // are all accepted is answered with 404, and one with too many of them with 400.
+    static const struct {
+        const char *path;
+        int status;
+    } cases[] = {
+        { "/host/localhost/x", HTTP_RESP_NOT_FOUND },
+        { "/node/localhost/x", HTTP_RESP_NOT_FOUND },
+        { "/host/localhost/host/localhost/x", HTTP_RESP_NOT_FOUND },
+        { "/node/localhost/node/localhost/x", HTTP_RESP_NOT_FOUND },
+        { "/host/localhost/node/localhost/x", HTTP_RESP_NOT_FOUND },
+        { "/host/localhost/host/localhost/host/localhost/x", HTTP_RESP_BAD_REQUEST },
+        { "/node/localhost/node/localhost/node/localhost/x", HTTP_RESP_BAD_REQUEST },
+        { "/host/localhost/node/localhost/host/localhost/x", HTTP_RESP_BAD_REQUEST },
+        // the selections of the previous request are not counted
+        { "/host/localhost/host/localhost/x", HTTP_RESP_NOT_FOUND },
+    };
+
+    size_t memory_accounting = 0;
+    struct web_client *w = web_client_create(&memory_accounting);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        web_client_reuse_from_cache(w);
+
+        char *path = strdupz(cases[i].path);
+        int status = web_client_api_request_with_node_selection(localhost, w, path);
+        freez(path);
+
+        WEB_CLIENT_TEST(
+            status == cases[i].status,
+            "'%s' was answered with %d, expected %d",
+            cases[i].path,
+            status,
+            cases[i].status);
+        WEB_CLIENT_TEST(
+            (strcmp(buffer_tostring(w->response.data), "Nesting of hosts is not allowed.") == 0) ==
+                (cases[i].status == HTTP_RESP_BAD_REQUEST),
+            "'%s' was answered with '%s'",
+            cases[i].path,
+            buffer_tostring(w->response.data));
+    }
+
+    web_client_free(w);
+    WEB_CLIENT_TEST(memory_accounting == 0, "web client leaked %zu accounted bytes", memory_accounting);
+
+    if (errors)
+        fprintf(stderr, "%s() failed with %d error(s)\n", __FUNCTION__, errors);
+    else
+        fprintf(stderr, "%s() passed\n", __FUNCTION__);
+
+    return errors;
+}

@@ -241,6 +241,7 @@ int web_client_header_parsing_unittest(void);
 int web_client_request_size_unittest(void);
 int web_client_forwarded_for_unittest(void);
 int web_client_static_redirect_unittest(void);
+int web_client_host_selection_unittest(void);
 int rrdhost_machine_guid_unittest(void);
 void replication_initialize(void);
 void bearer_tokens_init(void);
@@ -580,6 +581,7 @@ int netdata_main(int argc, char **argv) {
 
                             // No call to load the config file on this code-path
                             if (unittest_prepare_rrd(&user)) return 1;
+                            if (web_client_host_selection_unittest()) return 1;
                             if (run_all_mockup_tests()) return 1;
                             if (unit_test_storage()) return 1;
 #ifdef ENABLE_DBENGINE
