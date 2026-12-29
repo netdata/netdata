@@ -1124,7 +1124,7 @@ void sqlite_library_shutdown(void)
             NDLP_WARNING,
             "SQL: skipping sqlite3_shutdown() (%s%s%s). The library stays initialized until the "
             "process exits.",
-            sqlite_teardown_is_unsafe() ? "a SQLite user may still be running" : "",
+            sqlite_teardown_is_unsafe() ? "the SQLite teardown is suppressed" : "",
             (sqlite_teardown_is_unsafe() && __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE))
                 ? " and " : "",
             __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE) ? zombie_note : "");

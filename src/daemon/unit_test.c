@@ -3985,6 +3985,9 @@ int run_all_mockup_tests(void)
     if(test_rrdset_blank_context_is_not_used())
         return 1;
 
+    if(metadata_final_flush_unittest())
+        return 1;
+
     if(test_health_acquire_keeps_obsolete_chart_unaccessed())
         return 1;
 
