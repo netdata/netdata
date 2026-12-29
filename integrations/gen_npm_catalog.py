@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 
 from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import LiteralScalarString
 
 from health_alerts import agent_internal_alerts, alert_rows, alert_subject, load_stock_rules
 
@@ -565,6 +566,158 @@ SNMP_TRAPS_SETUP = setup_block(
     }],
 )
 
+# Every key and claim here comes from src/go/plugin/go.d/collector/snmp_traps. The listener accepts any sender and any
+# community unless the job says otherwise, so the prompt has the user choose both.
+SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
+    'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install) or '
+    '`C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a container, the directory is inside it. '
+    'If there is none, stop and tell me.',
+    'If `go.d/snmp_traps.conf` exists there, back it up. If it does not, create it from that directory with '
+    '`./edit-config --editor true go.d/snmp_traps.conf`, which creates it from the stock file when there is one, '
+    'without opening an editor.',
+    'If the file already has a trap job under `jobs:`, tell me its name, address and port, never its communities or '
+    'keys, and ask me whether to change that job or add another one. In a job I choose to change, keep the settings it '
+    'has, and ask me below only for what is missing or open to everyone.',
+    'Ask me for each value below, and never assume one. You may suggest a value you find on this machine, but do '
+    'not use it until I confirm it. When `versions`, `communities` and `allowlist.source_cidrs` are left out, the '
+    'collector accepts SNMPv1 and SNMPv2c traps from every sender with every community.\n'
+    '- The job name: at most 64 letters, digits, `_` or `-`, starting with a letter or a digit.\n'
+    '- `listen.endpoints`: the address of this machine and the UDP port to listen on. Use `0.0.0.0` or `::`, which '
+    'listen on every interface, only if I explicitly choose it.\n'
+    '- `versions`: one or more of `v1`, `v2c` and `v3`. Tell me that v1 and v2c send the community and the trap '
+    'unencrypted.\n'
+    '- `allowlist.source_cidrs`: the addresses the traps come from, as CIDRs (`/32` or `/128` for a single '
+    'address). At least one is required. Refuse `0.0.0.0/0` and `::/0`, or ranges that together cover every '
+    'address, unless I explicitly confirm that any sender is allowed.\n'
+    '- `communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not go '
+    'on without one.\n'
+    '- `usm_users`, for v3: the `username`, `engine_id` (the sender\'s engine ID, in hex), `auth_proto` (`md5`, '
+    '`sha`, `sha224`, `sha256`, `sha384` or `sha512`), `auth_key`, `priv_proto` (`des`, `aes`, `aes192`, `aes256`, '
+    '`aes192c` or `aes256c`) and `priv_key` of each user. Each key has at least 8 characters. Leaving out '
+    '`auth_proto` or `priv_proto`, or setting it to `none`, turns off authentication or encryption: do so only if I '
+    'explicitly say so.\n'
+    '- `engine_id_whitelist`, for v3: the engine IDs of the senders. Only if I choose it, set '
+    '`dynamic_engine_id_discovery: true` instead: Netdata then learns the engine ID of any allowed sender that uses '
+    'a configured user, `engine_id_whitelist` must be left out, and `engine_id` can be.',
+    'For each community and key, offer me a reference, `"${file:/absolute/path}"`, in place of the value. I create '
+    'that file myself, with only that one secret in it, where Netdata runs, and readable only by the `netdata` user. '
+    'Do not open it or print it.',
+    'Check that the UDP port is free, on Linux with `ss -ulnp`. If anything other than the job I chose to change uses '
+    'it, show me and stop. If Netdata runs in a container without host networking, check that the port is published as '
+    'UDP. If it is not, tell me what to change and stop.',
+    'Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is. Ask me '
+    'whether a job with the same name was saved from the Netdata UI: if so, stop, because it overrides this file. '
+    'Do not uncomment the stock example, because it accepts every sender. Leave out `communities` when neither v1 '
+    'nor v2c is used, and `usm_users` and `engine_id_whitelist` when v3 is not. Leave every setting that this '
+    'prompt does not name at its default.\n'
+    '\n'
+    '```yaml\n'
+    'jobs:\n'
+    '  - name: <job name>\n'
+    '    listen:\n'
+    '      endpoints:\n'
+    '        - protocol: udp\n'
+    '          address: <listen address>\n'
+    '          port: <listen port>\n'
+    '    versions:\n'
+    '      - <version>\n'
+    '    allowlist:\n'
+    '      source_cidrs:\n'
+    '        - <sender CIDR>\n'
+    '    communities:\n'
+    '      - "<community or file reference>"\n'
+    '    usm_users:\n'
+    '      - username: "<user name>"\n'
+    '        engine_id: "<sender engine ID>"\n'
+    '        auth_proto: <authentication protocol>\n'
+    '        auth_key: "<authentication key or file reference>"\n'
+    '        priv_proto: <privacy protocol>\n'
+    '        priv_key: "<privacy key or file reference>"\n'
+    '    engine_id_whitelist:\n'
+    '      - "<sender engine ID>"\n'
+    '```',
+    'Keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask for them. '
+    'Trust a relay only by an address I give you, never by a subnet or a range that covers '
+    'every address.',
+)
+SNMP_TRAPS_PROMPT_STEPS_AFTER = (
+    'Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, '
+    '`Restart-Service Netdata` on Windows, or restart its container. On Linux, a port below 1024 needs the '
+    '`CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static installs already grant. If Netdata cannot '
+    'bind the port, show me the error and stop.',
+    'Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send '
+    'traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell '
+    'me which UDP port a firewall in between must let through.',
+)
+SNMP_TRAPS_PROMPT_VERIFY = (
+    '1. Wait a minute, then run `curl -s '
+    '\'http://localhost:19999/api/v1/allmetrics?format=json&filter=netdata.go_d_snmp_traps*_data_collection_status\'` '
+    'and find the chart of the job: `netdata.go_d_snmp_traps_<job>_data_collection_status`, where `<job>` is the '
+    'job name, or `netdata.go_d_snmp_traps_data_collection_status` when the job is named `snmp_traps`. It must show '
+    'the job collecting successfully: `success` is 1 and `failed` is 0. If the chart is missing or failing, show me '
+    'the recent Netdata log lines about it, without any community or key, and stop.\n'
+    '2. On Linux, run `ss -ulnp`. It must list the address and port of the job.\n'
+    '3. Ask me to send a test trap from an allowed sender. Do not send one yourself, because the command would show '
+    'the community or keys. The job stores each trap in its own directory, `/var/log/netdata/traps/<job>/` or '
+    '`/opt/netdata/var/log/netdata/traps/<job>/` (static install), in a subdirectory named after the machine ID. On '
+    'Linux with systemd 252 or later, read that subdirectory with `sudo journalctl --directory=<subdirectory> '
+    '--since \'10 minutes ago\' --no-pager --output=json '
+    '--output-fields=TRAP_REPORT_TYPE,TRAP_NAME,TRAP_OID,TRAP_SOURCE_IP,TRAP_SOURCE_UDP_PEER,TRAP_REVERSE_DNS,'
+    'ND_NIDL_NODE`. '
+    'Elsewhere, ask me to look in the Logs tab of Netdata Cloud, under SNMP Trap Logs. There must be a new entry '
+    'with `TRAP_REPORT_TYPE` `trap` and the sender\'s address.\n'
+    '\n'
+    'If the trap is not there, tell me and stop. Do not widen `allowlist.source_cidrs`, `communities` or `versions` '
+    'to make it arrive.'
+)
+
+
+def snmp_traps_prompt(goal, feature_steps='', anchor='snmp_traps_prompt'):
+    """The agent prompt of a trap entry. `feature_steps` is one more step, taken before the restart. The dump writes the
+    text once, under `anchor`, and refers to it from the other entries that share it. Each text needs its own anchor."""
+    steps = [*SNMP_TRAPS_PROMPT_STEPS_BEFORE, *([feature_steps] if feature_steps else []),
+             *SNMP_TRAPS_PROMPT_STEPS_AFTER]
+    numbered = '\n'.join(f'{number}. {_indent_continuation(step)}' for number, step in enumerate(steps, 1))
+
+    return LiteralScalarString(f'## Goal\n\n{goal}\n\n## Steps\n\n{numbered}\n\n## Verify\n\n'
+                               f'{SNMP_TRAPS_PROMPT_VERIFY}\n', anchor=anchor)
+
+
+def _indent_continuation(step):
+    first, *rest = step.split('\n')
+    return '\n'.join([first, *(f'   {line}' if line else '' for line in rest)])
+
+
+SNMP_TRAPS_GOAL = 'Netdata on this machine receives SNMP traps from the devices I name, and rejects all others.'
+SNMP_TRAPS_PROMPT = snmp_traps_prompt(SNMP_TRAPS_GOAL)
+SNMP_TRAPS_REVERSE_DNS_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} Each trap also shows the DNS name of the address it came from.',
+    'I asked for reverse DNS. Set `reverse_dns.enabled: true` in the job. Netdata then asks the DNS resolver of this '
+    'machine for the name of each trap\'s source address, in the background, and adds it as `TRAP_REVERSE_DNS`. The '
+    'first trap from an address can come without the name, so in Verify ask me for a second test trap a little later. '
+    'The name is a note, not proof of identity: `TRAP_SOURCE_IP` stays the source address. If there is still no name, '
+    'check whether the address has one in DNS, and tell me.',
+    anchor='snmp_traps_reverse_dns_prompt')
+SNMP_TRAPS_NODE_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} A trap from a device that this Netdata monitors over SNMP is attributed to the node of that '
+    'device.',
+    'There is nothing to enable for the attribution: it is always on. Netdata compares the source address of each trap '
+    'with the devices that this same Netdata Agent collects over SNMP. When exactly one matches and has its own node, '
+    'the trap entry has the ID of that node in `ND_NIDL_NODE`. Ask me which senders this Agent collects over SNMP, and '
+    'by which address: it must be the address their traps come from. If an entry has no `ND_NIDL_NODE`, tell me, and '
+    'do not add or change SNMP jobs. Do not print `go.d/snmp.conf`, because it can hold communities and keys.',
+    anchor='snmp_traps_node_prompt')
+SNMP_TRAPS_RELAY_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} A trap forwarded by a relay I trust shows the address of the original device.',
+    'I asked for relays. Ask me for the address of each relay, and add it, as `/32` or `/128`, to '
+    '`source.trusted_relays` and to `allowlist.source_cidrs`, which is checked against the relay and not against the '
+    'original device. Before you do, explain the risk to me: Netdata takes the original source from '
+    '`snmpTrapAddress.0` in the trap, so a trusted relay can name any address as the source. In Verify, ask me to send '
+    'the test trap through the relay: `TRAP_SOURCE_IP` must be the address of the original device and '
+    '`TRAP_SOURCE_UDP_PEER` the address of the relay. If both are the relay, tell me: the relay does not send the '
+    'original address, or it is not trusted.',
+    anchor='snmp_traps_relay_prompt')
+
 TROUBLESHOOTING = {
     'problems': {
         'list': [{
@@ -582,7 +735,7 @@ METRICS = {'folding': {'title': 'Metrics', 'enabled': False}, 'description': '',
 
 
 def make_entry(name, link, categories, icon, keywords, ov, plugin_name=PLUGIN_GO_D, module_name='snmp', metrics=None,
-               setup=None, alerts=()):
+               setup=None, alerts=(), agent_prompt=None):
     monitored_instance = {'name': name, 'link': link, 'categories': categories, 'icon_filename': icon}
     if name in PAGE_DESCRIPTIONS:
         monitored_instance['description'] = PAGE_DESCRIPTIONS[name]
@@ -603,6 +756,8 @@ def make_entry(name, link, categories, icon, keywords, ov, plugin_name=PLUGIN_GO
     if alerts:
         entry['alerts'] = list(alerts)
     entry['metrics'] = metrics if metrics is not None else METRICS
+    if agent_prompt is not None:
+        entry['agent_prompt'] = agent_prompt
     return entry
 
 
@@ -1073,6 +1228,7 @@ def build_trap_modules():
             plugin_name=PLUGIN_GO_D,
             module_name='snmp_traps',
             setup=SNMP_TRAPS_SETUP,
+            agent_prompt=SNMP_TRAPS_PROMPT,
         ))
     return modules
 
@@ -1164,7 +1320,8 @@ def build_trap_enrichment_modules():
          'Netdata performs a best-effort, cached PTR lookup on the trap source IP; results never override '
          'authoritative '
          'identity fields.',
-         'Optional; enable reverse DNS in the trap listener configuration.'),
+         'Optional; enable reverse DNS in the trap listener configuration.',
+         SNMP_TRAPS_REVERSE_DNS_PROMPT),
         ('SNMP Trap Node Attribution', ['vnode', 'identity', 'attribution', 'enrichment', 'traps', 'npm'],
          'Attribute each trap to the right Netdata node. When enrichment resolves the trap source to an unambiguous '
          'vnode, '
@@ -1172,20 +1329,22 @@ def build_trap_enrichment_modules():
          'Netdata matches the trap source identity against known vnodes and host scopes, falling back to a bounded '
          'source '
          'label when attribution is ambiguous.',
-         'Always on; attribution uses the configured vnodes and host scopes.'),
+         'Always on; attribution uses the configured vnodes and host scopes.',
+         SNMP_TRAPS_NODE_PROMPT),
         ('SNMP Trap Relay Source Resolution', ['relay', 'snmptrapaddress', 'source', 'enrichment', 'traps', 'npm'],
          'Recover the original device identity when traps arrive through a relay. For trusted relay CIDRs, Netdata '
          'reads '
          '`snmpTrapAddress.0` to attribute the trap to the originating device rather than the relay.',
          'Netdata trusts `snmpTrapAddress.0` only from the configured relay CIDR allowlist, then resolves the original '
          'source identity.',
-         'Optional; configure the trusted relay CIDR allowlist.'),
+         'Optional; configure the trusted relay CIDR allowlist.',
+         SNMP_TRAPS_RELAY_PROMPT),
     ]
     return [make_entry(
         name=name, link='', categories=[CAT_TRAPS], icon=FALLBACK_ICON,
         keywords=keywords, ov=overview(metrics_desc, method_desc, auto),
-        plugin_name=PLUGIN_GO_D, module_name='snmp_traps', setup=SNMP_TRAPS_SETUP)
-        for name, keywords, metrics_desc, method_desc, auto in enrichment]
+        plugin_name=PLUGIN_GO_D, module_name='snmp_traps', setup=SNMP_TRAPS_SETUP, agent_prompt=agent_prompt)
+        for name, keywords, metrics_desc, method_desc, auto, agent_prompt in enrichment]
 
 
 def write_gap_report(profiles):

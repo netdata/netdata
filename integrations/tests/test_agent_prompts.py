@@ -5,8 +5,10 @@ the source entry or rendered from a template, always ending with the shared Rule
 import contextlib
 import copy
 import io
+import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,6 +18,7 @@ REPO_ROOT = INTEGRATIONS_DIR.parent
 sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 import _common  # noqa: E402
+import gen_npm_catalog  # noqa: E402
 from agent_prompts import INSTALL_COMMAND, finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
 from gen_integrations import (  # noqa: E402
     DEPLOY_VALIDATOR, DISTROS_FILE, get_jinja_env, load_deploy, render_deploy, render_sections,
@@ -772,6 +775,119 @@ class DeployCatalogueTest(unittest.TestCase):
         item = self.source['deploy-freebsd']
         packages = re.search(r'pkg install ([^`]+)```', item['install_description'])[1]
         self.assertIn(f'`pkg install -y {packages}`', self.rich['deploy-freebsd']['agent_prompt'])
+
+
+class TrapPromptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # The coverage tables take minutes to read from the trap profiles and are not part of a prompt.
+        stats = {'mibs': [], 'categories': {}, 'severities': {}}
+        with (tempfile.TemporaryDirectory() as directory,
+              mock.patch.object(gen_npm_catalog, 'OUTPUT', Path(directory) / 'metadata.yaml') as output,
+              mock.patch.object(gen_npm_catalog, 'trap_profile_stats', return_value=stats),
+              contextlib.redirect_stdout(io.StringIO()) as stdout):
+            gen_npm_catalog.main()
+            cls.text = output.read_text(encoding='utf-8')
+            cls.modules = _common.load_yaml(output)['modules']
+        cls.entry_count = int(re.search(r'with (\d+) entries', stdout.getvalue())[1])
+        cls.traps = {module['meta']['monitored_instance']['name']: module for module in cls.modules
+                     if module['meta']['module_name'] == 'snmp_traps'}
+        cls.vendors = {name: module for name, module in cls.traps.items() if name.endswith(' SNMP Traps')}
+        cls.prompts = {name: module.get('agent_prompt', '') for name, module in cls.traps.items()}
+        cls.distinct = sorted(set(cls.prompts.values()))
+
+    @staticmethod
+    def job(prompt):
+        return _common.YAML(typ='safe').load(re.search(r'```yaml\n(.*?)```', prompt, re.DOTALL)[1])['jobs'][0]
+
+    def test_every_trap_entry_has_a_prompt(self):
+        vendors = json.loads(gen_npm_catalog.TRAP_CATALOGUE.read_text(encoding='utf-8'))
+        self.assertEqual((len(vendors), len(vendors) + 3), (len(self.vendors), len(self.traps)))
+        self.assertEqual([], [name for name, prompt in self.prompts.items() if not prompt])
+        self.assertEqual(1, len({self.prompts[name] for name in self.vendors}))
+        self.assertEqual(4, len(self.distinct))
+
+    def test_only_trap_entries_have_a_prompt(self):
+        others = [module for module in self.modules if module['meta']['module_name'] != 'snmp_traps']
+        self.assertEqual([], [module['meta']['monitored_instance']['name'] for module in others
+                              if 'agent_prompt' in module])
+
+    def test_shared_text_is_stored_once(self):
+        self.assertEqual(self.entry_count, len(self.modules))
+        self.assertEqual(1, len(re.findall(r'&snmp_traps_prompt\b', self.text)))
+        self.assertEqual(len(self.vendors) - 1, len(re.findall(r'\*snmp_traps_prompt\b', self.text)))
+        self.assertEqual(4, self.text.count('Refuse `0.0.0.0/0`'))
+
+    def test_nothing_is_left_to_an_open_default(self):
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            with self.subTest(prompt[:120]):
+                for key in ('versions', 'communities', 'usm_users', 'engine_id_whitelist', 'allowlist.source_cidrs',
+                            'reverse_dns.enabled: false', 'source.trusted_relays: []'):
+                    self.assertIn(f'`{key}`', prompt)
+                self.assertNotIn('address: 0.0.0.0', prompt)
+                self.assertNotIn('public', prompt)
+                self.assertIn('Refuse `0.0.0.0/0`', prompt)
+
+    def test_job_has_the_keys_of_the_collector_and_no_values(self):
+        schema = json.loads((REPO_ROOT / 'src/go/plugin/go.d/collector/snmp_traps/config_schema.json')
+                            .read_text(encoding='utf-8'))['jsonSchema']
+
+        def check(value, node, path):
+            if isinstance(value, dict):
+                self.assertEqual(set(), set(value) - set(node['properties']), path)
+                for key, child in value.items():
+                    check(child, node['properties'][key], f'{path}.{key}')
+            elif isinstance(value, list):
+                self.assertTrue(value, path)
+                for child in value:
+                    check(child, node['items'], path)
+            elif path != '.listen.endpoints.protocol':
+                self.assertRegex(value, r'^<.+>$', path)
+
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            job = self.job(prompt)
+            self.assertRegex(job.pop('name'), r'^<.+>$')
+            self.assertEqual({'listen', 'versions', 'allowlist', 'communities', 'usm_users', 'engine_id_whitelist'},
+                             set(job))
+            check(job, schema, '')
+
+    def test_enrichment_changes_only_its_own_setting(self):
+        settings = {
+            'SNMP Trap Reverse DNS Enrichment': 'Set `reverse_dns.enabled: true`',
+            'SNMP Trap Relay Source Resolution': 'to `source.trusted_relays`',
+            'SNMP Trap Node Attribution': 'There is nothing to enable',
+        }
+        for name, setting in settings.items():
+            with self.subTest(name):
+                self.assertEqual([name], [other for other, prompt in self.prompts.items() if setting in prompt])
+
+    def test_steps_are_numbered_without_gaps(self):
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            steps = prompt.split('## Steps')[1].split('## Verify')[0]
+            numbers = [int(number) for number in re.findall(r'^(\d+)\. ', steps, re.MULTILINE)]
+            self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
+
+    def test_wording_is_the_one_of_the_collector_prompts(self):
+        file = {'name': 'go.d/snmp_traps.conf'}
+        collector, _ = render_agent_prompt(get_jinja_env(), CollectorPromptTest.collector_item(file=file))
+        shared = [re.search(rf'^{number}\. .+$', collector, re.MULTILINE)[0] for number in (1, 2)]
+        shared.append(re.search(r'^5\. (.+)$', collector, re.MULTILINE)[1])
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            for sentence in shared:
+                self.assertIn(sentence, prompt)
+
+    def test_finished_prompt_ends_with_the_rules_once(self):
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            text, problems = finish_prompt(get_jinja_env(), prompt)
+            self.assertEqual([], problems)
+            self.assertEqual(['Goal', 'Steps', 'Verify', 'Rules'], re.findall(r'^## (.+)$', text, re.MULTILINE))
+            self.assertTrue(text.endswith(f'\n\n{RULES}\n'))
+            self.assertEqual(1, text.count(RULES))
 
 
 class SchemaTest(unittest.TestCase):
