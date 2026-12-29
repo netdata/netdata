@@ -4037,7 +4037,7 @@ static int test_extreme_cardinality_ignores_metrics_without_retention(void) {
     EC_CHECK(kept == EC_KEEP, "the number of instances kept without tier 0 retention is wrong");
 #undef EC_CHECK
 
-    // nothing has retention any more: remove the context
+    // nothing has retention any more: remove the instances and their metrics
     ec_metrics_used = 0;
     rrdcontext_post_process_updates(rc_ctx, true, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false);
     rrdcontext_release(rca);
