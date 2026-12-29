@@ -36,22 +36,21 @@ func checkAttachable(procRoot string, req protocol.Request) error {
 // checkLaunchable also refuses a JVM that might not start with the launch option,
 // although the account of the application can read the bundle.
 func checkLaunchable(procRoot string, req protocol.Request) error {
-	unconfined := isUnconfined(procRoot, req.PID)
+	readable := labelAllowsBundle(procRoot, req.PID)
 	// This also confirms that the answer is about the target.
 	if err := checkTarget(procRoot, req); err != nil {
 		return err
 	}
-	if !unconfined {
+	if !readable {
 		return errors.New(protocol.RefusalDetail(protocol.RefusedConfined))
 	}
 	return nil
 }
 
-// isUnconfined reports whether no security module can keep the JVM from reading the
-// bundle. Only the names of AppArmor and SELinux are known. A profile can allow the
-// access, but nothing in procfs tells that.
-func isUnconfined(procRoot string, pid int) bool {
-	data, err := os.ReadFile(procfs.Path(procRoot, pid, "attr/current"))
+// labelAllowsBundle reports whether no security module can keep the JVM from reading
+// the bundle. Another profile can allow that, too, but procfs has only its name.
+func labelAllowsBundle(procRoot string, pid int) bool {
+	label, err := readLabel(procfs.Path(procRoot, pid, "attr/current"))
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
 		// The kernel has no such module.
 		return true
@@ -59,7 +58,15 @@ func isUnconfined(procRoot string, pid int) bool {
 	if err != nil {
 		return false
 	}
-	label := strings.TrimRight(string(data), "\x00\n")
+	if label == "" {
+		return false
+	}
+	// With the same label, the worker proves the access when it reads the bundle. In a
+	// container, one profile can apply to every process.
+	if own, err := readLabel(filepath.Join(procRoot, "self/attr/current")); err == nil && own == label {
+		return true
+	}
+	// AppArmor has the mode of a profile in parentheses.
 	if label == "unconfined" || strings.HasSuffix(label, " (unconfined)") || strings.HasSuffix(label, " (complain)") {
 		return true
 	}
@@ -67,6 +74,12 @@ func isUnconfined(procRoot string, pid int) bool {
 	// type unconfined_service_t.
 	fields := strings.Split(label, ":")
 	return len(fields) > 3 && strings.HasPrefix(fields[2], "unconfined_")
+}
+
+// readLabel returns what a security module calls the confinement of a process.
+func readLabel(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	return strings.TrimRight(string(data), "\x00\n"), err
 }
 
 // inspectTarget repeats the checks of java.plugin and adds those that need the

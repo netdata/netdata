@@ -13,6 +13,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
+func TestCheckRefusesConfinedJVM(t *testing.T) {
+	r, req := newTarget(t), testRequest()
+	r.WriteOf(req.PID, "attr/current", "orders (enforce)\n")
+	want := result(protocol.Blocked, protocol.RefusalDetail(protocol.RefusedConfined))
+	require.Equal(t, want, check(t.Context(), r.Dir, req))
+}
+
 // The answer counts only when the worker also ends well.
 func TestAskWorker(t *testing.T) {
 	unavailable := result(protocol.Blocked, protocol.RefusalDetail(""))

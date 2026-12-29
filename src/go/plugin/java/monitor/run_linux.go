@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
 )
@@ -48,7 +49,9 @@ func Run(args []string, input io.Reader, output io.Writer) error {
 	case attachOperation:
 		return answer(input, output, attach)
 	case checkOperation:
-		return answer(input, output, check)
+		return answer(input, output, func(ctx context.Context, req protocol.Request) protocol.Result {
+			return check(ctx, procfs.Root, req)
+		})
 	default:
 		return errors.New("unsupported operation")
 	}

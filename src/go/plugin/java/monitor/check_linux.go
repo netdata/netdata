@@ -6,14 +6,13 @@ import (
 	"context"
 	"io"
 
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // check tells whether the application would start with the launch option and get the
 // agent. It changes nothing and does not contact the JVM.
-func check(ctx context.Context, req protocol.Request) protocol.Result {
-	if err := checkLaunchable(procfs.Root, req); err != nil {
+func check(ctx context.Context, procRoot string, req protocol.Request) protocol.Result {
+	if err := checkLaunchable(procRoot, req); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
 	if err := checkBundle(); err != nil {

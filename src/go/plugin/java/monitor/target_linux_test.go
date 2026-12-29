@@ -132,7 +132,25 @@ func TestCheckLaunchable(t *testing.T) {
 		"SELinux, domain with a policy":   {change: label("system_u:system_r:tomcat_t:s0\x00"), reason: confined},
 		"SELinux, only the user is known": {change: label("unconfined_u:system_r:tomcat_t:s0\x00"), reason: confined},
 		"another module":                  {change: label("_"), reason: confined},
-		"no label":                        {change: label(""), reason: confined},
+		"same profile as the helper": {change: func(r fakeproc.Root) {
+			label("container (enforce)\n")(r)
+			r.Write("self/attr/current", "container (enforce)\n")
+		}},
+		"no label, like the helper": {
+			change: func(r fakeproc.Root) {
+				label("")(r)
+				r.Write("self/attr/current", "")
+			},
+			reason: confined,
+		},
+		"other profile than the helper": {
+			change: func(r fakeproc.Root) {
+				label("orders (enforce)\n")(r)
+				r.Write("self/attr/current", "container (enforce)\n")
+			},
+			reason: confined,
+		},
+		"no label": {change: label(""), reason: confined},
 		"unreadable label": {
 			change: func(r fakeproc.Root) { r.Link(req.PID, "attr/current", r.Dir) },
 			reason: confined,

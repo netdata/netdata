@@ -84,27 +84,38 @@ func runAttachWorker(input io.Reader, output io.Writer) error {
 		return err
 	}
 	pid := strconv.Itoa(req.PID)
-	if !sees(req.PID, agentJar, agentExtension, agentProperties) {
+	if !sees(procfs.Root, req.PID, agentJar, agentExtension, agentProperties) {
 		return refuse(output, protocol.RefusedHidden)
 	}
 	// Only the two one-word grants remain on stdin.
 	return runClient("attach", pid, bundlePath(agentJar), bundlePath(agentProperties))
 }
 
-// runCheckWorker looks for everything that systemd, the JVM and the launcher read
-// because of the launch option.
 func runCheckWorker(input io.Reader, output io.Writer) error {
 	req, err := readWorkerRequest(input, checkLaunchable)
 	if err != nil {
 		return err
 	}
-	if !sees(req.PID, startFile, launcherJar, agentJar, agentExtension, agentProperties) {
-		return refuse(output, protocol.RefusedHidden)
-	}
-	if !seesLimits(procfs.Root, req.PID) {
-		return refuse(output, protocol.RefusedLimits)
+	if reason := hiddenFrom(procfs.Root, req.PID); reason != "" {
+		return refuse(output, reason)
 	}
 	return runClient("examine", strconv.Itoa(req.PID), bundlePath(launcherJar))
+}
+
+// hiddenFrom looks for everything that systemd, the JVM and the launcher read because
+// of the launch option. It returns the reason if the target cannot read all of it.
+func hiddenFrom(procRoot string, pid int) string {
+	group, unified := cgroupPath(procRoot, pid)
+	switch {
+	case !sees(procRoot, pid, startFile, launcherJar, agentJar, agentExtension, agentProperties):
+		return protocol.RefusedHidden
+	case !unified:
+		return protocol.RefusedCgroups
+	case !seesLimits(procRoot, pid, group):
+		return protocol.RefusedLimits
+	default:
+		return ""
+	}
 }
 
 // refuse gives the answer in place of the Java client.
@@ -177,15 +188,14 @@ func readWorkerRequest(
 }
 
 // sees reports whether the target can read these files of the bundle.
-func sees(pid int, files ...string) bool {
-	return !slices.ContainsFunc(files, func(name string) bool { return !visible(pid, bundlePath(name)) })
+func sees(procRoot string, pid int, files ...string) bool {
+	return !slices.ContainsFunc(files, func(name string) bool { return !visible(procRoot, pid, bundlePath(name)) })
 }
 
 // seesLimits reports whether the launcher can read the memory of the host and the
 // limits of its service. A service with a cgroup namespace of its own cannot.
-func seesLimits(procRoot string, pid int) bool {
-	group, ok := cgroupPath(procRoot, pid)
-	if !ok || group == "/" {
+func seesLimits(procRoot string, pid int, group string) bool {
+	if group == "/" {
 		return false
 	}
 	for _, path := range []string{
@@ -203,7 +213,7 @@ func seesLimits(procRoot string, pid int) bool {
 }
 
 // visible reports whether the target opens the same regular file at this path.
-func visible(pid int, path string) bool {
+func visible(procRoot string, pid int, path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -213,7 +223,7 @@ func visible(pid int, path string) bool {
 	if err != nil || !own.Mode().IsRegular() {
 		return false
 	}
-	target, err := os.Stat(procfs.Path(procfs.Root, pid, filepath.Join("root", path)))
+	target, err := os.Stat(procfs.Path(procRoot, pid, filepath.Join("root", path)))
 	return err == nil && os.SameFile(own, target)
 }
 

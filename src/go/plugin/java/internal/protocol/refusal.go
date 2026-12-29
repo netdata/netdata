@@ -31,6 +31,9 @@ const (
 	// RefusedLimits means that the launcher could not read the memory limits. The helper
 	// finds that itself, too.
 	RefusedLimits = "limits"
+	// RefusedCgroups means that the host has cgroup v1. The helper finds that itself,
+	// too.
+	RefusedCgroups = "cgroups"
 	// refusedPresent means that the launch option has had no effect.
 	refusedPresent = "present"
 	// RefusedFailed means that the agent did not start. It can have left something in
@@ -55,7 +58,7 @@ var refusals = map[string]string{
 		"so the application would not start with the launch option. Add the module to the runtime and restart the application.",
 	refusedArchive: "The application creates a class data archive, or its Java options require one. " +
 		"With the agent, it might not start any more. Remove these options and restart the application.",
-	refusedMemory: "The agent needs 96 MiB of free memory beside the maximum heap, " +
+	refusedMemory: "The agent needs 96 MiB of free memory in addition to the maximum heap, " +
 		"and the application started with less or with unreadable limits. " +
 		"Raise the memory limit, such as MemoryMax= and MemoryHigh= in a systemd service, or lower the maximum heap, " +
 		"then restart the application.",
@@ -64,14 +67,17 @@ var refusals = map[string]string{
 	RefusedHidden: "The application cannot read the files in " + bundleDir + ", " +
 		"so it might not start with the launch option. " +
 		"In a systemd service, options such as InaccessiblePaths= and TemporaryFileSystem= hide them. " +
-		"Allow the access and restart the application.",
+		"Allow access and restart the application.",
 	RefusedConfined: "The application runs in a profile of AppArmor or SELinux. Netdata cannot tell whether the profile " +
-		"allows to read the files in " + bundleDir + ". Without that, the application would not start with the launch option. " +
+		"allows reading the files in " + bundleDir + ". Without that, the application would not start with the launch option. " +
 		"Allow it in the profile, then add the launch option as the documentation of java.plugin describes.",
 	RefusedLimits: "The application could not see all memory limits when it starts, " +
 		"so the agent would not be loaded with the launch option. " +
 		"In a systemd service, options such as ProtectControlGroups=private and ProcSubset=pid hide them. " +
 		"Remove these options and restart the application, or set load to runtime in the job.",
+	RefusedCgroups: "The host uses cgroup v1, at least for some resources, " +
+		"so the memory limits of the application are unknown. " +
+		"Java monitoring needs a host with cgroup v2 only.",
 	refusedPresent: "The application has the launch option of Netdata, but no agent yet. " +
 		"On a busy host, it can come a minute after the start. " +
 		"If not, restart the application. If this repeats, remove the launch option.",
