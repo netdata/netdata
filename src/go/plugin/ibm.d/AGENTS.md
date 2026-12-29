@@ -100,7 +100,7 @@ Regenerate after modifying:
 From the repository root, enable the IBM plugin and build it with CMake.
 
 ```bash
-mkdir build-ibm && cd build-ibm
+mkdir -p build-ibm && cd build-ibm
 cmake -DENABLE_PLUGIN_IBM=On ..
 make ibm-plugin
 ```
