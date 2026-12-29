@@ -41,10 +41,7 @@ func TestParseLaunch(t *testing.T) {
 		"similar agent":          {cmdline: "java\x00-javaagent:/srv/my-netdata-java-start.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
 		"existing agent":         {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
 		"existing SDK":           {cmdline: "java\x00-Dotel.service.name=other\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"first refusal":          {cmdline: "java\x00-javaagent:custom.jar\x00--enable-preview\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"unknown option":         {cmdline: "java\x00--add-opens=java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"option with a value":    {cmdline: "java\x00--add-opens\x00java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"unused class path":      {cmdline: "java\x00-cp\x00/x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"first refusal":          {cmdline: "java\x00-javaagent:custom.jar\x00--limit-modules\x00x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
 
 		// Another argument than the application names the JAR.
 		"class path":            {cmdline: "java\x00-cp\x00/x\x00org.example.Main\x00-jar\x00fake.jar\x00", refusal: unsupportedLaunch},
@@ -68,6 +65,46 @@ func TestParseLaunch(t *testing.T) {
 				refusal:        test.refusal,
 				attachDisabled: test.attachDisabled,
 			}, parseLaunch([]byte(test.cmdline)))
+		})
+	}
+}
+
+// A real JVM starts the application with each of these.
+func TestHarmlessOptions(t *testing.T) {
+	for _, options := range []string{
+		"-server", "-verbose", "-verbose:gc", "--enable-preview",
+		"-ea", "-ea:org.example...", "-enableassertions:org.example.Main", "-da", "-da:org.example...", "-disableassertions",
+		"-esa", "-enablesystemassertions", "-dsa", "-disablesystemassertions",
+		"--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens\x00java.base/java.lang=ALL-UNNAMED",
+		"--add-exports=java.base/sun.nio.ch=ALL-UNNAMED", "--add-exports\x00java.base/sun.nio.ch=ALL-UNNAMED",
+		"--add-reads=java.base=ALL-UNNAMED", "--add-reads\x00java.base=ALL-UNNAMED",
+		"--add-modules=ALL-SYSTEM", "--add-modules\x00ALL-SYSTEM",
+		"--enable-native-access=ALL-UNNAMED", "--enable-native-access\x00ALL-UNNAMED",
+	} {
+		t.Run(options, func(t *testing.T) {
+			require.Equal(t, launch{jar: "orders.jar"}, parseLaunch([]byte("java\x00"+options+"\x00-jar\x00/srv/orders.jar\x00")))
+		})
+	}
+}
+
+// The value of an option can be private, and its name must not carry anything else.
+func TestRefusedOptionsAreNamed(t *testing.T) {
+	for options, want := range map[string]string{
+		"--limit-modules=secret":      "--limit-modules",
+		"--limit-modules\x00secret":   "--limit-modules",
+		"-cp\x00/secret":              "-cp",
+		"-splash:secret":              "-splash",
+		"--new-option":                "--new-option",
+		"-secret option":              "that Netdata does not know",
+		"--=secret":                   "that Netdata does not know",
+		"-\u202esecret":               "that Netdata does not know",
+		"-" + strings.Repeat("a", 50): "that Netdata does not know",
+	} {
+		t.Run(options, func(t *testing.T) {
+			got := parseLaunch([]byte("java\x00" + options + "\x00-jar\x00/srv/orders.jar\x00"))
+			require.Equal(t, "orders.jar", got.jar)
+			require.Contains(t, got.refusal, " "+want)
+			require.NotContains(t, got.refusal, "secret")
 		})
 	}
 }

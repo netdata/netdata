@@ -12,6 +12,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -173,6 +174,7 @@ public final class LauncherTest {
                 Map.of("org/netdata/start/Launcher.class", launcherEntry("Launcher.class"),
                         "org/netdata/start/Launcher$1.class", launcherEntry("Launcher$1.class"),
                         "org/netdata/start/Eligibility.class", launcherEntry("Eligibility.class"),
+                        "org/netdata/start/Memory.class", launcherEntry("Memory.class"),
                         "org/netdata/start/bundle", list.toString().getBytes(StandardCharsets.US_ASCII)));
     }
 
@@ -310,63 +312,218 @@ public final class LauncherTest {
 
     /** The JVM stops when it does not know the version of a class file. */
     private static void testClassFiles() throws IOException {
-        for (String name : List.of("Launcher.class", "Launcher$1.class", "Eligibility.class")) {
+        for (String name : List.of("Launcher.class", "Launcher$1.class", "Eligibility.class", "Memory.class")) {
             byte[] data = launcherEntry(name);
             require(data[6] == 0 && data[7] == 52);
         }
     }
 
+    private static final long MIB = 1 << 20;
+
     /**
-     * One case has the memory of the host in KiB, the cgroups of the process, and for both groups and the root
-     * memory.max, memory.high and memory.current.
+     * What a process sees: the memory of the host, its cgroup, its own memory, and the files of its cgroup, of
+     * the one around it and of the root.
      */
-    private static void testMemory(Path root, boolean enough, String host, String groups, String... limits)
-            throws IOException {
-        Path proc = Files.createTempDirectory(root, "proc");
-        Path group = Files.createDirectories(proc.resolve("cgroups/system.slice/shop.service"));
-        Files.writeString(proc.resolve("meminfo"), "MemTotal:  1 kB\n" + host);
-        Files.writeString(Files.createDirectory(proc.resolve("self")).resolve("cgroup"), groups);
-        for (String limit : limits) {
-            String[] values = limit.split(" ");
-            Files.writeString(group.resolve("memory.max"), values[0] + "\n");
-            if (values.length > 1) Files.writeString(group.resolve("memory.high"), values[1] + "\n");
-            if (values.length > 2) Files.writeString(group.resolve("memory.current"), values[2] + "\n");
-            group = group.getParent();
+    private static final class FakeProcess {
+        private final Path proc;
+        private final Path service;
+
+        FakeProcess(Path root) throws IOException {
+            proc = Files.createTempDirectory(root, "proc");
+            service = proc.resolve("cgroups/system.slice/shop.service");
+            Files.createDirectories(service);
+            Files.createDirectory(proc.resolve("7"));
+            host(1 << 20);
+            cgroup("0::/system.slice/shop.service\n");
+            Files.writeString(proc.resolve("7/smaps_rollup"),
+                    "Rss:  999999 kB\nPss_Anon:  40960 kB\nPss_Shmem:  8192 kB\n");
+            for (Path group = service; !group.equals(proc); group = group.getParent()) {
+                Files.writeString(group.resolve("cgroup.controllers"), "");
+            }
+            limit(service, "max", "max", 0, 0);
+            limit(service.getParent(), "max", "max", 0, 0);
         }
-        require(Launcher.hasMemory(proc, proc.resolve("cgroups"), 256 << 20) == enough);
+
+        FakeProcess host(long available) throws IOException {
+            return write("meminfo", "MemTotal:  2097152 kB\nMemAvailable:  " + available * 1024 + " kB\n");
+        }
+
+        FakeProcess cgroup(String groups) throws IOException {
+            return write("7/cgroup", groups);
+        }
+
+        FakeProcess write(String file, String content) throws IOException {
+            Files.writeString(proc.resolve(file), content);
+            return this;
+        }
+
+        FakeProcess delete(String file) throws IOException {
+            Files.delete(proc.resolve(file));
+            return this;
+        }
+
+        /** Sizes are in MiB. */
+        FakeProcess limit(Path group, Object max, Object high, long current, long inactiveFiles) throws IOException {
+            Files.writeString(group.resolve("memory.max"), bytes(max));
+            Files.writeString(group.resolve("memory.high"), bytes(high));
+            Files.writeString(group.resolve("memory.current"), bytes(current));
+            Files.writeString(group.resolve("memory.stat"),
+                    "anon 5\ninactive_file " + bytes(inactiveFiles) + "file 7\n");
+            return this;
+        }
+
+        private static String bytes(Object size) {
+            return (size instanceof Number number ? String.valueOf(number.longValue() * MIB) : size) + "\n";
+        }
+
+        Memory memory() {
+            return new Memory(proc, "7", proc.resolve("cgroups"));
+        }
+
+        void start(String refusal) {
+            start(refusal, 320, 0);
+        }
+
+        void start(String refusal, long heap, double share) {
+            require(Objects.equals(memory().refuseStart(heap * MIB, share), refusal));
+        }
+
+        void load(String refusal) {
+            load(refusal, 64, 0);
+        }
+
+        void load(String refusal, long maximumHeap, long residentHeap) {
+            require(Objects.equals(memory().refuseLoad(maximumHeap * MIB, residentHeap * MIB, 0), refusal));
+        }
+    }
+
+    /** The number for the user has a reserve. */
+    private static String missing(String kind, long mebibytes) {
+        return kind + (mebibytes + 16);
+    }
+
+    /** Starts without -Xmx below this limit. Java takes a share of it for the heap, but not less than 124 MiB. */
+    private static String startBelow(Path root, long limit, double share) throws IOException {
+        var process = new FakeProcess(root);
+        process.limit(process.service, limit, "max", 60, 0);
+        return process.memory().refuseStart(Math.max((long) (share * limit * MIB), 124 * MIB), share);
+    }
+
+    /** The same below two limits. This much is free below the other one, and both have grown by the last number. */
+    private static String startBelow(Path root, long limit, long free, long more) throws IOException {
+        var process = new FakeProcess(root);
+        process.limit(process.service, limit + more, "max", 60, 0);
+        process.limit(process.service.getParent(), 9000 + more, "max", 9000 - free, 0);
+        return process.memory().refuseStart((limit + more) * MIB / 4, 0.25);
     }
 
     private static void testMemory(Path root) throws IOException {
-        // 256 MiB of heap and 96 MiB for the agent.
-        String host = "MemAvailable:   360448 kB\n";
-        String service = "0::/system.slice/shop.service\n";
-        // In addition, 1 MiB is in use.
-        String limit = String.valueOf(353 << 20);
-        String enough = " " + (1 << 20);
-        String tooMuch = " " + ((1 << 20) + 1);
-        String none = "max max";
-        testMemory(root, true, host, service, none, none);
-        testMemory(root, true, host, service, limit + " max" + enough, "max " + limit + enough);
-        for (String full : new String[] {limit + " max" + tooMuch, "max " + limit + tooMuch,
-                limit + " " + (1L << 40) + tooMuch, (1L << 40) + " " + limit + tooMuch}) {
-            testMemory(root, false, host, service, full, none);
-            testMemory(root, false, host, service, none, full);
-            // Only the root of a namespace has limits.
-            testMemory(root, false, host, service, none, none, full);
+        // A start needs 320 MiB of heap, 10 MiB for its tables and 464 MiB for the rest, and 48 MiB of that
+        // are in use. A load needs 64 MiB, 2 MiB and the same rest.
+        for (long missing : new long[] {0, 5}) {
+            String refusal = missing == 0 ? null : missing("M", missing);
+            for (int level = 0; level < 3; level++) {
+                for (boolean high : new boolean[] {false, true}) {
+                    var process = new FakeProcess(root);
+                    Path group = process.service;
+                    for (int i = 0; i < level; i++) group = group.getParent();
+                    Object max = high ? 9999 : 1000;
+                    Object other = high ? 1000 : "max";
+                    // 20 MiB are files that the kernel can drop.
+                    process.limit(group, max, other, 1000 - 746 + 20 + missing, 20).start(refusal);
+                    process.limit(group, max, other, 1000 - 482 + 20 + missing, 20).load(refusal);
+                }
+            }
+            // The host needs room for 256 of the 320 MiB.
+            refusal = missing == 0 ? null : missing("H", missing);
+            new FakeProcess(root).host(256 + 8 + 416 - missing).start(refusal);
+            new FakeProcess(root).host(482 - missing).load(refusal);
         }
-        testMemory(root, true, host, service, none, none, limit + " max" + enough);
-        // The namespace of a service hides the limits above, whatever its root says.
-        testMemory(root, false, host, "0::/\n", none, none);
-        testMemory(root, false, host, "0::/\n", none, none, none);
-        testMemory(root, false, "MemAvailable:   360447 kB\n", service, none, none);
-        testMemory(root, false, "", service, none, none);
-        testMemory(root, false, host, service, "1 max", none);
-        testMemory(root, false, host, service, "max 1", none);
-        testMemory(root, false, host, service, "max", none);
-        testMemory(root, false, host, service, none);
-        testMemory(root, false, host, "0::/other.slice\n", none, none);
-        testMemory(root, false, host, "4:memory:/\n", none, none);
-        require(Launcher.hasMemory(Path.of("/proc"), Path.of("/sys/fs/cgroup"), 1 << 20));
+        // A part of a MiB counts as one, and the word has six digits at most.
+        new FakeProcess(root).write("cgroups/system.slice/memory.max", "1\n").load(missing("M", 482));
+        new FakeProcess(root).write("cgroups/system.slice/memory.current", "9000000000000000\n")
+                .write("cgroups/system.slice/memory.max", "1\n").load("M999999");
+        // A process that already uses more than expected needs 160 MiB for the agent, and 256 MiB after a load.
+        var large = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  1048576 kB\nPss_Shmem:  0 kB\n");
+        large.limit(large.service, 2000, "max", 1841, 0).start(missing("M", 1));
+        large.limit(large.service, 2000, "max", 1840, 0).start(null);
+        large.limit(large.service, 2000, "max", 1745, 0).load(missing("M", 1), 320, 320);
+        large.limit(large.service, 2000, "max", 1744, 0).load(null, 320, 320);
+        // An application that is still starting uses only 100 MiB outside its heap, so 364 are to come. The heap
+        // can grow by 256 MiB, and its tables by 8.
+        var young = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  167936 kB\nPss_Shmem:  0 kB\n");
+        young.limit(young.service, 1000, "max", 1000 - 628, 0).load(null, 320, 64);
+        young.limit(young.service, 1000, "max", 1000 - 627, 0).load(missing("M", 1), 320, 64);
+        // Without its own memory, all of the need counts.
+        var unknown = new FakeProcess(root).delete("7/smaps_rollup");
+        unknown.limit(unknown.service, 1000, "max", 1000 - 794, 0).start(null);
+        unknown.limit(unknown.service, 1000, "max", 1000 - 793, 0).start(missing("M", 1));
+
+        // Without -Xmx, a higher limit also makes the heap larger. The number must be enough for that, too.
+        for (double share : new double[] {0.25, 0.5, 0.75, 0.9}) {
+            for (long limit : new long[] {200, 300, 450, 600, 900}) {
+                String refusal = startBelow(root, limit, share);
+                if (refusal == null) continue;
+                long enough = limit + Long.parseLong(refusal.substring(1)) - 16;
+                require(startBelow(root, enough, share) == null);
+                require(startBelow(root, enough - 2, share) != null);
+            }
+        }
+        // The number is for every limit. A smaller one around the own group must have room for the larger heap, too.
+        String refusal = startBelow(root, 512, 300, 0);
+        long more = Long.parseLong(refusal.substring(1)) - 16;
+        require(startBelow(root, 512, 300, more) == null);
+        require(startBelow(root, 512, 300, more - 2) != null);
+        // The heap takes all of a higher limit.
+        var greedy = new FakeProcess(root);
+        greedy.limit(greedy.service, 1000, "max", 60, 0).start("M999999", 1000, 1);
+        // It does not follow the limit of a group around it, or one that Java does not know.
+        greedy.limit(greedy.service, 4000, "max", 60, 0);
+        greedy.limit(greedy.service.getParent(), 1000, "max", 1000 - 746 + 5, 0).start(missing("M", 5), 320, 0.25);
+        var throttled = new FakeProcess(root);
+        throttled.limit(throttled.service, "max", 1000, 1000 - 746 + 5, 0).start(missing("M", 5), 320, 0.25);
+
+        require(Memory.heapShare(List.of("-Dx=y")) == 0.25);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=50", "-XX:MaxRAMPercentage=75.0")) == 0.75);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=75.0", "-Xmx1g")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxHeapSize=1g")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxRAM=1g", "-XX:MaxRAMPercentage=50")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxRAMFraction=2")) == 0.5);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=10", "-XX:MaxRAMFraction=2")) == 0.1);
+
+        // A group without memory accounting has no limits.
+        var plain = new FakeProcess(root);
+        for (String file : List.of("memory.max", "memory.high", "memory.current", "memory.stat")) {
+            plain.delete("cgroups/system.slice/shop.service/" + file);
+        }
+        plain.start(null);
+        plain.load(null);
+        plain.delete("cgroups/system.slice/shop.service/cgroup.controllers").start("MAX");
+
+        // A namespace hides the limits above from the application, but not from the Attach client.
+        new FakeProcess(root).cgroup("0::/\n").start("CGROUP");
+        new FakeProcess(root).cgroup("0::/\n").load(null);
+        for (String groups : List.of("", "4:memory:/shop\n0::/shop\n", "0::/../shop\n", "0::relative\n")) {
+            new FakeProcess(root).cgroup(groups).load("CGROUP");
+        }
+        new FakeProcess(root).cgroup("0::/other.slice\n").load("MAX");
+        new FakeProcess(root).delete("7/cgroup").load("CGROUP");
+        new FakeProcess(root).delete("meminfo").load("MEMINFO");
+        new FakeProcess(root).write("meminfo", "MemTotal: 5 kB\n").load("MEMINFO");
+        var limited = new FakeProcess(root);
+        limited.limit(limited.service, 1000, "max", 0, 0).load(null);
+        for (String file : List.of("max", "high", "current", "stat")) {
+            var process = new FakeProcess(root);
+            process.limit(process.service, 1000, "max", 0, 0)
+                    .write("cgroups/system.slice/shop.service/memory." + file, "?\n").load(file.toUpperCase());
+        }
+
+        require(new FakeProcess(root).memory().visible() == 2048 * MIB);
+        limited.limit(limited.service, 1000, "max", 0, 0);
+        require(limited.memory().visible() == 1000 * MIB);
+        require(plain.memory().visible() == 2048 * MIB);
+        // The files of a real host.
+        require(new Memory(Path.of("/proc"), "self", Path.of("/sys/fs/cgroup")).refuseLoad(0, 0, 0) == null);
     }
 
     public static void main(String[] args) throws Exception {

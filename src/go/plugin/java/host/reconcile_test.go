@@ -127,16 +127,13 @@ func TestMarkedProcessThatWasNeverListed(t *testing.T) {
 	require.Empty(t, reg.ingress.Instances(), "only its own export can identify the application")
 	require.Equal(t, new(JVMs), reg.Collect().JVMs)
 	require.Equal(t, []javafunc.Application{{
-		Name:       unnamedApplication,
-		Instance:   fakehost.Instance,
-		PID:        f.JVM.PID,
-		Status:     statusUnverified,
-		HTTP:       "Not observed",
-		Pools:      "Not observed",
-		LastSample: "Never",
-		Restart:    true,
-		Detail:     detailMissing,
+		Name:     unnamedApplication,
+		Instance: fakehost.Instance,
+		PID:      f.JVM.PID,
+		Status:   statusUnverified,
+		Detail:   detailMissing,
 	}}, applications(t, h))
+	require.True(t, mayBeLoaded(t, h, applications(t, h)[0]))
 }
 
 // A JVM without a known JAR is called java, but it is not the application of java.jar.
@@ -151,7 +148,6 @@ func TestUnnamedJVMHasNoJob(t *testing.T) {
 	h.refresh(t.Context())
 	row := applications(t, h)[0]
 	require.Equal(t, unnamedApplication, row.Name)
-	require.Empty(t, row.Job)
 	require.Equal(t, statusUnsupported, row.Status)
 	require.Equal(t, new(JVMs), reg.Collect().JVMs)
 	require.Empty(t, reg.ingress.Instances())
@@ -214,7 +210,7 @@ func TestListDuringAChangeOfJobs(t *testing.T) {
 	require.Empty(t, old.ingress.Instances())
 	rows := applications(t, h)
 	require.Equal(t, []string{statusNotMonitored, statusQueued}, statuses(rows))
-	require.Empty(t, rows[0].Job)
+	require.Contains(t, rows[0].Detail, "no job for checkout@checkout")
 }
 
 // interruptedContext runs a function when a list checks whether it may go on.

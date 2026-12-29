@@ -19,15 +19,16 @@ import (
 const (
 	attachClientDir   = "attach"
 	attachClientClass = "NetdataAttach"
-	// eligibilityClass has the checks that the Attach client shares with the launcher.
-	eligibilityClass = "org/netdata/start/Eligibility"
-	agentJar         = "opentelemetry-javaagent.jar"
-	agentExtension   = "netdata-javaagent-extension.jar"
-	agentProperties  = "opentelemetry-javaagent.properties"
-	launcherJar      = "netdata-java-start.jar"
-	startFile        = "start.env"
-	versionsFile     = "VERSIONS"
+	agentJar          = "opentelemetry-javaagent.jar"
+	agentExtension    = "netdata-javaagent-extension.jar"
+	agentProperties   = "opentelemetry-javaagent.properties"
+	launcherJar       = "netdata-java-start.jar"
+	startFile         = "start.env"
+	versionsFile      = "VERSIONS"
 )
+
+// sharedClasses have the checks that the Attach client shares with the launcher.
+var sharedClasses = []string{"org/netdata/start/Eligibility", "org/netdata/start/Memory"}
 
 // expectedVersions matches the file that packaging/java/build-bundle.cmake writes.
 var expectedVersions = fmt.Sprintf(`Temurin JDK 21.0.12.1+1
@@ -49,17 +50,19 @@ func checkBundle() error {
 	if !filepath.IsAbs(bundleDir()) {
 		return errors.New("Missing Java bundle path" + reinstall)
 	}
-	for _, path := range []string{
+	paths := []string{
 		jvm.BundledJava(),
-		bundlePath(filepath.Join(attachClientDir, attachClientClass+".class")),
-		bundlePath(filepath.Join(attachClientDir, eligibilityClass+".class")),
 		bundlePath(versionsFile),
 		bundlePath(agentJar),
 		bundlePath(agentExtension),
 		bundlePath(agentProperties),
 		bundlePath(launcherJar),
 		bundlePath(startFile),
-	} {
+	}
+	for _, class := range append([]string{attachClientClass}, sharedClasses...) {
+		paths = append(paths, bundlePath(filepath.Join(attachClientDir, class+".class")))
+	}
+	for _, path := range paths {
 		if err := checkTrusted(path); err != nil {
 			return err
 		}

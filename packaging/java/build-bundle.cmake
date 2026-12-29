@@ -48,9 +48,13 @@ run_tool("${CMAKE_COMMAND}" -E tar xf "${bundle}/downloads/maven.tar.gz")
 # that is too new for the JVM would stop it.
 run_tool("${jdk}/bin/javac" --release 8 -Xlint:-options -Werror -d "${bundle}/launcher"
          "${source}/launcher/org/netdata/start/Eligibility.java"
-         "${source}/launcher/org/netdata/start/Launcher.java")
-run_tool("${jdk}/bin/javac" --release 17 --add-modules jdk.attach -d "${bundle}/install/attach"
-         "${source}/NetdataAttach.java" "${source}/launcher/org/netdata/start/Eligibility.java")
+         "${source}/launcher/org/netdata/start/Launcher.java"
+         "${source}/launcher/org/netdata/start/Memory.java")
+# The Attach client runs only on the bundled runtime. The exported package has the commands of jcmd.
+run_tool("${jdk}/bin/javac" --add-modules jdk.attach --add-exports jdk.attach/sun.tools.attach=ALL-UNNAMED
+         -d "${bundle}/install/attach" "${source}/NetdataAttach.java"
+         "${source}/launcher/org/netdata/start/Eligibility.java"
+         "${source}/launcher/org/netdata/start/Memory.java")
 run_tool("${jdk}/bin/jlink" --add-modules jdk.attach --strip-debug --no-header-files
          --no-man-pages --output "${bundle}/install/runtime")
 run_tool("${CMAKE_COMMAND}" -E env "JAVA_HOME=${jdk}" "MAVEN_SKIP_RC=1" "MAVEN_OPTS="

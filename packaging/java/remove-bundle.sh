@@ -30,7 +30,9 @@ keep_launcher() {
 if keep_launcher; then
   echo >&2 "Kept ${launcher}."
   echo >&2 "Processes with the launch option of Netdata cannot start a JVM without it."
-  echo >&2 "Remove the option from their services, restart them and delete the file."
+  echo >&2 "Remove the option from their services, restart them and delete the file. Services with the option:"
+  echo >&2 "  ls /etc/systemd/system/*.d/netdata-java.conf"
+  echo >&2 "Start scripts can have it, too."
   rm -f "${script}"
   exit 0
 fi

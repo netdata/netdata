@@ -54,7 +54,7 @@ func TestBadPoolSnapshotPreservesHTTP(t *testing.T) {
 			require.Len(t, rows, 1)
 			assert.NotNil(t, rows[0].Interval)
 			assert.Empty(t, rows[0].PoolSamples)
-			assert.Contains(t, s.Snapshot(now, maxAge)[0].Pools, "Invalid")
+			assert.Contains(t, s.Snapshot(now, maxAge)[0].Pools, "invalid")
 		})
 	}
 }
@@ -91,7 +91,7 @@ func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
 	s := admittedStore()
 	_, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
-	assert.Contains(t, s.Snapshot(observed, maxAge)[0].Pools, "pool limit reached")
+	assert.Contains(t, s.Snapshot(observed, maxAge)[0].Pools, "more are not monitored")
 	assert.Len(t, s.Collect(observed, maxAge)[0].PoolSamples, 16)
 	// A second loader cannot expand the per-JVM budget.
 	addPool(scope, template, 16)
@@ -138,5 +138,5 @@ func TestAllStatusCodesFitOneJobExport(t *testing.T) {
 	result, err := s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	assert.Equal(t, Result{Accepted: 1067}, result)
-	assert.Contains(t, s.Snapshot(observed, maxAge)[0].HTTP, "7014 requests, 1400 5xx, 14 unclassified")
+	assert.Contains(t, s.Snapshot(observed, maxAge)[0].HTTP, "7014 requests, 1400 server errors, 14 without a status code, since")
 }

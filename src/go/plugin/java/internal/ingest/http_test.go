@@ -78,8 +78,8 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	assert.Equal(t, httpTotals{Requests: 2, Errors: 2}, got.httpTotals)
 	assert.Nil(t, got.Duration)
 	status := s.Snapshot(now, maxAge)[0].HTTP
-	assert.Contains(t, status, "unverified source excluded")
-	assert.Contains(t, status, "partial duration omitted")
+	assert.Contains(t, status, "other HTTP servers are not counted")
+	assert.Contains(t, status, "without response times")
 
 	// A missing classification still contributes a request. Unchanged
 	// Servlet history no longer affects timing.

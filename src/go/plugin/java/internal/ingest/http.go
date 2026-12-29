@@ -43,6 +43,12 @@ var bounds = [...]float64{.005, .01, .025, .05, .075, .1, .25, .5, .75, 1, 2.5, 
 // DurationBounds returns the finite upper bounds of the server duration histogram in seconds.
 func DurationBounds() []float64 { return slices.Clone(bounds[:]) }
 
+const (
+	// reasonStarting stands for the first data of a series, which has nothing to compare with.
+	reasonStarting     = "Starting"
+	reasonInconsistent = "Skipped inconsistent data"
+)
+
 // stream identifies one source histogram.
 type stream struct {
 	servlet bool
@@ -96,7 +102,8 @@ type httpExport struct {
 }
 
 type httpState struct {
-	last   httpExport
+	last httpExport
+	// reason is a text for users.
 	reason string
 }
 
@@ -201,13 +208,13 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 	result.Rejected += e.unverifiedRows
 	if e.rows == 0 {
 		if e.unverifiedRows != 0 {
-			s.reason = "Unverified HTTP source"
+			s.reason = "The HTTP server is not supported"
 		}
 		return nil
 	}
 	if e.invalid || e.stamp <= s.last.stamp {
 		result.Rejected += e.rows
-		s.reason = "Invalid, late or duplicate HTTP export"
+		s.reason = "Skipped invalid data"
 		return nil
 	}
 	next, reason, ok := e.compare(s.last)
@@ -219,7 +226,7 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 	result.Accepted += e.rows
 	s.last = e
 	if e.unverifiedRows != 0 {
-		reason += " (unverified source excluded)"
+		reason += ", other HTTP servers are not counted"
 	}
 	s.reason = reason
 	return next
@@ -229,11 +236,11 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 // ok distinguishes a new baseline from an export to reject.
 func (e httpExport) compare(old httpExport) (interval *Interval, reason string, ok bool) {
 	if old.stamp == 0 {
-		return nil, "Baseline only", true
+		return nil, reasonStarting, true
 	}
 	for k := range old.points {
 		if _, ok := e.points[k]; !ok {
-			return nil, "Missing HTTP stream", false
+			return nil, reasonInconsistent, false
 		}
 	}
 	var growth httpGrowth
@@ -242,7 +249,7 @@ func (e httpExport) compare(old httpExport) (interval *Interval, reason string, 
 		prev, exists := old.points[k]
 		restarted := exists && p.start != prev.start
 		if restarted && p.start <= old.stamp {
-			return nil, "Overlapping HTTP epochs", false
+			return nil, reasonInconsistent, false
 		}
 		// A newly appearing status can be counted from zero only when its
 		// handle was created since the previous complete export.
@@ -255,14 +262,14 @@ func (e httpExport) compare(old httpExport) (interval *Interval, reason string, 
 		}
 	}
 	if reset {
-		return nil, "Changed HTTP history, baseline only", true
+		return nil, reasonStarting, true
 	}
 	if math.IsInf(growth.sum, 0) {
-		return nil, "Invalid HTTP duration sum", false
+		return nil, reasonInconsistent, false
 	}
 	elapsed := time.Duration(e.stamp - old.stamp)
 	if elapsed >= exportWindow || elapsed < time.Second/2 {
-		return nil, "Irregular HTTP interval, baseline only", true
+		return nil, "Skipped a second without regular data", true
 	}
 	interval, reason = growth.interval(e.stamp)
 	return interval, reason, true
@@ -280,11 +287,11 @@ type httpGrowth struct {
 // add returns a reason when the stream went backwards.
 func (g *httpGrowth) add(k stream, p, prev cumulative) (reason string) {
 	if p.count < prev.count || p.sum < prev.sum || p.count == prev.count && p.sum != prev.sum {
-		return "Regressing HTTP counter"
+		return reasonInconsistent
 	}
 	for i, count := range p.buckets {
 		if count < prev.buckets[i] {
-			return "Regressing HTTP bucket"
+			return reasonInconsistent
 		}
 		g.buckets[i] += count - prev.buckets[i]
 	}
@@ -300,12 +307,9 @@ func (g *httpGrowth) interval(stamp uint64) (interval *Interval, reason string) 
 		stamp:      stamp,
 	}
 	reason = "Collecting"
-	if g.totals.Unclassified != 0 {
-		reason += " (incomplete status)"
-	}
 	if g.servlet {
 		// A Servlet observation may have missed time before live attach.
-		return interval, reason + " (partial duration omitted)"
+		return interval, reason + ", without response times"
 	}
 	interval.Duration = g.histogram()
 	return interval, reason
@@ -332,14 +336,18 @@ func (s *httpState) status(now time.Time, maxAge time.Duration) string {
 	status := s.reason
 	if s.last.stamp == 0 {
 		if status == "" {
-			return "Not observed"
+			return "No requests yet"
 		}
 		return status
 	}
 	if !current(s.last.stamp, now, maxAge) {
-		status = "Stale HTTP data"
+		status = "No current data"
 	}
 	t := s.last.total
-	return fmt.Sprintf("%s · %d requests, %d 5xx, %d unclassified since %s", status,
-		t.Requests, t.Errors, t.Unclassified, time.Unix(0, int64(s.last.oldestStart)).UTC().Format(time.RFC3339Nano))
+	unclassified := ""
+	if t.Unclassified != 0 {
+		unclassified = fmt.Sprintf(", %d without a status code,", t.Unclassified)
+	}
+	return fmt.Sprintf("%s · %d requests, %d server errors%s since %s", status,
+		t.Requests, t.Errors, unclassified, time.Unix(0, int64(s.last.oldestStart)).UTC().Format("2006-01-02 15:04 UTC"))
 }

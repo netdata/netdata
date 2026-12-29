@@ -44,7 +44,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 		protocol.Unknown: {
 			first:  protocol.Unknown,
 			detail: "detail of the helper",
-			second: statusWaitingForData,
+			second: protocol.Unknown,
 			loads:  1,
 		},
 		protocol.Blocked: {
@@ -61,22 +61,21 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			_, withdraw := register(t, h, checkout, LoadRuntime)
 			row := waitForStatus(t, h, test.first)
 			want := javafunc.Application{
-				Name:       fakehost.Application,
-				Job:        "checkout@checkout",
-				Service:    fakehost.Application,
-				JAR:        fakehost.JAR,
-				Instance:   fakehost.Instance,
-				PID:        f.JVM.PID,
-				Status:     test.first,
-				HTTP:       "Not observed",
-				Pools:      "Not observed",
-				LastSample: "Never",
-				Restart:    outcome != protocol.Blocked,
-				Detail:     test.detail,
+				Name:     fakehost.Application,
+				Owner:    "checkout.service",
+				JAR:      fakehost.JAR,
+				Instance: fakehost.Instance,
+				PID:      f.JVM.PID,
+				Status:   test.first,
+				HTTP:     row.HTTP,
+				Pools:    row.Pools,
+				Detail:   test.detail,
 			}
 			assert.Equal(t, want, row)
+			assert.Equal(t, outcome != protocol.Blocked, mayBeLoaded(t, h, row))
 			withdraw()
-			want.Status, want.Detail, want.Job = statusNotMonitored, `no job for checkout@checkout, held by ""`, ""
+			want.Status, want.Detail = statusNotMonitored, `no job for checkout@checkout, held by ""`
+			want.HTTP, want.Pools = "", ""
 			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
 
 			register(t, h, checkout, LoadRuntime)
@@ -102,11 +101,11 @@ func TestStartupChecksEveryJVM(t *testing.T) {
 	start(t, h)
 	second := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 	_, withdraw := register(t, h, checkout, LoadStartup)
-	require.Contains(t, waitForStatus(t, h, statusRestart).Detail, "systemctl edit checkout.service")
+	require.Contains(t, waitForStatus(t, h, statusNoOption).Detail, "systemctl restart checkout.service")
 	f.Proc.Add(second)
 	h.refresh(t.Context())
 	// The answer for the second JVM decides about the first one, too.
-	waitForStatuses(t, h, statusRestart, statusRestart)
+	waitForStatuses(t, h, statusNoOption, statusNoOption)
 	withdraw()
 
 	f.CheckOutcome = protocol.Blocked
@@ -157,7 +156,7 @@ func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 				assert.ElementsMatch(t, instances, reg.ingress.Instances())
 				h.mu.Unlock()
 				for i, row := range rows {
-					assert.Equal(t, i == loadedByHelper || i == withOption, row.Restart, i)
+					assert.Equal(t, i == loadedByHelper || i == withOption, mayBeLoaded(t, h, row), i)
 				}
 				// Only the JVM without the agent needs the helper.
 				for _, req := range append(f.Attached(), f.Checked()...) {
@@ -450,7 +449,7 @@ func TestJobChangesAdmissionsWithoutReloading(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, export())
 	h.refresh(t.Context())
 	require.Equal(t, http.StatusForbidden, export())
-	require.True(t, waitForStatus(t, h, statusNotMonitored).Restart)
+	require.True(t, mayBeLoaded(t, h, waitForStatus(t, h, statusNotMonitored)))
 	require.Empty(t, never.Collect().Exports)
 	withdraw()
 
@@ -549,10 +548,10 @@ func (c brokenContext) Err() error {
 // Jobs come and go while lists, loads and exports are running.
 func TestConcurrentLifetimes(t *testing.T) {
 	f, h := newHost(t)
-	h.sys.Interval = time.Millisecond
 	orders := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "orders.jar")
 	f.Proc.Add(orders)
 	start(t, h)
+	keepListing(t, h)
 	body := fakehost.EncodeExport(t, readExport(t))
 	stop := make(chan struct{})
 	var others sync.WaitGroup

@@ -76,6 +76,7 @@ jobs:
           test -s "$bundle/netdata-javaagent-extension.jar"
           test -s "$bundle/attach/NetdataAttach.class"
           test -s "$bundle/attach/org/netdata/start/Eligibility.class"
+          test -s "$bundle/attach/org/netdata/start/Memory.class"
           test -s "$bundle/netdata-java-start.jar"
           test -x "$bundle/remove.sh"
           grep -qxF 'JDK_JAVA_OPTIONS=-javaagent:/opt/netdata/usr/share/netdata/java/netdata-java-start.jar' "$bundle/start.env"
@@ -97,7 +98,7 @@ jobs:
           test "${#jdk[@]}" -eq 1
           deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
           classes="$bundle/launcher:$bundle/install/attach:$bundle/extension-build/classes:$deps"
-          "${jdk[0]}/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
+          "${jdk[0]}/bin/javac" --add-modules jdk.attach -cp "$classes" \
             -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest

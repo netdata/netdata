@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,10 +35,18 @@ var ErrStopped = errors.New("Java monitoring has stopped after an internal error
 type System struct {
 	ProcDir   string
 	MarkerDir string
-	Now       func() time.Time
-	// Interval separates two lists, and two attempts to open a failed receiver.
+	// UnitDir has the units that the user has added or changed.
+	UnitDir string
+	Now     func() time.Time
+	// Interval is the longest time between two lists. It also separates two attempts to
+	// open a failed receiver.
 	Interval time.Duration
-	Listen   func(network, address string) (net.Listener, error)
+	// LookInterval separates two looks for changes, and two lists that nobody has
+	// requested.
+	LookInterval time.Duration
+	// ListPause separates two lists in any case.
+	ListPause time.Duration
+	Listen    func(network, address string) (net.Listener, error)
 	// NewPeerLookup fails when the kernel cannot name the owner of a connection.
 	NewPeerLookup func() (peercred.Lookup, error)
 	// Attach loads the agent into one JVM.
@@ -50,8 +60,11 @@ func LocalSystem() System {
 	return System{
 		ProcDir:       procfs.Root,
 		MarkerDir:     marker.Dir,
+		UnitDir:       unitDir,
 		Now:           time.Now,
 		Interval:      time.Minute,
+		LookInterval:  5 * time.Second,
+		ListPause:     time.Second,
 		Listen:        listenReserved,
 		NewPeerLookup: peercred.New,
 		Attach:        attachWithHelper,
@@ -62,8 +75,9 @@ func LocalSystem() System {
 // Discovery offers one job for each application. The host part calls it, never the
 // other way round.
 type Discovery interface {
-	// Listed takes every complete list. No JVM is loaded before it returns.
-	Listed([]jvm.Process)
+	// Listed takes every complete list. No JVM is loaded before it returns. It returns
+	// the time until another list can change the jobs, or 0.
+	Listed([]jvm.Process) time.Duration
 	// WhyNoJob tells why an application has no running job, and what to do about it.
 	// The holder is another application whose running job has the same name, if any.
 	WhyNoJob(app, holder jvm.Application) string
@@ -119,6 +133,8 @@ type Host struct {
 	receiverErr error
 	// crowded has the time of the last connection of an account that found no room.
 	crowded map[uint32]time.Time
+	// failures has the last failed start of the job of an application.
+	failures map[jvm.Application]failure
 	// adopted has the JVMs that proved their agent since the last list began.
 	adopted map[procfs.ID]struct{}
 	// unproven delays accounts whose process has no agent, although it exports.
@@ -140,6 +156,7 @@ func New(sys System, discovery Discovery) *Host {
 		registrations: make(map[jvm.Application]*Registration),
 		listErr:       errNotListed,
 		crowded:       make(map[uint32]time.Time),
+		failures:      make(map[jvm.Application]failure),
 		adopted:       make(map[procfs.ID]struct{}),
 		unproven:      make(map[uint32]pause),
 		decoding:      make(chan struct{}, maxDecoding),
@@ -154,20 +171,54 @@ func (h *Host) Run(ctx context.Context) {
 			close(h.stopped)
 		}
 	}()
-	nextList := time.NewTimer(0)
-	defer nextList.Stop()
+	for ctx.Err() == nil {
+		begin, seen := time.Now(), h.look()
+		due := h.refresh(ctx)
+		h.waitForList(ctx, begin, seen, due)
+	}
+}
+
+// look returns what makes a new list necessary when it changes: the Java processes, and
+// the files that add the launch option to services.
+func (h *Host) look() []string {
+	seen := optionFiles(h.sys.UnitDir)
+	for _, pid := range jvm.PIDs(h.sys.ProcDir) {
+		seen = append(seen, strconv.Itoa(pid))
+	}
+	return seen
+}
+
+// waitForList returns when the next list is due: after a request, when a look differs
+// from the one before the last list, or when that list is due to change by itself.
+// Lists take less than a tenth of the time, also when applications start all the time.
+func (h *Host) waitForList(ctx context.Context, begin time.Time, seen []string, due time.Duration) {
+	// Any account can start and end Java processes.
+	rest := 9 * time.Since(begin)
+	next := time.After(max(due, h.sys.LookInterval, rest))
+	looks := time.NewTicker(max(h.sys.LookInterval, rest))
+	defer looks.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(max(h.sys.ListPause, rest)):
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-h.listNow:
-		case <-nextList.C:
+			return
+		case <-next:
+			return
+		case <-looks.C:
+			if !slices.Equal(seen, h.look()) {
+				return
+			}
 		}
-		h.refresh(ctx)
-		nextList.Reset(h.sys.Interval)
 	}
 }
 
+// requestList asks for a list as soon as possible.
 func (h *Host) requestList() { signal(h.listNow) }
 
 // signal leaves one message in a channel with room for one.

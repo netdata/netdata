@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
@@ -14,8 +15,14 @@ import (
 
 // refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
 // helper. A failed list ends only the admissions of JVMs that have exited, so exports
-// of the others are still accepted.
-func (h *Host) refresh(ctx context.Context) {
+// of the others are still accepted. It returns when the next list is due.
+func (h *Host) refresh(ctx context.Context) time.Duration {
+	due := h.sys.Interval
+	options := optionReader{
+		dir: h.sys.UnitDir,
+		now: h.sys.Now(),
+	}
+	defer h.report()
 	h.tasks.Lock()
 	defer h.tasks.Unlock()
 	h.mu.Lock()
@@ -23,25 +30,35 @@ func (h *Host) refresh(ctx context.Context) {
 	h.mu.Unlock()
 	listed, marked, err := h.list(ctx)
 	if ctx.Err() != nil {
-		return
+		return due
 	}
 	h.forgetExited()
 	if err != nil {
 		h.pending = nil
 		h.setListError(err)
-		return
+		return due
 	}
 	targets := make([]*target, 0, len(listed))
 	for _, p := range listed {
-		targets = append(targets, &target{
+		t := &target{
 			Process: p,
 			marked:  slices.Contains(marked, p.ID),
 			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
-		})
+		}
+		if !t.agent.Running {
+			t.option = options.read(p)
+		}
+		if p.Reason == jvm.ReasonStarting {
+			due = min(due, jvm.StartupAge-p.Age)
+		}
+		targets = append(targets, t)
 	}
-	h.discovery.Listed(listed)
+	if wait := h.discovery.Listed(listed); wait > 0 {
+		due = min(due, wait)
+	}
 	h.commit(targets, marked)
 	signal(h.queued)
+	return due
 }
 
 // list returns the JVMs, and the processes that may have the agent.
@@ -91,6 +108,10 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 		h.targets[id] = t
 		targets = append(targets, t)
 	}
+	for _, reg := range h.registrations {
+		// After a failed list, the targets still contain JVMs that have exited.
+		maps.DeleteFunc(reg.reported, func(id procfs.ID, _ string) bool { return h.targets[id] == nil })
+	}
 	h.listErr = nil
 	h.full = len(marked) >= maxProducers
 
@@ -110,7 +131,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.pending = nil
 	for _, t := range targets {
 		a := h.assess(t)
-		if a.wanted {
+		if a.wanted != nothing {
 			h.pending = append(h.pending, t.Process)
 		}
 		if a.collects && !t.missing {
@@ -140,6 +161,7 @@ func (h *Host) forgetExited() {
 	var known []procfs.ID
 	for _, reg := range h.registrations {
 		known = slices.AppendSeq(known, maps.Keys(reg.tried))
+		known = slices.AppendSeq(known, maps.Keys(reg.checked))
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
 			known = append(known, id)
@@ -152,6 +174,7 @@ func (h *Host) forgetExited() {
 	for _, reg := range h.registrations {
 		for _, id := range exited {
 			delete(reg.tried, id)
+			delete(reg.checked, id)
 			reg.revoke(id.String())
 		}
 	}

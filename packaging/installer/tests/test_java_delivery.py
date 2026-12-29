@@ -21,7 +21,7 @@ JOB_CONFIG = Path('usr/lib/netdata/conf.d/java/java.conf')
 RULE_CONFIG = Path('usr/lib/netdata/conf.d/java/sd/jvm.conf')
 LAUNCHER = 'netdata-java-start.jar'
 BUNDLE_FILES = ('runtime/bin/java', 'attach/NetdataAttach.class', 'attach/org/netdata/start/Eligibility.class',
-                'opentelemetry-javaagent.jar',
+                'attach/org/netdata/start/Memory.class', 'opentelemetry-javaagent.jar',
                 'opentelemetry-javaagent.LICENSE', 'opentelemetry-javaagent.properties',
                 'netdata-javaagent-extension.jar', LAUNCHER, 'VERSIONS', 'remove.sh', 'start.env')
 SUDO = [] if os.geteuid() == 0 else ['sudo', '-n']

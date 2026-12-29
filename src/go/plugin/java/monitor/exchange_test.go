@@ -55,6 +55,7 @@ func TestExchange(t *testing.T) {
 		"contact denied":        {words: contacted, deny: contactStage, want: withdrawn},
 		"contact undelivered":   {words: contacted, undelivered: contactStage, want: stopped},
 		"unsupported runtime":   {words: "CONTACT\nJDK\n", granted: contacted, want: jvmRefused},
+		"too little memory":     {words: "CONTACT\nM30\n", granted: contacted, want: result(protocol.Blocked, protocol.RefusalDetail("m30"))},
 		"existing SDK":          {words: "CONTACT\nCONFIG\n", granted: contacted, want: configRefused},
 		"stopped after contact": {words: contacted, granted: contacted, want: stopped},
 		"withdrawn before load": {words: loading, deny: loadStage, granted: contacted, want: withdrawn},
@@ -88,6 +89,7 @@ func TestReadCheck(t *testing.T) {
 	for words, want := range map[string]protocol.Result{
 		"READY\n":        result(protocol.Ready, ""),
 		"OPTIONS\n":      result(protocol.Blocked, protocol.RefusalDetail("options")),
+		"H30\n":          result(protocol.Blocked, protocol.RefusalDetail("h30")),
 		"HIDDEN\n":       result(protocol.Blocked, protocol.RefusalDetail("hidden")),
 		"BLOCKED\n":      result(protocol.Blocked, protocol.RefusalDetail("")),
 		"READY secret\n": result(protocol.Blocked, protocol.RefusalDetail("")),

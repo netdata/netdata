@@ -137,6 +137,33 @@ func TestWhichJVMsGetATarget(t *testing.T) {
 	require.Equal(t, []string{"young"}, waiting(a))
 }
 
+func TestListedAsksForTheNextList(t *testing.T) {
+	old := java(alice, "old", time.Hour)
+	tests := map[string]struct {
+		listed []jvm.Process
+		want   time.Duration
+	}{
+		"nothing":               {},
+		"only old applications": {listed: []jvm.Process{old}},
+		"young application":     {listed: []jvm.Process{old, java(alice, "orders", minAge-20*time.Second)}, want: 20 * time.Second},
+		"the oldest JVM counts": {
+			listed: []jvm.Process{java(alice, "orders", time.Second), java(alice, "orders", minAge-5*time.Second)},
+			want:   5 * time.Second,
+		},
+		"the next application counts": {
+			listed: []jvm.Process{java(alice, "orders", time.Second), java(alice, "billing", minAge-5*time.Second)},
+			want:   5 * time.Second,
+		},
+		"young JVM of an old application": {listed: []jvm.Process{old, java(alice, "old", time.Second)}},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			a, _ := newTestApplications()
+			require.Equal(t, test.want, a.Listed(test.listed))
+		})
+	}
+}
+
 func waiting(a *Applications) []string {
 	var names []string
 	for app := range a.waiting {

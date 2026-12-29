@@ -16,8 +16,8 @@ const maxCgroups = 64 << 10
 
 const serviceSuffix = ".service"
 
-// readUnit returns the systemd unit file of the service that runs the process, or an
-// empty string outside a service.
+// readUnit returns the systemd service that runs the process, or an empty string
+// outside a service.
 func readUnit(procRoot string, pid int) (string, error) {
 	data, err := procfs.ReadBounded(procfs.Path(procRoot, pid, "cgroup"), maxCgroups)
 	if err != nil {
@@ -45,14 +45,18 @@ func parseUnit(cgroups string) string {
 			}
 			// systemd puts an underscore in front of units that look like a file of
 			// the kernel, such as memory.service.
-			unit = strings.TrimPrefix(unit, "_")
-			if template, _, ok := strings.Cut(unit, "@"); ok {
-				unit = template + "@"
-			}
-			return unit + serviceSuffix
+			return strings.TrimPrefix(unit, "_") + serviceSuffix
 		}
 	}
 	return ""
+}
+
+// unitFile leaves out the instance of a service from a template.
+func unitFile(unit string) string {
+	if template, _, ok := strings.Cut(unit, "@"); ok {
+		return template + "@" + serviceSuffix
+	}
+	return unit
 }
 
 // serviceName returns the unit file without what is the same for every service.

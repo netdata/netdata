@@ -175,24 +175,24 @@ func (s *poolState) update(e poolExport, result *Result) []Pool {
 	}
 	if e.invalid || e.stamp <= s.stamp {
 		result.Rejected += e.rows
-		s.reason = "Invalid, late or incomplete pool export"
+		s.reason = "Skipped invalid data"
 		return nil
 	}
 	result.Accepted += e.rows
 	s.stamp = e.stamp
-	s.reason = fmt.Sprintf("%d observed", len(samples))
+	s.reason = fmt.Sprintf("Collecting · pools: %d", len(samples))
 	if e.overflow {
-		s.reason += " (pool limit reached)"
+		s.reason += ", more are not monitored"
 	}
 	return samples
 }
 
 func (s *poolState) status(now time.Time, maxAge time.Duration) string {
 	if s.stamp != 0 && !current(s.stamp, now, maxAge) {
-		return "Stale pool data"
+		return "No current data"
 	}
 	if s.reason == "" {
-		return "Not observed"
+		return "No pools yet"
 	}
 	return s.reason
 }

@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ const (
 )
 
 // ReasonStarting is the only Reason that ends without a restart of the JVM.
-const ReasonStarting = "Waiting for JVM startup"
+const ReasonStarting = "The JVM has just started. Netdata examines it when it has been running for 10 seconds."
 
 const (
 	// Unrelated processes can greatly outnumber JVMs, so procfs is read in batches.
@@ -44,7 +45,7 @@ const (
 
 // The launcher needs time to open the application JAR before the only load attempt.
 // Age does not imply that the application is idle.
-const startupAge = 10 * time.Second
+const StartupAge = 10 * time.Second
 
 // tick is the unit of start times. Linux x86-64 reports them in USER_HZ.
 const tick = time.Second / 100
@@ -66,6 +67,8 @@ type Process struct {
 	// Unit is the systemd unit file of the service. All instances of a template share
 	// it. It is empty outside a service.
 	Unit string
+	// RunningUnit is the service itself, with its instance.
+	RunningUnit string
 	// Age is how long the process has been running. It is 0 when that is not known.
 	Age time.Duration
 	// Monitorable is set when Netdata could monitor the application, now or after a
@@ -149,6 +152,30 @@ func Walk(ctx context.Context, procRoot string, visit func(Process) error) error
 	}
 }
 
+// PIDs returns the processes that are called java. It is much cheaper than a list, and
+// shows when a new list would differ.
+func PIDs(procRoot string) []int {
+	dir, err := os.Open(procRoot)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	names, _ := dir.Readdirnames(-1)
+	var pids []int
+	for _, name := range names {
+		if pid, err := strconv.Atoi(name); err == nil && isJava(procRoot, pid) {
+			pids = append(pids, pid)
+		}
+	}
+	slices.Sort(pids)
+	return pids
+}
+
+func isJava(procRoot string, pid int) bool {
+	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
+	return err == nil && strings.TrimSpace(string(comm)) == "java"
+}
+
 // Inspect returns nil for processes other than application JVMs.
 func Inspect(procRoot string, pid int) (*Process, error) {
 	own, err := ownNamespaces(procRoot)
@@ -159,11 +186,7 @@ func Inspect(procRoot string, pid int) (*Process, error) {
 }
 
 func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (*Process, error) {
-	comm, err := os.ReadFile(procfs.Path(procRoot, pid, "comm"))
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(string(comm)) != "java" {
+	if !isJava(procRoot, pid) {
 		return nil, nil
 	}
 	cmdline, cmdlineErr := procfs.ReadBounded(procfs.Path(procRoot, pid, "cmdline"), maxCmdline)
@@ -186,10 +209,11 @@ func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (
 		user: userNamespace(procfs.Path(procRoot, pid, "")),
 	}
 	launch := parseLaunch(cmdline)
-	unit, err := readUnit(procRoot, pid)
+	runningUnit, err := readUnit(procRoot, pid)
 	if err != nil {
 		return nil, err
 	}
+	unit := unitFile(runningUnit)
 	application, err := identify(status.UID, launch.jar, unit, accounts)
 	if err != nil {
 		return nil, err
@@ -212,6 +236,7 @@ func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (
 		JAR:            launch.jar,
 		Application:    application,
 		Unit:           unit,
+		RunningUnit:    runningUnit,
 		Age:            age(procRoot, start),
 		Monitorable:    ownerRefusal == "" && application.Name != "",
 		AttachDisabled: launch.attachDisabled,
@@ -221,7 +246,7 @@ func inspect(procRoot string, pid int, own namespaces, accounts *accountNames) (
 		p.Reason = ownerRefusal
 	case launch.refusal != "":
 		p.Reason = launch.refusal
-	case p.Age < startupAge:
+	case p.Age < StartupAge:
 		p.Reason = ReasonStarting
 	default:
 		p.Eligible = true

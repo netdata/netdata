@@ -12,7 +12,7 @@ import (
 // The holder is another application whose running job has the same name, if any.
 func (a *Applications) WhyNoJob(app, holder jvm.Application) string {
 	a.mu.Lock()
-	obstacle, off := a.waiting[app], len(a.pipelines) == 0
+	obstacle, off, creating := a.waiting[app], len(a.pipelines) == 0, a.creating(app)
 	a.mu.Unlock()
 	if holder == (jvm.Application{}) {
 		holder = obstacle.holder
@@ -24,6 +24,8 @@ func (a *Applications) WhyNoJob(app, holder jvm.Application) string {
 	case off:
 		return "No running job, because the service discovery jvm is off. " +
 			"To monitor the application, enable the discovery or " + addJob(app)
+	case creating:
+		return fmt.Sprintf("Netdata creates the job %s now. This takes a few seconds.", app.JobName())
 	case obstacle.kind == tooYoung:
 		return fmt.Sprintf("Netdata creates the job %s when the application has been running for a minute.",
 			app.JobName())
@@ -34,6 +36,13 @@ func (a *Applications) WhyNoJob(app, holder jvm.Application) string {
 		return fmt.Sprintf("No running job. If the job %s exists, enable or restart it. Otherwise %s",
 			app.JobName(), addJob(app))
 	}
+}
+
+// creating reports whether the job can still be on its way. The caller holds mu.
+func (a *Applications) creating(app jvm.Application) bool {
+	known := a.known[app]
+	now := a.now()
+	return known != nil && (now.Sub(known.since) < creation || now.Sub(a.followed) < creation)
 }
 
 // addJob describes the job completely. Users copy the values, so a backslash in the
