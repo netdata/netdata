@@ -161,7 +161,7 @@ public final class Launcher {
      */
     static boolean hasMemory(Path proc, Path cgroups, long maximumHeap) {
         try {
-            if (availableMemory(proc) < MINIMUM_FREE) return false;
+            if (availableMemory(proc) - maximumHeap < MINIMUM_FREE) return false;
             String groups = read(proc.resolve("self/cgroup"));
             if (!groups.startsWith("0::/") || groups.length() == 4) return false;
             for (Path group = cgroups.resolve(groups.substring(4)); ; group = group.getParent()) {

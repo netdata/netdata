@@ -337,9 +337,10 @@ public final class LauncherTest {
     }
 
     private static void testMemory(Path root) throws IOException {
-        String host = "MemAvailable:   98304 kB\n";
+        // 256 MiB of heap and 96 MiB for the agent.
+        String host = "MemAvailable:   360448 kB\n";
         String service = "0::/system.slice/shop.service\n";
-        // 256 MiB of heap, 96 MiB for the agent and 1 MiB in use.
+        // In addition, 1 MiB is in use.
         String limit = String.valueOf(353 << 20);
         String enough = " " + (1 << 20);
         String tooMuch = " " + ((1 << 20) + 1);
@@ -357,7 +358,7 @@ public final class LauncherTest {
         // The namespace of a service hides the limits above, whatever its root says.
         testMemory(root, false, host, "0::/\n", none, none);
         testMemory(root, false, host, "0::/\n", none, none, none);
-        testMemory(root, false, "MemAvailable:   98303 kB\n", service, none, none);
+        testMemory(root, false, "MemAvailable:   360447 kB\n", service, none, none);
         testMemory(root, false, "", service, none, none);
         testMemory(root, false, host, service, "1 max", none);
         testMemory(root, false, host, service, "max 1", none);
