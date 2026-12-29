@@ -643,7 +643,7 @@ static bool stream_parent_connect_to_one_unsafe(
     // fetch stream info for all of them and put them in the array
     size_t count = 0, skipped_but_useful = 0, skipped_not_useful = 0, potential = 0;
     for (STREAM_PARENT *d = host->stream.snd.parents.all; d && count < size ; d = d->next) {
-        if (nd_thread_signaled_to_cancel()) {
+        if (nd_thread_signaled_to_cancel() || stream_connector_is_signaled_to_stop(host->sender)) {
             sender_sock->error = ND_SOCK_ERR_THREAD_CANCELLED;
             goto cleanup;
         }
@@ -903,7 +903,7 @@ static bool stream_parent_connect_to_one_unsafe(
         if(d->postpone_until_ut > now_ut)
             continue;
 
-        if(nd_thread_signaled_to_cancel()) {
+        if(nd_thread_signaled_to_cancel() || stream_connector_is_signaled_to_stop(host->sender)) {
             sender_sock->error = ND_SOCK_ERR_THREAD_CANCELLED;
             __atomic_store_n(&host->stream.snd.status.reason, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP, __ATOMIC_RELAXED);
             pulse_host_status(host, PULSE_HOST_STATUS_SND_OFFLINE, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
