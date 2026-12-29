@@ -49,15 +49,15 @@ var applicationColumns = []applicationColumn{
 	},
 	textColumn("Status", "Whether Netdata monitors this process", true,
 		func(a Application) string { return a.Status }),
+	// Without the full width, all visible columns fit next to the filters on common screens.
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "Details",
-			Tooltip:   "What Netdata waits for, or what to do",
-			Type:      funcapi.FieldTypeString,
-			Visible:   true,
-			FullWidth: true,
-			Wrap:      true,
-			Filter:    funcapi.FieldFilterMultiselect,
+			Name:    "Details",
+			Tooltip: "What Netdata waits for, or what to do",
+			Type:    funcapi.FieldTypeString,
+			Visible: true,
+			Wrap:    true,
+			Filter:  funcapi.FieldFilterMultiselect,
 		},
 		value: func(a Application) any { return a.Detail },
 	},
