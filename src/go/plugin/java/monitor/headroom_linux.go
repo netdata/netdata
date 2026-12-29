@@ -3,7 +3,9 @@
 package monitor
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,7 +33,9 @@ func hasHeadroom(procRoot, cgroupRoot string, pid int) bool {
 			return false
 		}
 	}
-	return true
+	// Only the root of a namespace has limits.
+	_, err := os.Stat(filepath.Join(cgroupRoot, "memory.max"))
+	return errors.Is(err, os.ErrNotExist) || cgroupHasHeadroom(cgroupRoot)
 }
 
 func hostHasHeadroom(procRoot string) bool {
@@ -64,22 +68,33 @@ func cgroupPath(procRoot string, pid int) (string, bool) {
 }
 
 func cgroupHasHeadroom(dir string) bool {
-	data, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+	maximum, err := readMemory(dir, "memory.max")
 	if err != nil {
 		return false
 	}
-	maximum := strings.TrimSpace(string(data))
-	if maximum == "max" {
+	// Above this one, the kernel slows the process down until it hardly runs.
+	high, err := readMemory(dir, "memory.high")
+	if err != nil {
+		return false
+	}
+	limit := min(maximum, high)
+	if limit == unlimited {
 		return true
 	}
-	limit, err := strconv.ParseUint(maximum, 10, 64)
-	if err != nil {
-		return false
-	}
-	data, err = os.ReadFile(filepath.Join(dir, "memory.current"))
-	if err != nil {
-		return false
-	}
-	used, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	used, err := readMemory(dir, "memory.current")
 	return err == nil && used < limit && limit-used >= minimumFree
+}
+
+const unlimited = math.MaxUint64
+
+func readMemory(dir, name string) (uint64, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return 0, err
+	}
+	value := strings.TrimSpace(string(data))
+	if value == "max" {
+		return unlimited, nil
+	}
+	return strconv.ParseUint(value, 10, 64)
 }

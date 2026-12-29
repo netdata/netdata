@@ -81,7 +81,7 @@ func ValidJAR(name string) bool {
 
 func optionRefusal(option string) string {
 	switch {
-	case option == "-javaagent:"+BundledLauncher():
+	case isLaunchOption(option):
 		return ""
 	case strings.HasPrefix(option, "-javaagent:"),
 		strings.HasPrefix(option, "-agentlib:"),
@@ -95,6 +95,14 @@ func optionRefusal(option string) string {
 	default:
 		return unsupportedLaunch
 	}
+}
+
+// isLaunchOption compares only the name of the file, because the path can contain
+// links, and it must not make Netdata open a path that an application has chosen. The
+// launcher and the helper compare the files.
+func isLaunchOption(option string) bool {
+	path, ok := strings.CutPrefix(option, "-javaagent:")
+	return ok && filepath.Base(path) == filepath.Base(BundledLauncher())
 }
 
 // takesValue reports whether the Java launcher takes the next argument as the

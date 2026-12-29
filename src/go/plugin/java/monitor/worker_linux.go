@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -78,48 +79,47 @@ func restrictThread() error {
 }
 
 func runAttachWorker(input io.Reader, output io.Writer) error {
-	return runWorker(input, output, checkAttachable, []string{agentJar, agentExtension, agentProperties},
-		func(pid string) []string {
-			// Only the two one-word grants remain on stdin.
-			return []string{"attach", pid, bundlePath(agentJar), bundlePath(agentProperties)}
-		})
-}
-
-// runCheckWorker looks for everything that the JVM and systemd read because of the
-// launch option.
-func runCheckWorker(input io.Reader, output io.Writer) error {
-	return runWorker(input, output, checkTarget,
-		[]string{startFile, launcherJar, agentJar, agentExtension, agentProperties},
-		func(pid string) []string { return []string{"examine", pid, bundlePath(launcherJar)} })
-}
-
-// runWorker checks as the application user that the JVM can read the files of the
-// bundle, then replaces itself with the Java client.
-func runWorker(
-	input io.Reader,
-	output io.Writer,
-	checkTarget func(procRoot string, req protocol.Request) error,
-	files []string,
-	arguments func(pid string) []string,
-) error {
-	if err := checkPrivilegesDropped(); err != nil {
-		return err
-	}
-	req, err := readWorkerRequest(input, checkTarget)
+	req, err := readWorkerRequest(input, checkAttachable)
 	if err != nil {
 		return err
 	}
-	for _, name := range files {
-		if !visible(req.PID, bundlePath(name)) {
-			_, err := fmt.Fprintln(output, strings.ToUpper(protocol.RefusedHidden))
-			return err
-		}
+	pid := strconv.Itoa(req.PID)
+	if !sees(req.PID, agentJar, agentExtension, agentProperties) {
+		return refuse(output, protocol.RefusedHidden)
 	}
+	// Only the two one-word grants remain on stdin.
+	return runClient("attach", pid, bundlePath(agentJar), bundlePath(agentProperties))
+}
+
+// runCheckWorker looks for everything that systemd, the JVM and the launcher read
+// because of the launch option.
+func runCheckWorker(input io.Reader, output io.Writer) error {
+	req, err := readWorkerRequest(input, checkLaunchable)
+	if err != nil {
+		return err
+	}
+	if !sees(req.PID, startFile, launcherJar, agentJar, agentExtension, agentProperties) {
+		return refuse(output, protocol.RefusedHidden)
+	}
+	if !seesLimits(procfs.Root, req.PID) {
+		return refuse(output, protocol.RefusedLimits)
+	}
+	return runClient("examine", strconv.Itoa(req.PID), bundlePath(launcherJar))
+}
+
+// refuse gives the answer in place of the Java client.
+func refuse(output io.Writer, reason string) error {
+	_, err := fmt.Fprintln(output, strings.ToUpper(reason))
+	return err
+}
+
+// runClient replaces the worker with the Java client.
+func runClient(arguments ...string) error {
 	java := jvm.BundledJava()
 	return execSupervised(java, append([]string{
 		java, "-Xms16m", "-Xmx64m", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "--add-modules=jdk.attach",
 		"-cp", bundlePath(attachClientDir), attachClientClass,
-	}, arguments(strconv.Itoa(req.PID))...))
+	}, arguments...))
 }
 
 func checkPrivilegesDropped() error {
@@ -160,16 +160,46 @@ func checkPrivilegesDropped() error {
 	return nil
 }
 
+// readWorkerRequest also confirms that the worker has the identity of the application.
 func readWorkerRequest(
 	input io.Reader,
 	checkTarget func(procRoot string, req protocol.Request) error,
 ) (protocol.Request, error) {
+	if err := checkPrivilegesDropped(); err != nil {
+		return protocol.Request{}, err
+	}
 	req, err := readRequest(bufio.NewReaderSize(input, maxRequest))
 	if err != nil || validateRequest(req) != nil ||
 		req.UID != uint32(os.Getuid()) || req.GID != uint32(os.Getgid()) || checkTarget(procfs.Root, req) != nil {
 		return protocol.Request{}, errors.New("worker request refused")
 	}
 	return req, nil
+}
+
+// sees reports whether the target can read these files of the bundle.
+func sees(pid int, files ...string) bool {
+	return !slices.ContainsFunc(files, func(name string) bool { return !visible(pid, bundlePath(name)) })
+}
+
+// seesLimits reports whether the launcher can read the memory of the host and the
+// limits of its service. A service with a cgroup namespace of its own cannot.
+func seesLimits(procRoot string, pid int) bool {
+	group, ok := cgroupPath(procRoot, pid)
+	if !ok || group == "/" {
+		return false
+	}
+	for _, path := range []string{
+		filepath.Join(procfs.Root, "meminfo"),
+		filepath.Join(cgroupfsRoot, group, "memory.max"),
+	} {
+		// The service can have a procfs of its own, so the files are not the same.
+		file, err := os.Open(procfs.Path(procRoot, pid, filepath.Join("root", path)))
+		if err != nil {
+			return false
+		}
+		_ = file.Close()
+	}
+	return true
 }
 
 // visible reports whether the target opens the same regular file at this path.

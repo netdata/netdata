@@ -316,17 +316,22 @@ public final class LauncherTest {
         }
     }
 
-    /** One case has the memory of the host in KiB, the cgroups of the process and the limits of both groups. */
+    /**
+     * One case has the memory of the host in KiB, the cgroups of the process, and for both groups and the root
+     * memory.max, memory.high and memory.current.
+     */
     private static void testMemory(Path root, boolean enough, String host, String groups, String... limits)
             throws IOException {
         Path proc = Files.createTempDirectory(root, "proc");
         Path group = Files.createDirectories(proc.resolve("cgroups/system.slice/shop.service"));
         Files.writeString(proc.resolve("meminfo"), "MemTotal:  1 kB\n" + host);
         Files.writeString(Files.createDirectory(proc.resolve("self")).resolve("cgroup"), groups);
-        for (Path directory : new Path[] {group, group.getParent()}) {
-            String[] values = limits[directory == group ? 0 : 1].split(" ");
-            Files.writeString(directory.resolve("memory.max"), values[0] + "\n");
-            if (values.length > 1) Files.writeString(directory.resolve("memory.current"), values[1] + "\n");
+        for (String limit : limits) {
+            String[] values = limit.split(" ");
+            Files.writeString(group.resolve("memory.max"), values[0] + "\n");
+            if (values.length > 1) Files.writeString(group.resolve("memory.high"), values[1] + "\n");
+            if (values.length > 2) Files.writeString(group.resolve("memory.current"), values[2] + "\n");
+            group = group.getParent();
         }
         require(Launcher.hasMemory(proc, proc.resolve("cgroups"), 256 << 20) == enough);
     }
@@ -335,19 +340,31 @@ public final class LauncherTest {
         String host = "MemAvailable:   98304 kB\n";
         String service = "0::/system.slice/shop.service\n";
         // 256 MiB of heap, 96 MiB for the agent and 1 MiB in use.
-        String enough = (353 << 20) + " " + (1 << 20);
-        String tooSmall = (353 << 20) + " " + ((1 << 20) + 1);
-        testMemory(root, true, host, service, "max", "max");
-        testMemory(root, true, host, service, enough, enough);
-        testMemory(root, true, host, "0::/\n", tooSmall, tooSmall);
-        testMemory(root, false, host, service, tooSmall, "max");
-        testMemory(root, false, host, service, "max", tooSmall);
-        testMemory(root, false, "MemAvailable:   98303 kB\n", service, "max", "max");
-        testMemory(root, false, "", service, "max", "max");
-        testMemory(root, false, host, service, "1", "max");
-        testMemory(root, false, host, service, "", "max");
-        testMemory(root, false, host, "0::/other.slice\n", "max", "max");
-        testMemory(root, false, host, "4:memory:/\n", "max", "max");
+        String limit = String.valueOf(353 << 20);
+        String enough = " " + (1 << 20);
+        String tooMuch = " " + ((1 << 20) + 1);
+        String none = "max max";
+        testMemory(root, true, host, service, none, none);
+        testMemory(root, true, host, service, limit + " max" + enough, "max " + limit + enough);
+        for (String full : new String[] {limit + " max" + tooMuch, "max " + limit + tooMuch,
+                limit + " " + (1L << 40) + tooMuch, (1L << 40) + " " + limit + tooMuch}) {
+            testMemory(root, false, host, service, full, none);
+            testMemory(root, false, host, service, none, full);
+            // Only the root of a namespace has limits.
+            testMemory(root, false, host, service, none, none, full);
+        }
+        testMemory(root, true, host, service, none, none, limit + " max" + enough);
+        // The namespace of a service hides the limits above, whatever its root says.
+        testMemory(root, false, host, "0::/\n", none, none);
+        testMemory(root, false, host, "0::/\n", none, none, none);
+        testMemory(root, false, "MemAvailable:   98303 kB\n", service, none, none);
+        testMemory(root, false, "", service, none, none);
+        testMemory(root, false, host, service, "1 max", none);
+        testMemory(root, false, host, service, "max 1", none);
+        testMemory(root, false, host, service, "max", none);
+        testMemory(root, false, host, service, none);
+        testMemory(root, false, host, "0::/other.slice\n", none, none);
+        testMemory(root, false, host, "4:memory:/\n", none, none);
         require(Launcher.hasMemory(Path.of("/proc"), Path.of("/sys/fs/cgroup"), 1 << 20));
     }
 

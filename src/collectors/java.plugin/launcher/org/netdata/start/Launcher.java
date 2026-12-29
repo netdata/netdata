@@ -156,23 +156,33 @@ public final class Launcher {
 
     /**
      * Checks the host and every memory limit around the process. The heap counts as fully used, because
-     * the application has just started. Unreadable or unexpected values count as too little memory.
+     * the application has just started. Unreadable or unexpected values count as too little memory. So does a
+     * cgroup namespace of the application, because it hides the limits above. Then the process is at the root.
      */
     static boolean hasMemory(Path proc, Path cgroups, long maximumHeap) {
         try {
             if (availableMemory(proc) < MINIMUM_FREE) return false;
             String groups = read(proc.resolve("self/cgroup"));
-            if (!groups.startsWith("0::/")) return false;
-            for (Path group = cgroups.resolve(groups.substring(4)); !group.equals(cgroups); group = group.getParent()) {
-                String limit = read(group.resolve("memory.max"));
-                if (limit.equals("max")) continue;
-                long used = Long.parseLong(read(group.resolve("memory.current")));
-                if (Long.parseLong(limit) - used - maximumHeap < MINIMUM_FREE) return false;
+            if (!groups.startsWith("0::/") || groups.length() == 4) return false;
+            for (Path group = cgroups.resolve(groups.substring(4)); ; group = group.getParent()) {
+                // Only the root of a namespace, such as the one of a container with a whole system, has limits.
+                if (group.equals(cgroups) && !Files.exists(group.resolve("memory.max"))) return true;
+                // Above memory.high, the kernel slows the application down until it hardly runs.
+                long limit = Math.min(readLimit(group.resolve("memory.max")), readLimit(group.resolve("memory.high")));
+                if (limit != Long.MAX_VALUE) {
+                    long used = Long.parseLong(read(group.resolve("memory.current")));
+                    if (limit - used - maximumHeap < MINIMUM_FREE) return false;
+                }
+                if (group.equals(cgroups)) return true;
             }
-            return true;
         } catch (IOException | RuntimeException e) {
             return false;
         }
+    }
+
+    private static long readLimit(Path file) throws IOException {
+        String limit = read(file);
+        return limit.equals("max") ? Long.MAX_VALUE : Long.parseLong(limit);
     }
 
     private static long availableMemory(Path proc) throws IOException {

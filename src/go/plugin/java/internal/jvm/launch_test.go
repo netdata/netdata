@@ -35,15 +35,16 @@ func TestParseLaunch(t *testing.T) {
 		"loading disabled":    {cmdline: "java\x00-XX:-EnableDynamicAgentLoading\x00-jar\x00orders.jar\x00", jar: "orders.jar", attachDisabled: true},
 
 		// The JAR is certain, although the launch is refused.
-		"launcher with options":   {cmdline: "java\x00-javaagent:" + launcher + "=x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"launcher and an agent":   {cmdline: "java\x00-javaagent:" + launcher + "\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"launcher somewhere else": {cmdline: "java\x00-javaagent:/tmp" + launcher + "\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"existing agent":          {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"existing SDK":            {cmdline: "java\x00-Dotel.service.name=other\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"first refusal":           {cmdline: "java\x00-javaagent:custom.jar\x00--enable-preview\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
-		"unknown option":          {cmdline: "java\x00--add-opens=java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"option with a value":     {cmdline: "java\x00--add-opens\x00java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
-		"unused class path":       {cmdline: "java\x00-cp\x00/x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"launcher with options":  {cmdline: "java\x00-javaagent:" + launcher + "=x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"launcher and an agent":  {cmdline: "java\x00-javaagent:" + launcher + "\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"launcher behind a link": {cmdline: "java\x00-javaagent:/srv" + launcher + "\x00-jar\x00orders.jar\x00", jar: "orders.jar"},
+		"similar agent":          {cmdline: "java\x00-javaagent:/srv/my-netdata-java-start.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"existing agent":         {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"existing SDK":           {cmdline: "java\x00-Dotel.service.name=other\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"first refusal":          {cmdline: "java\x00-javaagent:custom.jar\x00--enable-preview\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: instrumented},
+		"unknown option":         {cmdline: "java\x00--add-opens=java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"option with a value":    {cmdline: "java\x00--add-opens\x00java.base/java.lang=ALL-UNNAMED\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
+		"unused class path":      {cmdline: "java\x00-cp\x00/x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: unsupportedLaunch},
 
 		// Another argument than the application names the JAR.
 		"class path":            {cmdline: "java\x00-cp\x00/x\x00org.example.Main\x00-jar\x00fake.jar\x00", refusal: unsupportedLaunch},

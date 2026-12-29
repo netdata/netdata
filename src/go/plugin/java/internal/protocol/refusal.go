@@ -25,12 +25,20 @@ const (
 	// RefusedHidden means that the application cannot read the bundle. The helper
 	// finds that itself.
 	RefusedHidden = "hidden"
+	// RefusedConfined means that a security module may hide the bundle. The helper
+	// finds that itself, too.
+	RefusedConfined = "confined"
+	// RefusedLimits means that the launcher could not read the memory limits. The helper
+	// finds that itself, too.
+	RefusedLimits = "limits"
 	// refusedPresent means that the launch option has had no effect.
 	refusedPresent = "present"
 	// RefusedFailed means that the agent did not start. It can have left something in
 	// the JVM, unlike every other reason.
 	RefusedFailed = "failed"
 )
+
+var bundleDir = filepath.Join(buildinfo.StockDataDir, "java")
 
 // refusals explains each reason and what to do about it.
 var refusals = map[string]string{
@@ -41,22 +49,32 @@ var refusals = map[string]string{
 		"then restart the application.",
 	refusedOptions: "The application gets Java options from JDK_JAVA_OPTIONS, " +
 		"which the launch option of Netdata uses, too. Put them into the command of the application, in front of -jar, and restart it.",
-	refusedJDK: "Unsupported JVM version or vendor. " +
+	refusedJDK: "Unsupported or unknown JVM version or vendor. " +
 		"Run the application with Java 17, 21 or 25 of Eclipse Temurin or Amazon Corretto.",
 	refusedInstrument: "The Java runtime has no module java.instrument, " +
 		"so the application would not start with the launch option. Add the module to the runtime and restart the application.",
 	refusedArchive: "The application creates a class data archive, or its Java options require one. " +
 		"With the agent, it might not start any more. Remove these options and restart the application.",
 	refusedMemory: "The agent needs 96 MiB of free memory beside the maximum heap, " +
-		"and the application started with less or with unreadable limits. Raise the memory limit or lower the maximum heap, then restart the application.",
+		"and the application started with less or with unreadable limits. " +
+		"Raise the memory limit, such as MemoryMax= and MemoryHigh= in a systemd service, or lower the maximum heap, " +
+		"then restart the application.",
 	refusedBundle: "The files of java.plugin did not match when the application started, for example during an update. " +
 		"Restart the application.",
-	RefusedHidden: "The application cannot read the files in " + filepath.Join(buildinfo.StockDataDir, "java") + ", " +
+	RefusedHidden: "The application cannot read the files in " + bundleDir + ", " +
 		"so it might not start with the launch option. " +
 		"In a systemd service, options such as InaccessiblePaths= and TemporaryFileSystem= hide them. " +
 		"Allow the access and restart the application.",
-	refusedPresent: "The application has the launch option of Netdata, but no agent. Restart the application. " +
-		"If this repeats, remove the launch option.",
+	RefusedConfined: "The application runs in a profile of AppArmor or SELinux. Netdata cannot tell whether the profile " +
+		"allows to read the files in " + bundleDir + ". Without that, the application would not start with the launch option. " +
+		"Allow it in the profile, then add the launch option as the documentation of java.plugin describes.",
+	RefusedLimits: "The application could not see all memory limits when it starts, " +
+		"so the agent would not be loaded with the launch option. " +
+		"In a systemd service, options such as ProtectControlGroups=private and ProcSubset=pid hide them. " +
+		"Remove these options and restart the application, or set load to runtime in the job.",
+	refusedPresent: "The application has the launch option of Netdata, but no agent yet. " +
+		"On a busy host, it can come a minute after the start. " +
+		"If not, restart the application. If this repeats, remove the launch option.",
 	RefusedFailed: "The agent did not start. Restart the application. If this repeats, remove the launch option.",
 }
 

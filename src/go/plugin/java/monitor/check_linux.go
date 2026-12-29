@@ -13,16 +13,21 @@ import (
 // check tells whether the application would start with the launch option and get the
 // agent. It changes nothing and does not contact the JVM.
 func check(ctx context.Context, req protocol.Request) protocol.Result {
-	if err := checkTarget(procfs.Root, req); err != nil {
+	if err := checkLaunchable(procfs.Root, req); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
 	if err := checkBundle(); err != nil {
 		return result(protocol.Blocked, err.Error())
 	}
-	outcome := result(protocol.Blocked, protocol.RefusalDetail(""))
-	err := superviseWorker(ctx, checkWorkerOperation, req, func(_ io.Writer, output io.Reader) {
-		outcome = readCheck(output)
+	return askWorker(ctx, func(exchange func(io.Writer, io.Reader)) error {
+		return superviseWorker(ctx, checkWorkerOperation, req, exchange)
 	})
+}
+
+// askWorker returns the answer of the worker if the worker also ends well.
+func askWorker(ctx context.Context, run func(exchange func(io.Writer, io.Reader)) error) protocol.Result {
+	outcome := result(protocol.Blocked, protocol.RefusalDetail(""))
+	err := run(func(_ io.Writer, output io.Reader) { outcome = readCheck(output) })
 	// Whatever the worker has said, the launch option must not be offered in doubt.
 	switch {
 	case ctx.Err() != nil:

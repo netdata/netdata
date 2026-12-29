@@ -129,6 +129,37 @@ func waitForExit(t *testing.T, pid int) unix.WaitStatus {
 	}
 }
 
+// The options of a service can hide what the launcher must read.
+func TestSeesLimits(t *testing.T) {
+	const (
+		meminfo = "self/root/proc/meminfo"
+		limit   = "self/root/sys/fs/cgroup/system.slice/orders.service/memory.max"
+	)
+	pid := testRequest().PID
+	for name, test := range map[string]struct {
+		files  []string
+		groups string
+		want   bool
+	}{
+		"both":                 {files: []string{meminfo, limit}, want: true},
+		"ProcSubset=pid":       {files: []string{limit}},
+		"hidden cgroups":       {files: []string{meminfo}},
+		"outside every cgroup": {files: []string{meminfo, "self/root/sys/fs/cgroup/memory.max"}, groups: "0::/\n"},
+		"cgroup v1":            {files: []string{meminfo, limit}, groups: "4:memory:/\n0::/\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTarget(t)
+			for _, file := range test.files {
+				r.Write(file, "")
+			}
+			if test.groups != "" {
+				r.WriteOf(pid, "cgroup", test.groups)
+			}
+			require.Equal(t, test.want, seesLimits(r.Dir, pid))
+		})
+	}
+}
+
 func TestVisible(t *testing.T) {
 	dir := t.TempDir()
 	file, secret := filepath.Join(dir, "file"), filepath.Join(dir, "secret")

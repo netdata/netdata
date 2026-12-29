@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -172,10 +173,14 @@ public final class NetdataAttach {
      * files. The launcher cannot protect an application from a JVM that does not start with it, so this
      * must find these cases. The supervisor has checked that the application can see the launcher.
      */
-    private static String examine(Path proc, Path launcher) throws IOException {
+    static String examine(Path proc, Path launcher) throws IOException {
         Path java = Files.readSymbolicLink(proc.resolve("exe"));
         Path home = proc.resolve("root" + java.getParent().getParent());
-        if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
+        try {
+            if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
+        } catch (NoSuchFileException e) {
+            return Eligibility.JDK; // The version is unknown.
+        }
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
         if (supportedApplication(proc) == null) return Eligibility.STACK;
         List<String> options = launchOptions(proc);

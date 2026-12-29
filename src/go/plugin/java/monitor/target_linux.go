@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
@@ -30,6 +31,42 @@ func checkAttachable(procRoot string, req protocol.Request) error {
 		err = errors.New("JVM launch disallows attachment or agent loading")
 	}
 	return err
+}
+
+// checkLaunchable also refuses a JVM that might not start with the launch option,
+// although the account of the application can read the bundle.
+func checkLaunchable(procRoot string, req protocol.Request) error {
+	unconfined := isUnconfined(procRoot, req.PID)
+	// This also confirms that the answer is about the target.
+	if err := checkTarget(procRoot, req); err != nil {
+		return err
+	}
+	if !unconfined {
+		return errors.New(protocol.RefusalDetail(protocol.RefusedConfined))
+	}
+	return nil
+}
+
+// isUnconfined reports whether no security module can keep the JVM from reading the
+// bundle. Only the names of AppArmor and SELinux are known. A profile can allow the
+// access, but nothing in procfs tells that.
+func isUnconfined(procRoot string, pid int) bool {
+	data, err := os.ReadFile(procfs.Path(procRoot, pid, "attr/current"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+		// The kernel has no such module.
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	label := strings.TrimRight(string(data), "\x00\n")
+	if label == "unconfined" || strings.HasSuffix(label, " (unconfined)") || strings.HasSuffix(label, " (complain)") {
+		return true
+	}
+	// SELinux has user:role:type:level. A service without a policy of its own has the
+	// type unconfined_service_t.
+	fields := strings.Split(label, ":")
+	return len(fields) > 3 && strings.HasPrefix(fields[2], "unconfined_")
 }
 
 // inspectTarget repeats the checks of java.plugin and adds those that need the

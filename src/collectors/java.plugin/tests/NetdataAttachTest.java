@@ -141,6 +141,24 @@ public final class NetdataAttachTest {
                 "IMPLEMENTOR=\"Other\"\nJAVA_VERSION=\"21.0.9\"\n"}) {
             require(!NetdataAttach.supportedRuntime(release));
         }
+
+        // What procfs shows of a process: its program and its root directory.
+        Path proc = Files.createTempDirectory("netdata-attach");
+        Path release = proc.resolve("root/jdk/release");
+        Path program = proc.resolve("exe");
+        try {
+            Files.createDirectories(release.getParent());
+            Files.createSymbolicLink(program, Path.of("/jdk/bin/java"));
+            require("JDK".equals(NetdataAttach.examine(proc, null)));
+            Files.writeString(release, "JAVA_VERSION=\"24.0.2\"\n");
+            require("JDK".equals(NetdataAttach.examine(proc, null)));
+            Files.writeString(release, temurin);
+            require("INSTRUMENT".equals(NetdataAttach.examine(proc, null)));
+        } finally {
+            for (Path path : List.of(program, release, release.getParent(), proc.resolve("root"), proc)) {
+                Files.deleteIfExists(path);
+            }
+        }
     }
 
     private static void testLaunches() throws Exception {

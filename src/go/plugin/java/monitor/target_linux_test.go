@@ -27,6 +27,7 @@ func newTarget(t *testing.T) fakeproc.Root {
 		r.Write("self/ns/"+ns, "")
 		r.Link(req.PID, "ns/"+ns, filepath.Join(r.Dir, "self/ns", ns))
 	}
+	r.WriteOf(req.PID, "attr/current", "unconfined\n")
 	r.Link(req.PID, "root", filepath.Join(r.Dir, "self/root"))
 	return r
 }
@@ -96,7 +97,7 @@ func TestCheckTarget(t *testing.T) {
 			if test.request != nil {
 				test.request(&req)
 			}
-			for _, check := range []func(string, protocol.Request) error{checkTarget, checkAttachable} {
+			for _, check := range []func(string, protocol.Request) error{checkTarget, checkAttachable, checkLaunchable} {
 				err := check(r.Dir, req)
 				if test.wantErr == "" {
 					require.NoError(t, err)
@@ -104,6 +105,49 @@ func TestCheckTarget(t *testing.T) {
 				}
 				require.EqualError(t, err, test.wantErr)
 			}
+		})
+	}
+}
+
+// A load into the running JVM does not depend on this.
+func TestCheckLaunchable(t *testing.T) {
+	const confined = protocol.RefusedConfined
+	req := testRequest()
+	label := func(text string) func(fakeproc.Root) {
+		return func(r fakeproc.Root) { r.WriteOf(req.PID, "attr/current", text) }
+	}
+	for name, test := range map[string]struct {
+		change func(fakeproc.Root)
+		reason string
+	}{
+		"no security module":              {change: func(r fakeproc.Root) { r.Link(req.PID, "attr", "/nonexistent") }},
+		"AppArmor, unconfined":            {change: label("unconfined\n")},
+		"AppArmor, unconfined profile":    {change: label("orders (unconfined)\n")},
+		"AppArmor, complain mode":         {change: label("orders (complain)\n")},
+		"AppArmor, enforced":              {change: label("orders (enforce)\n"), reason: confined},
+		"AppArmor, named like a mode":     {change: label("unconfined (enforce)\n"), reason: confined},
+		"AppArmor, several profiles":      {change: label("orders//&unconfined (mixed)\n"), reason: confined},
+		"SELinux, no policy of its own":   {change: label("system_u:system_r:unconfined_service_t:s0\x00")},
+		"SELinux, session of a user":      {change: label("unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023\x00")},
+		"SELinux, domain with a policy":   {change: label("system_u:system_r:tomcat_t:s0\x00"), reason: confined},
+		"SELinux, only the user is known": {change: label("unconfined_u:system_r:tomcat_t:s0\x00"), reason: confined},
+		"another module":                  {change: label("_"), reason: confined},
+		"no label":                        {change: label(""), reason: confined},
+		"unreadable label": {
+			change: func(r fakeproc.Root) { r.Link(req.PID, "attr/current", r.Dir) },
+			reason: confined,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTarget(t)
+			test.change(r)
+			require.NoError(t, checkAttachable(r.Dir, req))
+			err := checkLaunchable(r.Dir, req)
+			if test.reason == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, protocol.RefusalDetail(test.reason))
 		})
 	}
 }
