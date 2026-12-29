@@ -3,14 +3,31 @@
 #include "daemon/daemon-service.h"
 #include "websocket-internal.h"
 
-static void websocket_thread_client_socket_error(WEBSOCKET_THREAD *wth, WS_CLIENT *wsc) {
+// Ask for the removal of a client. The client is freed by websocket_thread_remove_requested_clients(),
+// so it is safe to call this while processing the client, or while iterating the clients of the thread.
+//
+// This must not use the command pipe: the websocket thread is its only reader,
+// so when the pipe is full, the thread would wait for itself.
+void websocket_thread_request_client_removal(WS_CLIENT *wsc) {
+    WEBSOCKET_THREAD *wth = wsc->wth;
+
+    internal_fatal(wth->tid != gettid_cached(), "Function %s() should only be used by the websocket thread", __FUNCTION__ );
+
+    if(wsc->remove_requested)
+        return;
+
+    wsc->remove_requested = true;
+    wsc->remove_next = wth->clients_to_remove;
+    wth->clients_to_remove = wsc;
+}
+
+static void websocket_thread_client_socket_error(WEBSOCKET_THREAD *wth __maybe_unused, WS_CLIENT *wsc) {
     internal_fatal(wth->tid != gettid_cached(), "Function %s() should only be used by the websocket thread", __FUNCTION__ );
 
     worker_is_busy(WORKERS_WEBSOCKET_SOCK_ERROR);
 
-    // Send command to remove the client
     // Note: on_disconnect will be called in websocket_thread_remove_client
-    websocket_thread_send_command(wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+    websocket_thread_request_client_removal(wsc);
 }
 
 // Add a client to a thread's poll
@@ -69,6 +86,20 @@ static void websocket_thread_remove_client(WEBSOCKET_THREAD *wth, WS_CLIENT *wsc
         spinlock_unlock(&wth->clients_spinlock);
 
     websocket_client_free(wsc);
+}
+
+// Remove the clients websocket_thread_request_client_removal() has been called for
+static void websocket_thread_remove_requested_clients(WEBSOCKET_THREAD *wth) {
+    while(wth->clients_to_remove) {
+        worker_is_busy(WORKERS_WEBSOCKET_CMD_DEL);
+
+        // remove_requested stays set, so that the client cannot be added again to the list while it is being removed
+        WS_CLIENT *wsc = wth->clients_to_remove;
+        wth->clients_to_remove = wsc->remove_next;
+        wsc->remove_next = NULL;
+
+        websocket_thread_remove_client(wth, wsc, false);
+    }
 }
 
 // Update a client's poll event flags
@@ -402,18 +433,6 @@ static void websocket_thread_process_commands(WEBSOCKET_THREAD *wth) {
                 break;
             }
 
-            case WEBSOCKET_THREAD_CMD_REMOVE_CLIENT: {
-                worker_is_busy(WORKERS_WEBSOCKET_CMD_DEL);
-                WS_CLIENT *wsc = websocket_client_find_by_id(header.id);
-                if(!wsc) {
-                    netdata_log_error("WEBSOCKET[%zu]: Client %u not found for remove command", wth->id, header.id);
-                    continue;
-                }
-
-                websocket_thread_remove_client(wth, wsc, false);
-                break;
-            }
-
             case WEBSOCKET_THREAD_CMD_BROADCAST: {
                 worker_is_busy(WORKERS_WEBSOCKET_CMD_BROADCAST);
 
@@ -482,6 +501,9 @@ void websocket_thread(void *ptr) {
 
     // Main thread loop
     while(service_running(SERVICE_STREAMING) && !nd_thread_signaled_to_cancel()) {
+
+        // All the iterations pass from here, including the ones that end with continue
+        websocket_thread_remove_requested_clients(wth);
 
         worker_is_idle();
 
@@ -554,7 +576,7 @@ void websocket_thread(void *ptr) {
                 // Check if this client is waiting to be closed after flushing outgoing data
                 if(wsc->flush_and_remove_client && cbuffer_used_size_unsafe(&wsc->out_buffer) == 0) {
                     // All data flushed - remove client
-                    websocket_thread_remove_client(wth, wsc, false);
+                    websocket_thread_request_client_removal(wsc);
                 }
             }
         }
@@ -597,7 +619,7 @@ void websocket_thread(void *ptr) {
                         worker_is_busy(WORKERS_WEBSOCKET_CLIENT_STUCK);
                         websocket_error(wsc, "Forcing close (stuck in %s state)",
                                         wsc->state == WS_STATE_CLOSING_SERVER ? "CLOSING_SERVER" : "CLOSING_CLIENT");
-                        websocket_thread_send_command(wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+                        websocket_thread_request_client_removal(wsc);
                     }
                 }
 
@@ -625,6 +647,9 @@ void websocket_thread(void *ptr) {
 
     while(wsc) {
         WS_CLIENT *next = wsc->next;
+
+        // This loop removes all the clients, so they must not be added to the removal list
+        wsc->remove_requested = true;
 
         // Cache elapsed time to avoid repeated syscalls
         usec_t elapsed = now_monotonic_usec() - cleanup_start;
@@ -674,6 +699,7 @@ void websocket_thread(void *ptr) {
 
     // Reset thread's client list
     wth->clients = NULL;
+    wth->clients_to_remove = NULL;
     wth->clients_current = 0;
 
     spinlock_unlock(&wth->clients_spinlock);
@@ -696,4 +722,152 @@ void websocket_thread(void *ptr) {
     spinlock_lock(&wth->spinlock);
     wth->running = false;
     spinlock_unlock(&wth->spinlock);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+// unit test
+
+static size_t ws_removal_test_disconnects = 0;
+
+static void ws_removal_test_on_disconnect(WS_CLIENT *wsc __maybe_unused) {
+    ws_removal_test_disconnects++;
+}
+
+static WS_CLIENT *ws_removal_test_client_create(WEBSOCKET_THREAD *wth, int *peer_fd) {
+    int fds[2];
+    if(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return NULL;
+
+    if(fcntl(fds[0], F_SETFL, O_NONBLOCK) == -1 || fcntl(fds[1], F_SETFL, O_NONBLOCK) == -1) {
+        close(fds[0]);
+        close(fds[1]);
+        return NULL;
+    }
+
+    WS_CLIENT *wsc = websocket_client_create();
+    wsc->sock.fd = fds[0];
+    wsc->state = WS_STATE_OPEN;
+    wsc->on_disconnect = ws_removal_test_on_disconnect;
+
+    if(!websocket_client_register(wsc)) {
+        websocket_client_free(wsc);
+        close(fds[1]);
+        return NULL;
+    }
+
+    wsc->wth = wth;
+    if(!websocket_thread_add_client(wth, wsc)) {
+        websocket_client_free(wsc);
+        close(fds[1]);
+        return NULL;
+    }
+
+    wth->clients_current++;
+    *peer_fd = fds[1];
+    return wsc;
+}
+
+#define WS_REMOVAL_TEST_CHECK(condition, msg) do {                      \
+    if(!(condition)) {                                                  \
+        fprintf(stderr, "  FAILED %s\n", msg);                          \
+        errors++;                                                       \
+    }                                                                   \
+} while(0)
+
+int websocket_client_removal_unittest(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    int errors = 0;
+    ws_removal_test_disconnects = 0;
+
+    WEBSOCKET_THREAD wth = {
+        .tid = gettid_cached(),
+        .cmd.pipe = { -1, -1 },
+    };
+    spinlock_init(&wth.spinlock);
+    spinlock_init(&wth.clients_spinlock);
+
+    // In production the write end of the pipe is blocking.
+    // Here it is not, so that a thread that fills its own pipe fails the test, instead of blocking it.
+    wth.ndpl = nd_poll_create();
+    if(!wth.ndpl || pipe(wth.cmd.pipe) != 0 ||
+        fcntl(wth.cmd.pipe[PIPE_READ], F_SETFL, O_NONBLOCK) == -1 ||
+        fcntl(wth.cmd.pipe[PIPE_WRITE], F_SETFL, O_NONBLOCK) == -1) {
+        fprintf(stderr, "  FAILED setup (thread)\n");
+        errors++;
+        goto cleanup;
+    }
+
+    int peers[3] = { -1, -1, -1 };
+    WS_CLIENT *clients[3] = { NULL, NULL, NULL };
+    uint32_t ids[3] = { 0, 0, 0 };
+    for(size_t i = 0; i < 3; i++) {
+        clients[i] = ws_removal_test_client_create(&wth, &peers[i]);
+        if(!clients[i]) {
+            fprintf(stderr, "  FAILED setup (client %zu)\n", i);
+            errors++;
+            goto cleanup_clients;
+        }
+        ids[i] = clients[i]->id;
+    }
+
+    // Case 1: frames after a removal request are not processed, the client is removed once,
+    // and the thread does not write to its own command pipe.
+    {
+        static const char frame[3] = { (char)0x88, 0x01, 'A' };
+        char data[64 * sizeof(frame)];
+        for(size_t i = 0; i < sizeof(data); i += sizeof(frame))
+            memcpy(&data[i], frame, sizeof(frame));
+
+        WS_REMOVAL_TEST_CHECK(write(peers[0], data, sizeof(data)) == (ssize_t)sizeof(data), "case 1: write to the socket");
+        WS_REMOVAL_TEST_CHECK(websocket_receive_data(clients[0]) == (ssize_t)sizeof(data), "case 1: receive the frames");
+        WS_REMOVAL_TEST_CHECK(cbuffer_used_size_unsafe(&clients[0]->in_buffer) == sizeof(data) - sizeof(frame),
+                              "case 1: frames processed after the removal was requested");
+
+        struct pollfd pfd = { .fd = wth.cmd.pipe[PIPE_READ], .events = POLLIN };
+        WS_REMOVAL_TEST_CHECK(poll(&pfd, 1, 0) == 0, "case 1: the thread wrote to its own command pipe");
+
+        // the client is still valid, until the thread removes it
+        WS_REMOVAL_TEST_CHECK(ws_removal_test_disconnects == 0 && websocket_client_find_by_id(ids[0]) == clients[0],
+                              "case 1: client removed while it was being processed");
+    }
+
+    // Case 2: repeated requests for the same client (the first client must be removed without asking again)
+    websocket_thread_request_client_removal(clients[1]);
+    websocket_thread_request_client_removal(clients[1]);
+
+    // Case 3: there is no space for the close frame, so sending it asks again for the removal of the client,
+    // while the client is being removed
+    clients[2]->out_buffer.max_size = 1;
+    websocket_thread_request_client_removal(clients[2]);
+
+    // each round must find nothing left from the previous one
+    for(size_t round = 0; round < 2; round++) {
+        websocket_thread_remove_requested_clients(&wth);
+
+        WS_REMOVAL_TEST_CHECK(ws_removal_test_disconnects == 3, "removal: each client must be disconnected once");
+        WS_REMOVAL_TEST_CHECK(!wth.clients && wth.clients_current == 0, "removal: clients left in the thread");
+        for(size_t i = 0; i < 3; i++)
+            WS_REMOVAL_TEST_CHECK(!websocket_client_find_by_id(ids[i]), "removal: client still registered");
+    }
+
+cleanup_clients:
+    while(wth.clients)
+        websocket_thread_remove_client(&wth, wth.clients, false);
+
+    for(size_t i = 0; i < 3; i++)
+        if(peers[i] != -1)
+            close(peers[i]);
+
+cleanup:
+    websocket_thread_close_command_pipe(&wth);
+    if(wth.ndpl)
+        nd_poll_destroy(wth.ndpl);
+
+    if(errors)
+        fprintf(stderr, "%s() FAILED with %d error(s)\n", __FUNCTION__, errors);
+    else
+        fprintf(stderr, "%s() passed\n", __FUNCTION__);
+
+    return errors ? 1 : 0;
 }

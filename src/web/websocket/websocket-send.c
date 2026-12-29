@@ -183,13 +183,13 @@ static int websocket_protocol_send_frame(
 
 abnormal_disconnect:
     websocket_error(wsc, "triggering abnormal disconnect: %s", disconnect_msg);
-    websocket_thread_send_command(wsc->wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+    websocket_thread_request_client_removal(wsc);
     return -1;
 
 //graceful_disconnect:
 //    // the current implementation does not support graceful disconnect - so we do an abnormal one
 //    websocket_error(wsc, "triggering graceful disconnect: %s", disconnect_msg);
-//    websocket_thread_send_command(wsc->wth, WEBSOCKET_THREAD_CMD_REMOVE_CLIENT, wsc->id);
+//    websocket_thread_request_client_removal(wsc);
 //    return -1;
 }
 
