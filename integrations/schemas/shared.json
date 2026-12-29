@@ -17,8 +17,7 @@
     },
     "agent_prompt": {
       "type": "string",
-      "minLength": 1,
-      "description": "Hand-written prompt for a user's own AI agent. It replaces the generated one. It must not contain a Rules section, which the generator appends."
+      "description": "Hand-written prompt for a user's own AI agent. It replaces the generated one; an empty string means the integration has no prompt. It must not contain a Rules section, which the generator appends."
     },
     "agent_prompt_vetted": {
       "type": "boolean",

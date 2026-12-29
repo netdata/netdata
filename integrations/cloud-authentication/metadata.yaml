@@ -112,6 +112,34 @@
   keywords:
     - scim
     - identity-management
+  agent_prompt: |
+    ## Goal
+
+    My identity provider provisions users and groups into Netdata Cloud through SCIM.
+
+    ## Before you start
+
+    Confirm each of these with me.
+
+    - I have a Netdata Cloud account and Admin access to the Space.
+    - The Space is on a paid plan.
+    - The OIDC/SSO integration is already enabled in one of my Spaces.
+
+    ## Steps
+
+    Guide me through these steps one at a time. I do them in Netdata Cloud and in my identity provider; do not do them yourself. Do not ask me to paste the token to you.
+
+    1. Ask me which identity provider I use, and whether I already have a SCIM integration in another Space.
+    2. In Netdata Cloud, tell me to click the Space settings cog (above my profile icon), open **User Management**, then the **Authentication and Authorization** tab, and click **Activate** in the SCIM card. If I want to link this Space to the SCIM integration of another Space, I enter the SCIM token of that integration first.
+    3. Netdata Cloud then shows me two values: the **Base URL** and the **Token**. Tell me to keep both for the next step.
+    4. In my identity provider, tell me to enter the **Base URL** as the base URL of the SCIM client, and the **Token** for Bearer Authentication. In Okta: open **Applications**, select the **Netdata** application, open the **Provisioning** tab, click **Configure API Integration**, check **Enable API Integration**, enter the token in the **API Token** field, click **Test API Credentials**, then **Save**.
+    5. If my identity provider is not Okta, tell me to configure it to send only the attributes Netdata supports, because a request with any other attribute fails with `400 Bad Request`: `userName` (required), `externalId` (required), `name.formatted`, `name.familyName`, `name.givenName`, `active` and `emails`. Okta needs no extra setup for this.
+    6. If my identity provider is not Okta, also ask me whether it can pass the OIDC `sub` claim into provisioning. If it can, tell me to map `externalId` to `sub`. If it cannot (Microsoft Entra, for example), tell me to map `externalId` to another stable user identifier and to add the DNS TXT verification record for my e-mail domain, under **DNS TXT record** in the same **Authentication and Authorization** tab. The provisioned e-mail must then be the address my identity provider sends as the OIDC `email` claim. Without the record, provisioning a user who already signed in with OIDC fails with `409 Conflict`.
+    7. Users that SCIM creates are not added to a Space until membership rules exist. Once my identity provider has provisioned groups, tell me to open the Space settings cog, **User Management**, then the **Groups** tab, and click **Create a new rule**. For each rule I choose the SCIM group, the Netdata role and, optionally, the Space rooms, then click **Save**. At least one rule must assign the **Admin** role to a SCIM group; without it Netdata makes no membership changes.
+
+    ## Verify
+
+    Ask me to confirm that the **Create a new rule** button is on the **Groups** tab, which appears once my identity provider has provisioned groups to Netdata. In Okta, also ask me whether **Test API Credentials** succeeded.
   overview:
     authentication_description: "The System for Cross-domain Identity Management (SCIM) specification is designed to simplify the management of user identities in cloud-based applications and services."
     authentication_limitations: ''

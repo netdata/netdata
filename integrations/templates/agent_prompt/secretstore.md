@@ -1,3 +1,4 @@
+[% if file %]
 ## Goal
 
 Netdata can read secrets from [[ name ]].
@@ -13,3 +14,4 @@ The settings below belong in one entry under `jobs:` in the file. Ask me for its
 ## Verify
 
 Read the recent Netdata log. There must be no error for this secretstore. If there is one, show it to me and stop.
+[% endif %]

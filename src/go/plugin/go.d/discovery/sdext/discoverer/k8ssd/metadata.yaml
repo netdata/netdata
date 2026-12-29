@@ -15,6 +15,8 @@ keywords:
   - 'pods'
   - 'services'
   - 'discovery'
+# No prompt: the Netdata Helm chart, not this repository, supplies the configuration file.
+agent_prompt: ''
 overview:
   description: |
     Netdata can automatically discover monitorable workloads inside a Kubernetes cluster — pods (with their containers and ports) or Services. The discoverer watches the Kubernetes API in real time, exposes per-pod-container or per-service-port targets to the rule engine, and lets you generate collector jobs from labels, annotations, container images, and ports.

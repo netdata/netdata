@@ -1,8 +1,8 @@
 """The ``agent_prompt`` of an integration: plain Markdown that a user pastes into their own AI agent.
 
-The body is the entry's hand-written ``agent_prompt``, or else the template of its integration type. The shared Rules
-block always follows it. The prompt is read outside our pages, so it carries no folding tags and no links that only
-resolve in this repository or on the integration's own page.
+The body is the entry's hand-written ``agent_prompt`` (an empty one means no prompt), or else the template of its
+integration type. The shared Rules block always follows it. The prompt is read outside our pages, so it carries no
+folding tags and no links that only resolve in this repository or on the integration's own page.
 """
 
 import re
@@ -47,6 +47,9 @@ _OPAQUE_RE = re.compile(
     r'(?<!`)(?P=ticks)(?!`)',
     re.DOTALL | re.MULTILINE,
 )
+# The level right below the `### Guide` heading of the cloud template.
+_GUIDE_TOP_LEVEL = 4
+_HEADING_RE = re.compile(r'^( {0,3})(#{1,6})(?=[ \t]|$)', re.MULTILINE)
 _PLACEHOLDER_RE = re.compile('\0([0-9]+)\0')
 
 _REPOSITORY_TARGET_RE = re.compile(r'\]\((\s*<?)/')
@@ -114,7 +117,16 @@ def prompt_context(item):
         'adds_go_d_job': bool(file.get('name', '').strip()) and plugin_name == 'go.d.plugin' and not setup.get('single_job'),
         'chart_module': meta.get('module_name') if plugin_name in _CHART_MODULE_PLUGINS else None,
         'chart_plugin': plugin_name if plugin_name in _CHART_PLUGIN_PLUGINS else None,
+        'guide': _nest_headings((setup.get('description') or '').strip()),
     }
+
+
+def _nest_headings(guide):
+    """Shift the headings of ``guide`` so that the shallowest one sits right below the heading the guide is under."""
+    guide, restore = _hide_code(guide)
+    shift = _GUIDE_TOP_LEVEL - min((len(match[2]) for match in _HEADING_RE.finditer(guide)), default=_GUIDE_TOP_LEVEL)
+
+    return restore(_HEADING_RE.sub(lambda match: match[1] + '#' * min(len(match[2]) + shift, 6), guide))
 
 
 def _vetted_examples(item):
@@ -139,19 +151,24 @@ def finish_prompt(env, body):
     return f'{body}\n\n{rules}\n', problems
 
 
-def _clean(body):
-    """Remove folding tags and links that only resolve in the repository or on the integration's page. Code is kept as
-    written. Each relative link that could not be reduced to its text is a problem."""
+def _hide_code(text):
+    """Replace what must not be read as Markdown with placeholders. Returns the text and the function that restores it."""
     opaque = []
 
     def hide(match):
         opaque.append(match[0])
         return f'\0{len(opaque) - 1}\0'
 
-    def restore(text):
-        return _PLACEHOLDER_RE.sub(lambda match: opaque[int(match[1])], text)
+    def restore(hidden):
+        return _PLACEHOLDER_RE.sub(lambda match: opaque[int(match[1])], hidden)
 
-    body = _OPAQUE_RE.sub(hide, body)
+    return _OPAQUE_RE.sub(hide, text), restore
+
+
+def _clean(body):
+    """Remove folding tags and links that only resolve in the repository or on the integration's page. Code is kept as
+    written. Each relative link that could not be reduced to its text is a problem."""
+    body, restore = _hide_code(body)
     body = _FOLDING_TAG_RE.sub('', body)
     body = _REPOSITORY_TARGET_RE.sub(rf'](\1https://github.com/{AGENT_REPO}/blob/master/', body)
 

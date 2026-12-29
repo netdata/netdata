@@ -307,35 +307,38 @@ class CollectorPromptTest(unittest.TestCase):
     def test_context_tolerates_a_missing_setup(self):
         self.assertEqual({'name': 'X', 'prerequisites': [], 'file': {}, 'required_options': [], 'notes': '',
                           'example': None, 'contexts': [], 'adds_go_d_job': False, 'chart_module': None,
-                          'chart_plugin': None}, prompt_context({'meta': {'name': 'X'}}))
+                          'chart_plugin': None, 'guide': ''}, prompt_context({'meta': {'name': 'X'}}))
 
 
 class OtherTypesPromptTest(unittest.TestCase):
     RESTART = ('\n5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, '
                'or restart its container.\n\n## Verify\n')
 
-    def prompt(self, integration_type, sections, setup=None):
+    CONFIGURED = {
+        'prerequisites': {'list': [{'title': 'Create a token', 'description': 'Do it.'}]},
+        'configuration': {
+            'file': {'name': 'example.conf'},
+            'options': {'description': '', 'list': [
+                {'name': 'target', 'description': 'Where to.', 'default_value': 'localhost', 'required': True},
+            ]},
+            'examples': {'list': [{'name': 'Basic', 'description': '', 'config': 'target: 0.0.0.0'}]},
+        },
+    }
+
+    @staticmethod
+    def render(integration_type, setup):
+        item = {'integration_type': integration_type, 'meta': {'name': 'Example'}, 'setup': setup}
+        return render_agent_prompt(get_jinja_env(), item)
+
+    def prompt(self, integration_type, sections, setup):
         """The prompt of a minimal entry, which must have exactly ``sections`` before the Rules."""
-        text, problems = render_agent_prompt(get_jinja_env(), {
-            'integration_type': integration_type,
-            'meta': {'name': 'Example'},
-            'setup': setup if setup is not None else {
-                'prerequisites': {'list': [{'title': 'Create a token', 'description': 'Do it.'}]},
-                'configuration': {
-                    'file': {'name': 'example.conf'},
-                    'options': {'description': '', 'list': [
-                        {'name': 'target', 'description': 'Where to.', 'default_value': 'localhost', 'required': True},
-                    ]},
-                    'examples': {'list': [{'name': 'Basic', 'description': '', 'config': 'target: 0.0.0.0'}]},
-                },
-            },
-        })
+        text, problems = self.render(integration_type, setup)
         self.assertEqual([], problems)
         self.assertEqual([*sections, 'Rules'], re.findall(r'^## (.+)$', text, re.MULTILINE))
         return text
 
     def configured_prompt(self, integration_type):
-        text = self.prompt(integration_type, ['Goal', 'Before you start', 'Steps', 'Verify'])
+        text = self.prompt(integration_type, ['Goal', 'Before you start', 'Steps', 'Verify'], self.CONFIGURED)
         self.assertIn('\n- Create a token\n\n## Steps\n', text)
         self.assertEqual(['1', '2', '3', '4'], re.findall(r'^(\d)\. ', text, re.MULTILINE)[:4])
         self.assertIn('\n   - `target`: Where to.\n4. Write the values to `example.conf`. Keep', text)
@@ -371,15 +374,48 @@ class OtherTypesPromptTest(unittest.TestCase):
                               'Cloud asks for.\n\n## Steps\n', text)
                 self.assertRegex(text, r'(?s)1\. .*do not carry out its steps yourself.*\n2\. .*Example side.*\n3\. .*'
                                        r'list of each value.*Do not ask me to paste a secret.*\n### Guide\n\n'
-                                       r'### Prerequisites\n.*Guide text\.\n\n## Verify\n')
+                                       r'#### Prerequisites\n.*Guide text\.\n\n## Verify\n')
                 self.assertIn('[docs](https://github.com/netdata/netdata/blob/master/docs/x.md)', text)
                 self.assertRegex(text, r'## Verify\n\n.*confirm that Netdata Cloud accepted the values')
+
+    def test_guide_headings_sit_below_the_guide_heading(self):
+        fence = '```sh\n# comment\n## comment\n```'
+        cases = {
+            f'# A\n\n## B\n\n{fence}\n\n### C\n\n#### D': f'#### A\n\n##### B\n\n{fence}\n\n###### C\n\n###### D',
+            f'## B\n\n{fence}\n\n### C': f'#### B\n\n{fence}\n\n##### C',
+            '### C\n\nIssue #1\n#tag\n\n### C2 ###': '#### C\n\nIssue #1\n#tag\n\n#### C2 ###',
+            '## B\n\n- Step\n\n  ```sh\n  # comment\n  ```': '#### B\n\n- Step\n\n  ```sh\n  # comment\n  ```',
+        }
+        for guide, expected in cases.items():
+            with self.subTest(guide):
+                text, problems = self.render('cloud_notification', {'description': guide})
+                self.assertEqual([], problems)
+                self.assertIn(f'\n### Guide\n\n{expected}\n\n## Verify\n', text)
+
+    def test_nothing_to_say_without_a_guide(self):
+        no_guide = ({'prerequisites': {'list': []}}, {'description': ''}, {'description': ' \n'})
+        for integration_type in ('cloud_notification', 'authentication'):
+            for setup in no_guide:
+                with self.subTest(integration_type, setup=setup):
+                    self.assertEqual(('', []), self.render(integration_type, setup))
+
+    def test_nothing_to_say_without_a_configuration_file(self):
+        options = {'description': '', 'list': []}
+        blank = {'prerequisites': {'list': []},
+                 'configuration': {'file': {'name': ''}, 'options': options, 'examples': {'list': []}}}
+        cases = [(integration_type, blank) for integration_type in
+                 ('exporter', 'agent_notification', 'secretstore', 'service_discovery')]
+        for integration_type, setup in [*cases, ('agent_notification', {'description': 'A guide.'})]:
+            with self.subTest(integration_type, setup=setup):
+                self.assertEqual(('', []), self.render(integration_type, setup))
 
     def test_logs(self):
         text = self.prompt('logs', ['Goal', 'Steps', 'Verify'], {'prerequisites': {'description': '- An account'}})
         self.assertIn("## Goal\n\nI can explore Example in Netdata's Logs tab.\n\n## Steps\n\n"
                       'There is nothing to configure.', text)
-        self.assertRegex(text, r'`sudo netdatacli aclk-state` shows `Claimed: Yes` and `Online: Yes`')
+        self.assertIn('`netdatacli aclk-state` shows `Claimed: Yes` and `Online: Yes`. Run it with `sudo` on Linux and '
+                      'macOS. On Windows, run `& "C:\\Program Files\\Netdata\\usr\\bin\\netdatacli.exe" aclk-state` in '
+                      'PowerShell as Administrator.', text)
         self.assertRegex(text, r'## Verify\n\n.*open the Logs tab')
         self.assertNotIn('edit-config', text)
 
@@ -429,6 +465,11 @@ class OverrideTest(unittest.TestCase):
             self.assertEqual('## Goal\n\nMine.\n\n' + RULES + '\n', item['agent_prompt'])
         self.assertEqual([], _common.WARNINGS[self.warnings_before:])
 
+    def test_empty_override_opts_out(self):
+        for item in self.render(agent_prompt=''):
+            self.assertEqual('', item['agent_prompt'])
+        self.assertEqual([], _common.WARNINGS[self.warnings_before:])
+
     def test_override_gets_the_variable_pass(self):
         for item in self.render(meta={'variables': {'port': 1}}, agent_prompt='P [[ variables.port ]]'):
             self.assertTrue(item['agent_prompt'].startswith('P 1\n'))
@@ -463,6 +504,11 @@ class SchemaTest(unittest.TestCase):
                     data = copy.deepcopy(self.source)
                     target(data['modules'][0])['agent_prompt'] = value
                     self.assertEqual(valid, _common.COLLECTOR_VALIDATOR.is_valid(data))
+
+    def test_empty_override_is_accepted(self):
+        data = copy.deepcopy(self.source)
+        data['modules'][0]['agent_prompt'] = ''
+        self.assertTrue(_common.COLLECTOR_VALIDATOR.is_valid(data))
 
 
 if __name__ == '__main__':

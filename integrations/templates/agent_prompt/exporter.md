@@ -1,3 +1,4 @@
+[% if file %]
 ## Goal
 
 Netdata exports its metrics to [[ name ]].
@@ -13,3 +14,4 @@ The settings below belong in one connector section of the file, named `[<connect
 ## Verify
 
 Read the recent Netdata log lines about exporting. If there is an error, show it to me and stop. Otherwise, ask me to confirm that data arrives in [[ name ]].
+[% endif %]

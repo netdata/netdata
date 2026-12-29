@@ -1,3 +1,4 @@
+[% if guide %]
 ## Goal
 
 [[ name ]] is ready to connect to Netdata Cloud, and I have every value Netdata Cloud asks for.
@@ -10,8 +11,9 @@
 
 ### Guide
 
-[[ entry.setup.description.strip() ]]
+[[ guide ]]
 
 ## Verify
 
 Ask me to confirm that Netdata Cloud accepted the values.
+[% endif %]
