@@ -903,7 +903,13 @@ static bool stream_parent_connect_to_one_unsafe(
         if(d->postpone_until_ut > now_ut)
             continue;
 
-        if(nd_thread_signaled_to_cancel() || stream_connector_is_signaled_to_stop(host->sender)) {
+        if(stream_connector_is_signaled_to_stop(host->sender)) {
+            // the connector reports it offline, when it removes it
+            sender_sock->error = ND_SOCK_ERR_THREAD_CANCELLED;
+            goto cleanup;
+        }
+
+        if(nd_thread_signaled_to_cancel()) {
             sender_sock->error = ND_SOCK_ERR_THREAD_CANCELLED;
             __atomic_store_n(&host->stream.snd.status.reason, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP, __ATOMIC_RELAXED);
             pulse_host_status(host, PULSE_HOST_STATUS_SND_OFFLINE, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
