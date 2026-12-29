@@ -114,7 +114,7 @@ func (h *Host) admitted(id procfs.ID) *Registration {
 func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
 	begin := h.sys.Now()
 	p, err := jvm.Inspect(h.sys.ProcDir, id.PID)
-	if err != nil || p == nil || p.ID != id || !p.Eligible && p.Reason != jvm.ReasonStarting {
+	if err != nil || p == nil || p.ID != id || !mayExport(*p) {
 		return nil
 	}
 	h.mu.Lock()
@@ -124,21 +124,31 @@ func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
 		return nil
 	}
 	proven := h.hasAgent(id)
+	end := h.sys.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !proven {
 		// The process decides how many threads that has read.
 		maps.DeleteFunc(h.unproven, func(_ uint32, p pause) bool { return p.over(begin) })
-		waiting.start(begin, h.sys.Now())
+		waiting.start(begin, end)
 		h.unproven[account] = waiting
 		return nil
 	}
 	// The job may have changed meanwhile.
-	if reg = h.collector(p.Application); reg != nil {
-		reg.ingress.Restore(id.String(), p.Application.Name)
+	reg = h.collector(p.Application)
+	if reg == nil {
+		return nil
+	}
+	reg.ingress.Restore(id.String(), p.Application.Name)
+	h.adopted[id] = struct{}{}
+	if t := h.targets[id]; t != nil {
+		t.agent.Running = true
 	}
 	return reg
 }
+
+// mayExport reports whether nothing but its age speaks against the JVM.
+func mayExport(p jvm.Process) bool { return p.Eligible || p.Reason == jvm.ReasonStarting }
 
 // hasAgent reports whether a JVM can export. Both ways to load the agent leave its
 // thread. The marker is there first, and also when the thread has a problem.

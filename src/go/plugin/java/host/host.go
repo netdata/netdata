@@ -119,6 +119,8 @@ type Host struct {
 	receiverErr error
 	// crowded has the time of the last connection of an account that found no room.
 	crowded map[uint32]time.Time
+	// adopted has the JVMs that proved their agent since the last list began.
+	adopted map[procfs.ID]struct{}
 	// unproven delays accounts whose process has no agent, although it exports.
 	unproven map[uint32]pause
 
@@ -138,6 +140,7 @@ func New(sys System, discovery Discovery) *Host {
 		registrations: make(map[jvm.Application]*Registration),
 		listErr:       errNotListed,
 		crowded:       make(map[uint32]time.Time),
+		adopted:       make(map[procfs.ID]struct{}),
 		unproven:      make(map[uint32]pause),
 		decoding:      make(chan struct{}, maxDecoding),
 	}

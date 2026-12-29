@@ -48,6 +48,33 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	assert.Empty(t, reg.ingress.Instances())
 }
 
+// An export can come after the list has been read, and prove more than the list knows.
+func TestRefreshKeepsJVMsAdoptedMeanwhile(t *testing.T) {
+	for name, listed := range map[string]bool{"in the list": true, "started after the list": false} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			reg := enroll(h, checkout, LoadStartup)
+			h.refresh(t.Context())
+			require.Empty(t, reg.ingress.Instances())
+			var targets []*target
+			if listed {
+				targets = append(targets, &target{Process: f.JVM})
+			}
+			f.Proc.StartAgent(f.JVM.PID)
+			require.Same(t, reg, h.adopt(f.JVM.ID, fakehost.Account))
+			require.Equal(t, []string{statusWaitingForData}, statuses(applications(t, h)), "no wait for the next list")
+
+			h.commit(targets, nil)
+			require.True(t, reg.ingress.Admitted(fakehost.Instance))
+
+			// The next list knows it, or it has exited.
+			f.Proc.Remove(f.JVM.PID)
+			h.refresh(t.Context())
+			require.Empty(t, reg.ingress.Instances())
+		})
+	}
+}
+
 // What was known about a process does not prove what it is now.
 func TestMissingJVMIsNotAdmittedForTheNextJob(t *testing.T) {
 	f, h := newHost(t)

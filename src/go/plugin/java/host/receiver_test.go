@@ -192,6 +192,40 @@ func TestReceiverAdoptsOnlyTheReportedProcess(t *testing.T) {
 	require.NotNil(t, h.adopt(f.JVM.ID, fakehost.Account))
 }
 
+// The receiver reads procfs without a lock, so the job can end or change meanwhile.
+func TestReceiverAdoptsForTheCurrentJob(t *testing.T) {
+	for name, load := range map[string]Load{"job ended": "", "never": LoadNever, "new job": LoadStartup} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			f.Load(f.JVM.ID)
+			first := enroll(h, checkout, LoadRuntime)
+			var next *Registration
+			calls := 0
+			h.sys.Now = func() time.Time {
+				// The second call follows the look at the threads.
+				if calls++; calls == 2 {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					delete(h.registrations, checkout)
+					if load != "" {
+						next = enroll(h, checkout, load)
+					}
+				}
+				return exportTime
+			}
+			got := h.adopt(f.JVM.ID, fakehost.Account)
+			require.Equal(t, 2, calls)
+			require.Empty(t, first.ingress.Instances())
+			if load != LoadStartup {
+				require.Nil(t, got)
+				return
+			}
+			require.Same(t, next, got)
+			require.Equal(t, []string{fakehost.Instance}, next.ingress.Instances())
+		})
+	}
+}
+
 func TestReceiverRefusesBody(t *testing.T) {
 	f, h := newHost(t)
 	f.Load(f.JVM.ID)

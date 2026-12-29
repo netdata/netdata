@@ -95,6 +95,7 @@ func TestGateCountsJVMsWithTheAgent(t *testing.T) {
 		refused
 		exited
 		hidden
+		namespaced
 	)
 	add := func(account uint32, jar string, agent func(jvm.Process)) {
 		p := fakeproc.JVM(fakeproc.PID+int(account), account, jar)
@@ -114,18 +115,94 @@ func TestGateCountsJVMsWithTheAgent(t *testing.T) {
 	add(noJob, "orders.jar", threads(jvm.AgentThread))
 	add(neverCollects, "never.jar", threads(jvm.AgentThread))
 	add(refused, fakehost.JAR, threads("netdata-options"))
+	// One account can own the processes of many IDs in a user namespace.
+	add(namespaced, fakehost.JAR, func(p jvm.Process) {
+		f.Proc.StartAgent(p.PID)
+		f.Proc.WriteOf(p.PID, "uid_map", "0 100000 65536\n")
+	})
 	add(exited, fakehost.JAR, func(p jvm.Process) { mark(p); f.Proc.Remove(p.PID) })
 	// Still running, but no longer in the list.
 	add(hidden, fakehost.JAR, func(p jvm.Process) { mark(p); f.Proc.WriteOf(p.PID, "comm", "renamed\n") })
 	want := map[uint32]int{fakehost.Account: 1, started: 1, both: 1, hidden: 1}
-	assert.Equal(t, want, h.countAgents())
+	count, err := h.countAgents()
+	require.NoError(t, err)
+	assert.Equal(t, want, count)
 
 	f.Proc.Remove(1)
 	delete(want, started)
-	assert.Equal(t, want, h.countAgents(), "without a list")
+	count, err = h.countAgents()
+	require.ErrorIs(t, err, jvm.ErrHidden)
+	assert.Equal(t, want, count, "without a list")
 	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	h.sys.MarkerDir = f.Proc.Dir + "/uptime"
-	assert.Equal(t, map[uint32]int{started: 1, both: 1}, h.countAgents(), "unreadable markers")
+	count, err = h.countAgents()
+	require.Error(t, err)
+	assert.Equal(t, map[uint32]int{started: 1, both: 1}, count, "unreadable markers")
+}
+
+// Any account can run thousands of processes that look like JVMs. The JVMs here have
+// started with the launch option, so nothing but the count speaks for them.
+func TestGateCountsDespiteProcessesOfOthers(t *testing.T) {
+	const hostile = fakehost.Account + 1
+	f, h := newHost(t)
+	now := exportTime
+	h.sys.Now = func() time.Time { return now }
+	enroll(h, checkout, LoadStartup)
+	f.Proc.StartAgent(f.JVM.PID)
+	early := &gate{host: h}
+	require.Equal(t, 1+spareConns, early.limit(fakehost.Account, 1))
+	for i := range 2049 {
+		f.Proc.Add(fakeproc.JVM(1000+i, hostile, "orders.jar"))
+	}
+	_, err := jvm.List(t.Context(), f.Proc.Dir)
+	require.ErrorIs(t, err, jvm.ErrTooMany)
+
+	require.Equal(t, 1+spareConns, (&gate{host: h}).limit(fakehost.Account, 1), "the first count of this run")
+	now = now.Add(h.sys.Interval)
+	require.Equal(t, 1+spareConns, early.limit(fakehost.Account, 1))
+	require.Zero(t, early.limit(hostile, 1))
+}
+
+func TestGateKeepsTheCountWhenItCannotCount(t *testing.T) {
+	f, h := newHost(t)
+	now := exportTime
+	h.sys.Now = func() time.Time { return now }
+	enroll(h, checkout, LoadStartup)
+	f.Proc.StartAgent(f.JVM.PID)
+	load := func(pid int) {
+		loaded := fakeproc.JVM(pid, fakehost.Account+1, fakehost.JAR)
+		f.Proc.Add(loaded)
+		f.Load(loaded.ID)
+	}
+	load(fakeproc.PID + 1)
+	g := &gate{host: h}
+	require.Equal(t, 1+spareConns, g.limit(fakehost.Account, 1))
+	require.Equal(t, 1+spareConns, g.limit(fakehost.Account+1, 1))
+
+	f.Proc.Remove(1)
+	load(fakeproc.PID + 2)
+	now = now.Add(h.sys.Interval)
+	require.Equal(t, 1+spareConns, g.limit(fakehost.Account, 1))
+	require.Equal(t, 2+spareConns, g.limit(fakehost.Account+1, 1), "a marker is enough")
+
+	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
+	f.Proc.Remove(f.JVM.PID)
+	now = now.Add(h.sys.Interval)
+	require.Zero(t, g.limit(fakehost.Account, 1), "the next count is complete")
+}
+
+func TestGateStopsAtTheLimitOfAnAccount(t *testing.T) {
+	f, h := newHost(t)
+	enroll(h, checkout, LoadStartup)
+	f.Proc.Remove(f.JVM.PID)
+	for i := range maxAccountConns + 1 {
+		p := fakeproc.JVM(fakeproc.PID+i, fakehost.Account, fakehost.JAR)
+		f.Proc.Add(p)
+		f.Proc.StartAgent(p.PID)
+	}
+	count, err := h.countAgents()
+	require.NoError(t, err)
+	require.Equal(t, map[uint32]int{fakehost.Account: maxAccountConns}, count)
 }
 
 func TestGateCountsAgainWhenItMustAndMay(t *testing.T) {

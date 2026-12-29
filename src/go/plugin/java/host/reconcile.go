@@ -17,6 +17,9 @@ import (
 func (h *Host) refresh(ctx context.Context) {
 	h.tasks.Lock()
 	defer h.tasks.Unlock()
+	h.mu.Lock()
+	clear(h.adopted)
+	h.mu.Unlock()
 	listed, marked, err := h.list(ctx)
 	if ctx.Err() != nil {
 		return
@@ -67,6 +70,9 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	known := h.targets
 	h.targets = make(map[procfs.ID]*target, len(targets))
 	for _, t := range targets {
+		if _, ok := h.adopted[t.ID]; ok {
+			t.agent.Running = true
+		}
 		h.targets[t.ID] = t
 	}
 	for _, id := range marked {
@@ -113,7 +119,12 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	for app, reg := range h.registrations {
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
-			if t := h.targets[id]; t == nil || t.Application != app || !h.assess(t).collects {
+			t := h.targets[id]
+			if _, ok := h.adopted[id]; ok && t == nil {
+				// It has started after this list.
+				continue
+			}
+			if t == nil || t.Application != app || !h.assess(t).collects {
 				reg.revoke(instance)
 			}
 		}

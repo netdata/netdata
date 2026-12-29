@@ -90,34 +90,49 @@ func BundledLauncher() string {
 // BundledStartFile has the launch option as a systemd environment file.
 func BundledStartFile() string { return filepath.Join(buildinfo.StockDataDir, "java/start.env") }
 
-// List describes every JVM. It skips processes that cannot be inspected, because
-// they may have exited meanwhile.
+// List describes every JVM.
 func List(ctx context.Context, procRoot string) ([]Process, error) {
+	var processes []Process
+	err := Walk(ctx, procRoot, func(p Process) error {
+		if len(processes) == maxProcesses {
+			return ErrTooMany
+		}
+		processes = append(processes, p)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return processes, nil
+}
+
+// Walk describes one JVM after the other until visit returns an error. It skips
+// processes that cannot be inspected, because they may have exited meanwhile.
+func Walk(ctx context.Context, procRoot string, visit func(Process) error) error {
 	if _, err := os.ReadFile(procfs.Path(procRoot, 1, "stat")); err != nil {
-		return nil, ErrHidden
+		return ErrHidden
 	}
 	own, err := ownNamespaces(procRoot)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	dir, err := os.Open(procRoot)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer dir.Close()
 	accounts := accountNames{procRoot: procRoot}
-	var processes []Process
 	for {
 		entries, err := dir.ReadDir(procfsBatch)
 		if err == io.EOF {
-			return processes, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return err
 			}
 			pid, err := strconv.Atoi(entry.Name())
 			if err != nil || pid <= 0 {
@@ -127,10 +142,9 @@ func List(ctx context.Context, procRoot string) ([]Process, error) {
 			if err != nil || p == nil {
 				continue
 			}
-			if len(processes) == maxProcesses {
-				return nil, ErrTooMany
+			if err := visit(*p); err != nil {
+				return err
 			}
-			processes = append(processes, *p)
 		}
 	}
 }

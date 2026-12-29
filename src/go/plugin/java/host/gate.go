@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -38,7 +39,14 @@ func (g *gate) limit(account uint32, wanted int) int {
 	now := g.host.sys.Now()
 	missing := g.known(account) < min(wanted, maxAccountConns)
 	if g.recount.over(now) && (missing || !now.Before(g.expires)) {
-		g.jvms = g.host.countAgents()
+		counts, err := g.host.countAgents()
+		if err != nil {
+			// Nothing proves that the JVMs of the last count have ended.
+			for account, jvms := range g.jvms {
+				counts[account] = max(counts[account], jvms)
+			}
+		}
+		g.jvms = counts
 		counted := g.host.sys.Now()
 		g.expires = counted.Add(g.host.sys.Interval)
 		g.recount.start(now, counted)
@@ -54,28 +62,33 @@ func (g *gate) known(account uint32) int {
 	return min(jvms+spareConns, maxAccountConns)
 }
 
-// countAgents counts the JVMs whose exports can be accepted, by account. Without a
-// list of the JVMs, those with a marker still count.
-func (h *Host) countAgents() map[uint32]int {
+// countAgents counts the JVMs whose exports can be accepted, by account. With an error,
+// some are missing. Processes of one account must not change the count of another one,
+// so there is no limit for the whole host. One count serves all accounts, because a
+// user namespace gives one account thousands of IDs, and each could cause a count of
+// its own.
+func (h *Host) countAgents() (map[uint32]int, error) {
 	counts := make(map[uint32]int)
-	marked, _ := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
+	marked, markedErr := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
 	for _, id := range marked {
 		if status, err := procfs.ReadStatus(procfs.Path(h.sys.ProcDir, id.PID, "")); err == nil {
 			counts[status.UID]++
 		}
 	}
-	listed, _ := jvm.List(context.Background(), h.sys.ProcDir)
-	h.mu.Lock()
-	listed = slices.DeleteFunc(listed, func(p jvm.Process) bool {
-		return h.collector(p.Application) == nil || slices.Contains(marked, p.ID)
-	})
-	h.mu.Unlock()
-	for _, p := range listed {
-		if jvm.ReadAgent(h.sys.ProcDir, p.PID).Running {
+	err := jvm.Walk(context.Background(), h.sys.ProcDir, func(p jvm.Process) error {
+		if counts[p.UID] < maxAccountConns && mayExport(p) && h.collectsFrom(p.Application) &&
+			!slices.Contains(marked, p.ID) && jvm.ReadAgent(h.sys.ProcDir, p.PID).Running {
 			counts[p.UID]++
 		}
-	}
-	return counts
+		return nil
+	})
+	return counts, errors.Join(markedErr, err)
+}
+
+func (h *Host) collectsFrom(app jvm.Application) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.collector(app) != nil
 }
 
 // pause keeps work that any client can cause below a tenth of one CPU.
