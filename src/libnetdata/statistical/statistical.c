@@ -98,7 +98,7 @@ NETDATA_DOUBLE moving_average(const NETDATA_DOUBLE *series, size_t entries, size
 }
 
 static int statistical_unittest_assert_close(const char *name, NETDATA_DOUBLE expected, NETDATA_DOUBLE actual) {
-    if(ABS(expected - actual) <= 0.000001)
+    if((isnan(expected) && isnan(actual)) || ABS(expected - actual) <= 0.000001)
         return 0;
 
     fprintf(stderr, "statistical_unittest: %s failed, expected " NETDATA_DOUBLE_FORMAT ", got " NETDATA_DOUBLE_FORMAT "\n",
@@ -123,6 +123,17 @@ int statistical_unittest(void) {
                                                 ((NETDATA_DOUBLE)(sizeof(heap_series) / sizeof(heap_series[0])) + 1.0) / 2.0,
                                                 moving_average(heap_series, sizeof(heap_series) / sizeof(heap_series[0]),
                                                                sizeof(heap_series) / sizeof(heap_series[0])));
+
+    const NETDATA_DOUBLE samples[] = { 250, 260 };
+    const NETDATA_DOUBLE mixed[] = { NAN, 250, 260, INFINITY };
+    const NETDATA_DOUBLE repeated[] = { 250, 250 };
+    errors += statistical_unittest_assert_close("standard_deviation(empty)", NAN, standard_deviation(samples, 0));
+    errors += statistical_unittest_assert_close("standard_deviation(NaN)", NAN, standard_deviation(mixed, 1));
+    errors += statistical_unittest_assert_close("standard_deviation(single)", 0.0, standard_deviation(samples, 1));
+    errors += statistical_unittest_assert_close("standard_deviation(single finite)", 0.0, standard_deviation(mixed, 2));
+    errors += statistical_unittest_assert_close("standard_deviation(repeated)", 0.0, standard_deviation(repeated, 2));
+    errors += statistical_unittest_assert_close("standard_deviation(population)", 5.0, standard_deviation(samples, 2));
+    errors += statistical_unittest_assert_close("standard_deviation(mixed)", 5.0, standard_deviation(mixed, 4));
 
     if(errors)
         fprintf(stderr, "statistical_unittest: %d errors found\n", errors);
@@ -250,37 +261,20 @@ NETDATA_DOUBLE running_median_estimate(const NETDATA_DOUBLE *series, size_t entr
 
 NETDATA_DOUBLE standard_deviation(const NETDATA_DOUBLE *series, size_t entries) {
     if(unlikely(entries == 0)) return NAN;
-    if(unlikely(entries == 1)) return series[0];
 
-    const NETDATA_DOUBLE *value, *end = &series[entries];
     size_t count;
-    NETDATA_DOUBLE sum;
-
-    for(count = 0, sum = 0, value = series ; value < end ;value++) {
-        if(likely(netdata_double_isnumber(*value))) {
-            count++;
-            sum += *value;
-        }
-    }
-
+    NETDATA_DOUBLE sum = sum_and_count(series, entries, &count);
     if(unlikely(count == 0)) return NAN;
-    if(unlikely(count == 1)) return sum;
+    if(unlikely(count == 1)) return 0.0;
 
     NETDATA_DOUBLE average = sum / (NETDATA_DOUBLE)count;
-
-    for(count = 0, sum = 0, value = series ; value < end ;value++) {
-        if(netdata_double_isnumber(*value)) {
-            count++;
-            sum += powndd(*value - average, 2);
-        }
+    NETDATA_DOUBLE squared_deviations = 0;
+    for(size_t i = 0; i < entries; i++) {
+        if(netdata_double_isnumber(series[i]))
+            squared_deviations += powndd(series[i] - average, 2);
     }
 
-    if(unlikely(count == 0)) return NAN;
-    if(unlikely(count == 1)) return average;
-
-    NETDATA_DOUBLE variance = sum / (NETDATA_DOUBLE)(count); // remove -1 from count to have a population stddev
-    NETDATA_DOUBLE stddev = sqrtndd(variance);
-    return stddev;
+    return sqrtndd(squared_deviations / (NETDATA_DOUBLE)count);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
