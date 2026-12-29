@@ -22,6 +22,7 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 		dir: h.sys.UnitDir,
 		now: h.sys.Now(),
 	}
+	defer h.report()
 	h.tasks.Lock()
 	defer h.tasks.Unlock()
 	h.mu.Lock()
@@ -56,7 +57,6 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 		due = min(due, wait)
 	}
 	h.commit(targets, marked)
-	h.report()
 	signal(h.queued)
 	return due
 }

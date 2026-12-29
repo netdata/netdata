@@ -48,8 +48,8 @@ type Registration struct {
 
 	// The host's mu guards these.
 	ingress *ingest.Store
-	// reported has the JVMs whose agent or refusal is in the log.
-	reported map[procfs.ID]struct{}
+	// reported has the last status of each JVM that is in the log.
+	reported map[procfs.ID]string
 	// ended names the JVMs whose admission has ended since the last Collect.
 	ended []string
 }
@@ -64,7 +64,7 @@ func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 		cancel:      cancel,
 		tried:       make(map[procfs.ID]protocol.Result),
 		checked:     make(map[procfs.ID]protocol.Result),
-		reported:    make(map[procfs.ID]struct{}),
+		reported:    make(map[procfs.ID]string),
 		ingress:     ingest.New(),
 	}
 }

@@ -63,30 +63,60 @@ func checkoutRow(t *testing.T, h *Host) javafunc.Application {
 	return rows[i]
 }
 
-// A free place would not help an application that can never have the agent.
-func TestLimitDoesNotHideARefusal(t *testing.T) {
-	f, h := newHost(t)
-	reg := enroll(h, checkout, LoadRuntime)
-	for i := range maxProducers {
-		p := fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, "orders.jar")
-		f.Mark(p.ID)
-		f.Proc.Add(p)
+// A free place would not help an application that can never have the agent. A check that
+// did not finish tells nothing about that.
+func TestCheckAtTheLimit(t *testing.T) {
+	tests := map[string]struct {
+		outcome    string
+		wantStatus string
+		wantDetail string
+		want       JVMs
+	}{
+		"allowed": {
+			outcome:    protocol.Ready,
+			wantStatus: statusDeferred,
+			wantDetail: detailDeferred,
+			want:       JVMs{Waiting: 1},
+		},
+		"refused": {
+			outcome:    protocol.Blocked,
+			wantStatus: protocol.Blocked,
+			wantDetail: detailLimitRefused + "reason",
+			want:       JVMs{Refused: 1},
+		},
+		"not finished": {
+			outcome:    protocol.Unknown,
+			wantStatus: statusDeferred,
+			wantDetail: limitReached + "reason",
+			want:       JVMs{Waiting: 1},
+		},
 	}
-	h.refresh(t.Context())
-	h.settle(h.dispatch(), protocol.Result{
-		Status: protocol.Blocked,
-		Detail: "refused",
-	}, false)
-	row := checkoutRow(t, h)
-	assert.Equal(t, protocol.Blocked, row.Status)
-	assert.Equal(t, detailLimitRefused+"refused", row.Detail)
-	assert.Equal(t, &JVMs{Refused: 1}, reg.Collect().JVMs)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			reg := enroll(h, checkout, LoadRuntime)
+			for i := range maxProducers {
+				p := fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, "orders.jar")
+				f.Mark(p.ID)
+				f.Proc.Add(p)
+			}
+			h.refresh(t.Context())
+			h.settle(h.dispatch(), protocol.Result{
+				Status: test.outcome,
+				Detail: "reason",
+			}, false)
+			row := checkoutRow(t, h)
+			assert.Equal(t, test.wantStatus, row.Status)
+			assert.Equal(t, test.wantDetail, row.Detail)
+			assert.Equal(t, &test.want, reg.Collect().JVMs)
 
-	// With a free place, the load itself decides.
-	f.Proc.Remove(fakeproc.PID + 1)
-	h.refresh(t.Context())
-	assert.Equal(t, statusQueued, checkoutRow(t, h).Status)
-	assert.True(t, h.dispatch().loads())
+			// With a free place, the load itself decides.
+			f.Proc.Remove(fakeproc.PID + 1)
+			h.refresh(t.Context())
+			assert.Equal(t, statusQueued, checkoutRow(t, h).Status)
+			assert.True(t, h.dispatch().loads())
+		})
+	}
 }
 
 // The queue was filled when there was room for one more JVM.
@@ -174,12 +204,20 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: detail of the helper"))
 	require.Equal(t, 3, log.count("process "), "%s", log)
 
+	// The last line about a monitored JVM must not be a refusal.
+	f.Proc.StartAgent(refused.PID)
+	for range 3 {
+		h.refresh(t.Context())
+	}
+	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the agent is loaded"))
+	require.Equal(t, 4, log.count("process "), "%s", log)
+
 	// An application that keeps failing right after its start would fill the log.
 	f.Proc.Remove(refused.PID)
 	f.Proc.SetAge(jvm.StartupAge - time.Second)
 	f.Proc.StartThread(add(5, "orders.jar").PID, "netdata-stack")
 	h.refresh(t.Context())
-	require.Equal(t, 3, log.count("process "), "%s", log)
+	require.Equal(t, 4, log.count("process "), "%s", log)
 }
 
 func TestInterruptedCheckIsRepeated(t *testing.T) {

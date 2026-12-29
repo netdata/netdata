@@ -9,7 +9,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
-// report logs each JVM of a job once: that it has the agent, or why not.
+// report logs once for each JVM of a job that it has the agent, and before that at most
+// once why not.
 func (h *Host) report() {
 	var loaded, refused []string
 	h.mu.Lock()
@@ -19,7 +20,8 @@ func (h *Host) report() {
 			continue
 		}
 		// An application that keeps failing right after its start would fill the log.
-		if _, ok := reg.reported[id]; ok || t.Age < jvm.StartupAge {
+		logged, ok := reg.reported[id]
+		if logged == protocol.Attached || t.Age < jvm.StartupAge {
 			continue
 		}
 		a := h.assess(t)
@@ -29,12 +31,14 @@ func (h *Host) report() {
 			continue
 		case a.status == protocol.Attached:
 			loaded = append(loaded, line+"the agent is loaded")
+		case ok:
+			continue
 		case a.status == protocol.Blocked, a.status == protocol.Unknown, a.status == statusUnsupported:
 			refused = append(refused, line+a.detail)
 		default:
 			continue
 		}
-		reg.reported[id] = struct{}{}
+		reg.reported[id] = a.status
 	}
 	h.mu.Unlock()
 	// Writing can take long, so nothing may wait for it.

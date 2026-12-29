@@ -88,8 +88,9 @@ func wayBack(what, option string) string {
 // otherRefused explains why an application gets no instructions, although the
 // examined JVM could have the option.
 func otherRefused(pid int) string {
-	return fmt.Sprintf("This JVM could start with the launch option, but the process %d of the same application might not, "+
-		"and the option can reach both. The details of that process tell what to change first.", pid)
+	return fmt.Sprintf("This JVM could start with the launch option, but Netdata has found a reason against it for the "+
+		"process %d of the same application, and the option can reach both. The details of that process tell what to "+
+		"change first.", pid)
 }
 
 func otherUnchecked(pid int) string {

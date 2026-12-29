@@ -96,9 +96,8 @@ const (
 var (
 	limitReached = fmt.Sprintf("Netdata loads the agent into up to %d running JVMs of a host, and it has done so. ",
 		maxProducers)
-	detailLimitChecking = limitReached + detailChecking
-	detailDeferred      = limitReached + "Set load to startup in the job to load the agent with the next start instead."
-	detailLimitRefused  = limitReached + "Loading it with the next start of the application (load: startup) does not work either. "
+	detailDeferred     = limitReached + "Set load to startup in the job to load the agent with the next start instead."
+	detailLimitRefused = limitReached + "Loading it with the next start of the application (load: startup) does not work either. "
 )
 
 func detailNever(app jvm.Application) string {
@@ -228,11 +227,13 @@ func (h *Host) assessLoad(a *assessment, t *target, reg *Registration, busy bool
 		a.status, a.detail = protocol.Unknown, detailPriorLoad
 	case h.full:
 		a.status, a.detail = statusDeferred, detailDeferred
-		if a.assessCheck(reg.checked[t.ID], busy) {
+		if !a.assessCheck(reg.checked[t.ID], busy) {
+			break
+		}
+		if a.status == statusChecking || a.status == protocol.Unknown {
+			a.status, a.detail = statusDeferred, limitReached+a.detail
+		} else {
 			a.detail = detailLimitRefused + a.detail
-			if a.status == statusChecking {
-				a.status, a.detail = statusDeferred, detailLimitChecking
-			}
 		}
 	default:
 		a.status, a.detail, a.wanted = statusQueued, detailWaiting, loading

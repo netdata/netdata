@@ -75,6 +75,10 @@ func TestTimeOfTheNextList(t *testing.T) {
 			change: func(f *fakehost.Host, _ *Host) { f.Proc.Remove(fakeproc.PID); f.Proc.Add(jvmOf(1)) },
 			want:   []int{0, 5, 65},
 		},
+		"a service gets the launch option": {
+			change: func(_ *fakehost.Host, h *Host) { time.Sleep(12 * time.Second); addOption(t, h, "shop.service", 0) },
+			want:   []int{0, 15, 75},
+		},
 		"a JVM starts every second": {
 			change: func(f *fakehost.Host, _ *Host) {
 				for i := range 19 {

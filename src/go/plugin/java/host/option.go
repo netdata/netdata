@@ -22,6 +22,18 @@ const maxOptionFile = 4096
 // unitDir has the units of the administrator.
 const unitDir = "/etc/systemd/system"
 
+// optionFiles returns the files of all services, each with the time of its last change.
+func optionFiles(dir string) []string {
+	paths, _ := filepath.Glob(filepath.Join(dir, "*.d", optionFile))
+	var files []string
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil {
+			files = append(files, path+" "+info.ModTime().String())
+		}
+	}
+	return files
+}
+
 // option tells whether the launch option of the service can have reached a JVM.
 type option int
 

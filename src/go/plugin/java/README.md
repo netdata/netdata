@@ -249,11 +249,11 @@ supervisord with `command=`, don't expand `$(…)`. Let them start a script that
 ## From a running JVM to charts
 
 1. The host part lists the JVMs when the plugin starts and at least every minute. Every five seconds it looks whether
-   other `java` processes run than before, and [lists them again](host/host.go) if so. It also does that when a job
-   starts, when a JVM is old enough for a load or an application for its job, and at the first export of an unknown JVM.
-   Lists take less than a tenth of the time, however often applications start. [Listing](internal/jvm/) needs no
-   privileges. It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
-   [load markers](internal/marker/) and the registrations.
+   other `java` processes run than before or a service has got the launch option, and
+   [lists the JVMs again](host/host.go) if so. It also does that when a job starts, when a JVM is old enough for a load
+   or an application for its job, and at the first export of an unknown JVM. Lists take less than a tenth of the time,
+   however often applications start. [Listing](internal/jvm/) needs no privileges. It offers every complete list to the
+   discovery and [reconciles](host/reconcile.go) it with the [load markers](internal/marker/) and the registrations.
 2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: startup` or
    `load: runtime` opens the receiver on a port that only privileged processes can open. The
    [control loop](host/control.go) [dispatches](host/dispatch.go) one load or check at a time for all jobs.

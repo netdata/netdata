@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,8 +41,8 @@ type System struct {
 	// Interval is the longest time between two lists. It also separates two attempts to
 	// open a failed receiver.
 	Interval time.Duration
-	// LookInterval separates two looks for JVMs that have started or ended, and two
-	// lists that nobody has requested.
+	// LookInterval separates two looks for changes, and two lists that nobody has
+	// requested.
 	LookInterval time.Duration
 	// ListPause separates two lists in any case.
 	ListPause time.Duration
@@ -171,16 +172,26 @@ func (h *Host) Run(ctx context.Context) {
 		}
 	}()
 	for ctx.Err() == nil {
-		begin, running := time.Now(), jvm.PIDs(h.sys.ProcDir)
+		begin, seen := time.Now(), h.look()
 		due := h.refresh(ctx)
-		h.waitForList(ctx, begin, running, due)
+		h.waitForList(ctx, begin, seen, due)
 	}
 }
 
-// waitForList returns when the next list is due: after a request, when other Java
-// processes run than before the last list, or when that list is due to change by itself.
+// look returns what makes a new list necessary when it changes: the Java processes, and
+// the files that add the launch option to services.
+func (h *Host) look() []string {
+	seen := optionFiles(h.sys.UnitDir)
+	for _, pid := range jvm.PIDs(h.sys.ProcDir) {
+		seen = append(seen, strconv.Itoa(pid))
+	}
+	return seen
+}
+
+// waitForList returns when the next list is due: after a request, when a look differs
+// from the one before the last list, or when that list is due to change by itself.
 // Lists take less than a tenth of the time, also when applications start all the time.
-func (h *Host) waitForList(ctx context.Context, begin time.Time, running []int, due time.Duration) {
+func (h *Host) waitForList(ctx context.Context, begin time.Time, seen []string, due time.Duration) {
 	// Any account can start and end Java processes.
 	rest := 9 * time.Since(begin)
 	next := time.After(max(due, h.sys.LookInterval, rest))
@@ -200,7 +211,7 @@ func (h *Host) waitForList(ctx context.Context, begin time.Time, running []int, 
 		case <-next:
 			return
 		case <-looks.C:
-			if !slices.Equal(running, jvm.PIDs(h.sys.ProcDir)) {
+			if !slices.Equal(seen, h.look()) {
 				return
 			}
 		}
