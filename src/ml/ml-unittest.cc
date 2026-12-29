@@ -2606,7 +2606,7 @@ static ml_life_chart ml_life_chart_create(RRDHOST *host, const char *name)
     c.st = rrdset_create(host, "mllife", name, name, "mllife", NULL, "Unit Testing", "a value", "unittest",
                          NULL, 1, 1, RRDSET_TYPE_LINE);
     c.rd = rrddim_add(c.st, "dim", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    c.dim = (ml_dimension_t *) c.rd->ml_dimension;
+    c.dim = reinterpret_cast<ml_dimension_t *>(c.rd->ml_dimension);
     c.id = rrdset_id(c.st);
     if (!c.dim)
         fatal("ML life-cycle: chart '%s' has no ML state", c.id.c_str());
@@ -3059,11 +3059,17 @@ extern "C" int ml_node_removal_unittest(int which)
     ml_life_failures = 0;
 
     // commands run only when the command server is up: give it a pipe of its own, never the one of an installed agent
+    char pipedir[] = "/tmp/netdata-ml-unittest-XXXXXX";
+    if (!mkdtemp(pipedir)) {
+        fprintf(stderr, " >>> ML node removal: FAIL: cannot create a directory for the command pipe\n");
+        return 1;
+    }
     char pipename[FILENAME_MAX + 1];
-    snprintfz(pipename, sizeof(pipename), "/tmp/netdata-ml-unittest-%d.pipe", (int) getpid());
+    snprintfz(pipename, sizeof(pipename), "%s/netdata.pipe", pipedir);
     setenv("NETDATA_PIPENAME", pipename, 1);
     if (strcmp(daemon_pipename(), pipename) != 0) {
         fprintf(stderr, " >>> ML node removal: FAIL: the command pipe is already set to '%s'\n", daemon_pipename());
+        rmdir(pipedir);
         return 1;
     }
     commands_init();    // starts the server
@@ -3090,6 +3096,7 @@ extern "C" int ml_node_removal_unittest(int which)
     rrdhost_free_ephemeral_time_s = saved_ephemeral;
     commands_exit();
     unlink(pipename);
+    rmdir(pipedir);
     return ml_life_result("node removal");
 }
 
