@@ -778,6 +778,66 @@ class DeployCatalogueTest(unittest.TestCase):
 
 
 class TrapPromptTest(unittest.TestCase):
+    # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
+    SAFETY = {
+        'existing jobs': (
+            'tell me for each one its name, address and port, and whether it accepts any sender or any community.',
+            'It accepts any sender when `allowlist.source_cidrs` is missing or empty, or covers every address.',
+            'It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or '
+            'empty.',
+            'If its `source.trusted_relays` covers every address, show me that too: any sender it accepts can then '
+            'name another address as the source of a trap.',
+            'Never show me its communities or keys.',
+            'Tell me that this prompt does not restrict a job I do not choose to change.',
+            'ask me below only for what is missing or open to everyone.',
+        ),
+        'jobs of the UI': (
+            'Ask me whether other trap jobs were saved from the Netdata UI. They are not in this file, so this prompt '
+            'neither sees nor restricts them: tell me to check there which senders and communities they accept.',
+        ),
+        'nothing assumed': (
+            'Ask me for each value below, and never assume one. You may suggest a value you find on this machine, but '
+            'do not use it until I confirm it.',
+            'Use `0.0.0.0` or `::`, which listen on every interface, only if I explicitly choose it.',
+        ),
+        'senders': (
+            'as CIDRs (`/32` or `/128` for a single address). At least one is required. Refuse `0.0.0.0/0` and '
+            '`::/0`, or ranges that together cover every address, unless I explicitly confirm that any sender is '
+            'allowed.',
+        ),
+        'communities': (
+            '`communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not '
+            'go on without one.',
+        ),
+        'SNMPv3': (
+            'Leaving out `auth_proto` or `priv_proto`, or setting it to `none`, turns off authentication or '
+            'encryption: do so only if I explicitly say so.',
+            'Only if I choose it, set `dynamic_engine_id_discovery: true` instead:',
+        ),
+        'secrets': (
+            'For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value.',
+            'Do not open it or print it.',
+            'If I decline, tell me that the value will be stored in plain text in `go.d/snmp_traps.conf` and in any '
+            'backup made of it, which other users of this machine may be able to read. Then wait for my answer before '
+            'you write it.',
+            'Show me the job without its communities and keys.',
+            'Do not send one yourself, because the command would show the community or keys.',
+        ),
+        'other jobs and settings': (
+            'Do not uncomment the stock example, because it accepts every sender.',
+            'if so, stop, because it overrides this file.',
+        ),
+        'relays': (
+            'Keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask '
+            'for them. Trust a relay only by an address I give you, never by a subnet or a range that covers every '
+            'address.',
+        ),
+        'devices': ('Do not change any device or firewall.',),
+        'a missing trap': (
+            'Do not widen `allowlist.source_cidrs`, `communities` or `versions` to make it arrive.',
+        ),
+    }
+
     @classmethod
     def setUpClass(cls):
         # The coverage tables take minutes to read from the trap profiles and are not part of a prompt.
@@ -827,7 +887,58 @@ class TrapPromptTest(unittest.TestCase):
                     self.assertIn(f'`{key}`', prompt)
                 self.assertNotIn('address: 0.0.0.0', prompt)
                 self.assertNotIn('public', prompt)
-                self.assertIn('Refuse `0.0.0.0/0`', prompt)
+
+    def test_every_safety_requirement_is_in_every_prompt(self):
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            text = ' '.join(prompt.split())
+            for requirement, sentences in self.SAFETY.items():
+                for sentence in sentences:
+                    with self.subTest(requirement, sentence=sentence):
+                        self.assertEqual(1, text.count(sentence))
+
+    def test_relay_is_added_by_its_address(self):
+        text = ' '.join(self.prompts['SNMP Trap Relay Source Resolution'].split())
+        self.assertIn('Ask me for the address of each relay, and add it, as `/32` or `/128`, to '
+                      '`source.trusted_relays` and to `allowlist.source_cidrs`', text)
+
+    def test_node_attribution_does_not_prescribe_the_address(self):
+        self.assertNotIn('must be the address their traps come from', self.prompts['SNMP Trap Node Attribution'])
+
+    def test_trap_is_verified_on_the_chart_before_the_journal(self):
+        charts = _common.load_yaml(REPO_ROOT / 'src/go/plugin/go.d/collector/snmp_traps/charts.yaml')
+        group = charts['groups'][0]
+        chart = next(chart for chart in group['charts'] if chart['id'] == 'pipeline')
+        context = '.'.join([charts['context_namespace'], group['context_namespace'], chart['context']])
+        dimensions = {dimension['name'] for dimension in chart['dimensions']}
+        self.assertEqual(['job_name'], chart['instances']['by_labels'])
+        self.assertLessEqual({'received', 'committed', 'dropped'}, dimensions)
+        # Without `unaligned`, the query answers for the last whole five minutes and misses a trap that just arrived.
+        query = (f"curl -s 'http://localhost:19999/api/v1/data?context={context}&chart_labels_filter=job_name:<job>"
+                 "&after=-300&points=1&group=max&options=unaligned&format=json'")
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            verify = ' '.join(prompt.split('## Verify')[1].split())
+            self.assertIn(query, verify)
+            for dimension in ('received', 'committed', 'dropped'):
+                self.assertIn(f'`{dimension}`', verify)
+            self.assertLess(verify.index(query), verify.index('journalctl'))
+            self.assertIn('a signed-in member of the node\'s Netdata Cloud Space with permission to view sensitive '
+                          'data, on a paid plan or an active trial', verify)
+
+    def test_port_check_says_what_root_adds(self):
+        for prompt in self.distinct:
+            self.assertIn('It shows which process uses a port only for your own processes, unless it runs as root.',
+                          ' '.join(prompt.split()))
+
+    def test_listener_entry_has_the_shared_prompt(self):
+        listener, = _common.load_yaml(REPO_ROOT / 'src/go/plugin/go.d/collector/snmp_traps/metadata.yaml')['modules']
+        self.assertEqual(gen_npm_catalog.SNMP_TRAPS_PROMPT, listener.get('agent_prompt'))
+        vendor = next(iter(self.vendors.values()))
+        rendered = [render_agent_prompt(get_jinja_env(), {**module, 'integration_type': 'collector'})
+                    for module in (listener, vendor)]
+        self.assertEqual(rendered[0], rendered[1])
+        self.assertEqual([], rendered[0][1])
 
     def test_job_has_the_keys_of_the_collector_and_no_values(self):
         schema = json.loads((REPO_ROOT / 'src/go/plugin/go.d/collector/snmp_traps/config_schema.json')
