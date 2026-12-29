@@ -44,7 +44,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 		protocol.Unknown: {
 			first:  protocol.Unknown,
 			detail: "detail of the helper",
-			second: statusWaitingForData,
+			second: protocol.Unknown,
 			loads:  1,
 		},
 		protocol.Blocked: {

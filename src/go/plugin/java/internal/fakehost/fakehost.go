@@ -118,7 +118,12 @@ func (h *Host) Attach(_ context.Context, req protocol.Request) protocol.Result {
 			Detail: "the process has exited",
 		}
 	}
-	if h.Outcome != protocol.Blocked {
+	switch h.Outcome {
+	case protocol.Blocked:
+	case protocol.Unknown:
+		// The helper gives up before the agent runs.
+		h.Mark(req.ID())
+	default:
 		h.Load(req.ID())
 	}
 	return protocol.Result{

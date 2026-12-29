@@ -208,8 +208,12 @@ func (h *Host) obstacle(t *target, reg *Registration) (status, detail string) {
 // assessLoad describes a JVM that has the agent or shall get it now.
 func (h *Host) assessLoad(a *assessment, t *target, reg *Registration, busy bool) {
 	attempt := reg.tried[t.ID]
-	if (t.marked || t.agent.Running) && attempt.Status == protocol.Blocked {
+	switch {
+	case attempt.Status == protocol.Blocked && (t.marked || t.agent.Running):
 		// Something else has loaded the agent since then.
+		attempt = protocol.Result{}
+	case attempt.Status == protocol.Unknown && t.agent.Running:
+		// The load took longer than the helper has waited.
 		attempt = protocol.Result{}
 	}
 	switch {

@@ -110,9 +110,9 @@ func TestStateOfAJVM(t *testing.T) {
 			load: LoadRuntime, attempt: outcome(protocol.Attached),
 			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
-		"marker removed after an unconfirmed load": {
-			load: LoadRuntime, agent: true, attempt: outcome(protocol.Unknown),
-			status: protocol.Unknown, detail: "helper", restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+		"agent runs after an unconfirmed load": {
+			load: LoadRuntime, marked: true, agent: true, attempt: outcome(protocol.Unknown),
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"unconfirmed": {
 			load: LoadRuntime, marked: true, attempt: outcome(protocol.Unknown),
@@ -484,15 +484,12 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 
 // A JVM exports before the helper answers, and also while the list misses it.
 func TestStateAfterAnExport(t *testing.T) {
-	for outcome, detail := range map[string]string{
-		protocol.Attached: detailNoFreshData,
-		protocol.Unknown:  "helper",
-	} {
-		t.Run(outcome, func(t *testing.T) { testStateAfterAnExport(t, outcome, detail) })
+	for _, outcome := range []string{protocol.Attached, protocol.Unknown} {
+		t.Run(outcome, func(t *testing.T) { testStateAfterAnExport(t, outcome) })
 	}
 }
 
-func testStateAfterAnExport(t *testing.T, outcome, detail string) {
+func testStateAfterAnExport(t *testing.T, outcome string) {
 	f, h := newHost(t)
 	now := exportTime
 	h.sys.Now = func() time.Time { return now }
@@ -517,7 +514,7 @@ func testStateAfterAnExport(t *testing.T, outcome, detail string) {
 	expect(statusCollecting, JVMs{Collecting: 1})
 	now = now.Add(SourceMaxAge)
 	expect(statusNoFreshData, JVMs{NoData: 1})
-	assert.Equal(t, detail, applications(t, h)[0].Detail)
+	assert.Equal(t, detailNoFreshData, applications(t, h)[0].Detail)
 
 	now = exportTime
 	f.Proc.WriteOf(f.JVM.PID, "comm", "renamed\n")

@@ -228,6 +228,31 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	require.Equal(t, 4, log.count("process "), "%s", log)
 }
 
+// The helper can give up before a slow application has started the agent.
+func TestAgentRunsAfterUnconfirmedLoad(t *testing.T) {
+	f, h := newHost(t)
+	log := recordLog(h)
+	enroll(h, checkout, LoadRuntime)
+	h.refresh(t.Context())
+	next := h.dispatch()
+	require.NotNil(t, next)
+	f.Mark(next.process.ID)
+	h.settle(next, protocol.Result{
+		Status: protocol.Unknown,
+		Detail: "detail of the helper",
+	}, false)
+	require.Equal(t, protocol.Unknown, applications(t, h)[0].Status)
+
+	f.Proc.StartAgent(f.JVM.PID)
+	for range 3 {
+		h.refresh(t.Context())
+	}
+	assert.Equal(t, statusWaitingForData, applications(t, h)[0].Status)
+	assert.Empty(t, h.pending)
+	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: detail of the helper"), "%s", log)
+	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: the agent is loaded"), "%s", log)
+}
+
 func TestInterruptedCheckIsRepeated(t *testing.T) {
 	_, h := newHost(t)
 	reg := enroll(h, checkout, LoadStartup)

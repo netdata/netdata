@@ -251,7 +251,7 @@ func TestWithdrawWhileAttaching(t *testing.T) {
 // A job ends or changes while the agent is being loaded for another one.
 func TestLoadContinuesWithoutOtherJobs(t *testing.T) {
 	f, h := newHost(t)
-	// Without the result of the helper, the row would show a running agent.
+	// Without the result of the helper, the row would have another text.
 	f.Outcome = protocol.Unknown
 	started, finish := make(chan struct{}), make(chan struct{})
 	h.sys.Attach = func(ctx context.Context, req protocol.Request) protocol.Result {
