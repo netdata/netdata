@@ -902,6 +902,7 @@ if ! cmake_install "${NETDATA_BUILD_DIR}"; then
   fatal "Failed to install Netdata." I000C
 fi
 
+# -----------------------------------------------------------------------------
 # CMake leaves the files of an earlier build with java.plugin. The plugin cannot work with an Agent without it. An
 # earlier run can have been interrupted at any point.
 java_bundle="${DESTDIR:-}${NETDATA_PREFIX}/usr/share/netdata/java"
