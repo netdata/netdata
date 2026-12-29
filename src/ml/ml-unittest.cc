@@ -3016,7 +3016,43 @@ static void ml_life_test_remove_node(const char *guid, ml_life_phase phase, bool
     ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
 }
 
-// `which`: 0 to 3 for one case, anything else for all of them (a sanitizer ends the process at the first one it stops)
+static void ml_life_take_as_remover(RRDHOST *host)
+{
+    ml_life_require(ml_life_wait_for([host] { return rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock); }),
+                    "a remover can take the node between two uses by ML");
+}
+
+// A removal that starts and gives up: meanwhile ML cannot use the node, but it keeps its dimensions queued.
+static void ml_life_test_refused_pin(const char *guid)
+{
+    fprintf(stderr, "  refuse the node to ML during a removal that gives up...\n");
+    RRDHOST *host = ml_life_host_create(guid, "ml-node-pin");
+    ml_life_chart c = ml_life_chart_create(host, "refused");
+    DimensionLookupInfo DLI(host->machine_guid, c.st->id, c.rd->id);
+
+    ml_life_take_as_remover(host);
+    {
+        AcquiredDimension refused(DLI);
+        ML_LIFE_CHECK(!refused.acquired() && refused.unavailable_temporarily() &&
+                      strcmp(refused.acquire_failure(), "host is being removed") == 0,
+                      "a node being removed is temporarily unavailable, with its own reason");
+    }
+    // (the worker is not used when the dimension cannot be acquired)
+    ml_worker_result res = ml_worker_create_new_model(nullptr, { DLI });
+    ML_LIFE_CHECK(res == ML_WORKER_RESULT_DIMENSION_UNAVAILABLE && ml_should_requeue_create_new_model(res),
+                  "a dimension of a node being removed is requeued, not dropped");
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+
+    ml_life_park(c, ML_LIFE_TRAINING);
+    ml_life_unpark(c, ML_LIFE_TRAINING);
+
+    ml_life_chart_delete(c);
+    ml_life_take_as_remover(host);     // ML leaves no pin behind
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+    ml_life_host_free(host);
+}
+
+// `which`: 0 to 4 for one case, anything else for all of them (a sanitizer ends the process at the first one it stops)
 extern "C" int ml_node_removal_unittest(int which)
 {
     fprintf(stderr, "\nML node removal tests:\n");
@@ -3042,9 +3078,11 @@ extern "C" int ml_node_removal_unittest(int which)
         "a11ce000-0000-4000-8000-0000000000c3", "a11ce000-0000-4000-8000-0000000000c4",
     };
     for (int i = 0; i < 4; i++) {
-        if (which < 0 || which > 3 || which == i)
+        if (which < 0 || which > 4 || which == i)
             ml_life_test_remove_node(guids[i], (i & 1) ? ML_LIFE_TRAINING : ML_LIFE_SORTING, i < 2);
     }
+    if (which < 0 || which >= 4)
+        ml_life_test_refused_pin("a11ce000-0000-4000-8000-0000000000c5");
 
     ml_life_run("stop the training threads", ml_stop_threads);
     ml_life_teardown();

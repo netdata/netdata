@@ -523,7 +523,7 @@ int netdata_main(int argc, char **argv) {
                         if(strcmp(optarg, "mllifecycletest") == 0)
                             return unittest_run_with_rrd(ml_lifecycle_unittest);
 
-                        // not part of -W unittest yet: it needs ML to pin the node it works on
+                        // mlnoderemovaltest=N runs only case N: a sanitizer ends the process at the first error
                         if(strncmp(optarg, "mlnoderemovaltest", 17) == 0) {
                             if(optarg[17] == '=')
                                 ml_node_removal_case = str2i(&optarg[18]);
@@ -650,6 +650,7 @@ int netdata_main(int argc, char **argv) {
                             if (pluginsd_vnodes_unittest()) return 1;
 #ifdef ENABLE_ML
                             if (ml_lifecycle_unittest()) return 1;
+                            if (ml_node_removal_unittest(-1)) return 1;
 #endif
                             if (pluginsd_sample_times_unittest()) return 1;
                             if (pluginsd_obsolete_dimension_unittest()) return 1;
