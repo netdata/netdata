@@ -192,7 +192,7 @@ func TestFormHasTheSettingsOfTheStockFile(t *testing.T) {
 	defaults := defaultConfig()
 	require.Equal(
 		t,
-		map[string]string{"load": string(defaults.Load), "include": defaults.Include},
+		map[string]string{"load": string(defaults.Load), "include": *defaults.Include},
 		stock.Discoverer.JVM,
 	)
 	require.Len(t, fields, len(stock.Discoverer.JVM))

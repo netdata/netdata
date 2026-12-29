@@ -25,56 +25,56 @@ func TestSelection(t *testing.T) {
 		"all": {
 			config: config{
 				Load:    "runtime",
-				Include: "*",
+				Include: new("*"),
 			},
 			want: applications,
 		},
 		"all except some": {
 			config: config{
 				Load:    "runtime",
-				Include: "!billing* !ledger *",
+				Include: new("!billing* !ledger *"),
 			},
 			want: []string{"orders", "orders-api", "two words"},
 		},
 		"only some": {
 			config: config{
 				Load:    "startup",
-				Include: "ledger orders*",
+				Include: new("ledger orders*"),
 			},
 			want: []string{"orders", "orders-api", "ledger"},
 		},
 		"an exception in a group": {
 			config: config{
 				Load:    "runtime",
-				Include: "\tbilling-test  !billing* * ",
+				Include: new("\tbilling-test  !billing* * "),
 			},
 			want: []string{"orders", "orders-api", "billing-test", "ledger", "two words"},
 		},
 		"none of the others": {
 			config: config{
 				Load:    "runtime",
-				Include: "orders !*",
+				Include: new("orders !*"),
 			},
 			want: []string{"orders"},
 		},
 		"never": {
 			config: config{
 				Load:    "never",
-				Include: "*",
+				Include: new("*"),
 			},
 			want: applications,
 		},
 		"a space in a name": {
 			config: config{
 				Load:    "runtime",
-				Include: "two?words",
+				Include: new("two?words"),
 			},
 			want: []string{"two words"},
 		},
 		"upper case in an exclusion": {
 			config: config{
 				Load:    "runtime",
-				Include: "!Ledger *",
+				Include: new("!Ledger *"),
 			},
 			want:     applications,
 			wantTest: "no running application matches pattern 1 of include. ",
@@ -82,7 +82,7 @@ func TestSelection(t *testing.T) {
 		"more than one unknown name": {
 			config: config{
 				Load:    "runtime",
-				Include: "!ledgr, orders !biling* !shop *",
+				Include: new("!ledgr, orders !biling* !shop *"),
 			},
 			want:     applications,
 			wantTest: "no running application matches patterns 1, 3 and 4 of include. ",
@@ -90,7 +90,7 @@ func TestSelection(t *testing.T) {
 		"exception after its group": {
 			config: config{
 				Load:    "runtime",
-				Include: "bill* !billing-test",
+				Include: new("bill* !billing-test"),
 			},
 			want:     []string{"billing", "billing-test"},
 			wantTest: "an earlier pattern already decides the opposite for every application that matches pattern 2 of include. ",
@@ -98,14 +98,14 @@ func TestSelection(t *testing.T) {
 		"exception that is in part too late": {
 			config: config{
 				Load:    "runtime",
-				Include: "billing-test !billing* *",
+				Include: new("billing-test !billing* *"),
 			},
 			want: []string{"orders", "orders-api", "billing-test", "ledger", "two words"},
 		},
 		"pattern that repeats another": {
 			config: config{
 				Load:    "runtime",
-				Include: "orders* orders-api",
+				Include: new("orders* orders-api"),
 			},
 			want: []string{"orders", "orders-api"},
 		},
@@ -141,7 +141,7 @@ func TestRefusedSettings(t *testing.T) {
 		"unknown load": {
 			config: config{
 				Load:    "runtim",
-				Include: "*",
+				Include: new("*"),
 			},
 			want: `load must be "never", "startup" or "runtime"`,
 		},
@@ -154,49 +154,49 @@ func TestRefusedSettings(t *testing.T) {
 		"only spaces": {
 			config: config{
 				Load:    "runtime",
-				Include: " \t",
+				Include: new(" \t"),
 			},
 			want: "include is empty, ",
 		},
 		"open bracket": {
 			config: config{
 				Load:    "runtime",
-				Include: "orders !bill[ing *",
+				Include: new("orders !bill[ing *"),
 			},
 			want: "pattern 2 of include has a syntax error",
 		},
 		"exclusion without a name": {
 			config: config{
 				Load:    "runtime",
-				Include: "! billing *",
+				Include: new("! billing *"),
 			},
 			want: "pattern 1 of include has a syntax error",
 		},
 		"only exclusions": {
 			config: config{
 				Load:    "runtime",
-				Include: "!billing* !ledger",
+				Include: new("!billing* !ledger"),
 			},
 			want: "include only excludes applications, ",
 		},
 		"exclusion after all": {
 			config: config{
 				Load:    "runtime",
-				Include: "* !billing",
+				Include: new("* !billing"),
 			},
 			want: "pattern 1 of include matches every application, ",
 		},
 		"another way to write all": {
 			config: config{
 				Load:    "runtime",
-				Include: "orders ** !billing",
+				Include: new("orders ** !billing"),
 			},
 			want: "pattern 2 of include matches every application, ",
 		},
 		"pattern after all exclusions": {
 			config: config{
 				Load:    "runtime",
-				Include: "!* orders",
+				Include: new("!* orders"),
 			},
 			want: "pattern 1 of include matches every application, ",
 		},
@@ -213,7 +213,7 @@ func TestRefusedSettings(t *testing.T) {
 
 // A file can have more or other settings than the form.
 func TestSettingsInAFile(t *testing.T) {
-	for _, settings := range []string{`{}`, `null`, `{"load": null, "include": null}`, `{"load": ""}`} {
+	for _, settings := range []string{`{}`, `null`, `{"load": null}`, `{"load": ""}`} {
 		s, err := newSelection([]byte(settings))
 		require.NoError(t, err, settings)
 		assert.Equal(t, "never", s.loadOf("orders"), settings)
@@ -228,6 +228,9 @@ func TestSettingsInAFile(t *testing.T) {
 		_, err := newSelection([]byte(settings))
 		requirePublic(t, err, "the only settings of the discovery are load and include, ")
 	}
+	// In YAML, this is include: without a value, or with a comment in its place.
+	_, err := newSelection([]byte(`{"load": "runtime", "include": null}`))
+	requirePublic(t, err, "include is empty, use * for all applications")
 }
 
 // requirePublic requires a reason that the user sees and that has none of the settings.

@@ -417,6 +417,35 @@ public final class LauncherTest {
         return process.memory().refuseStart((limit + more) * MIB / 4, 0.25);
     }
 
+    /** Whatever part of the memory is heap: when the answer without contact is a refusal, the load is refused, too. */
+    private static void testLoadWithoutContact(Path root) throws IOException {
+        int refusals = 0;
+        for (long own : new long[] {0, 48, 150, 208, 300, 600, 1100}) {
+            for (boolean host : new boolean[] {false, true}) {
+                for (long room = 250; room < 900; room += 50) {
+                    var process = new FakeProcess(root)
+                            .write("7/smaps_rollup", "Pss_Anon:  " + own * 1024 + " kB\nPss_Shmem:  0 kB\n");
+                    if (host) process.host(room);
+                    else process.limit(process.service, 2000, "max", 2000 - room, 0);
+                    for (long maximum : new long[] {64, 200, 320, 512, 1024}) {
+                        if (process.memory().refuseLoad(maximum * MIB, 0) == null) continue;
+                        refusals++;
+                        for (long heap = 0; heap <= Math.min(own, maximum); heap += 10) {
+                            require(process.memory().refuseLoad(maximum * MIB, heap * MIB, 0) != null);
+                        }
+                    }
+                }
+            }
+        }
+        require(refusals > 100);
+        // A JVM with more outside its heap than expected still needs 256 MiB there.
+        var large = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  1048576 kB\nPss_Shmem:  0 kB\n");
+        large.limit(large.service, 2000, "max", 1745, 0);
+        require(missing("M", 1).equals(large.memory().refuseLoad(320 * MIB, 0)));
+        large.limit(large.service, 2000, "max", 1744, 0);
+        require(large.memory().refuseLoad(320 * MIB, 0) == null);
+    }
+
     private static void testMemory(Path root) throws IOException {
         // A start needs 320 MiB of heap, 10 MiB for its tables and 464 MiB for the rest, and 48 MiB of that
         // are in use. A load needs 64 MiB, 2 MiB and the same rest.
@@ -458,6 +487,8 @@ public final class LauncherTest {
         var unknown = new FakeProcess(root).delete("7/smaps_rollup");
         unknown.limit(unknown.service, 1000, "max", 1000 - 794, 0).start(null);
         unknown.limit(unknown.service, 1000, "max", 1000 - 793, 0).start(missing("M", 1));
+
+        testLoadWithoutContact(root);
 
         // Without -Xmx, a higher limit also makes the heap larger. The number must be enough for that, too.
         for (double share : new double[] {0.25, 0.5, 0.75, 0.9}) {

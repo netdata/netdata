@@ -22,6 +22,7 @@ Passive JVM monitoring in `apps.plugin` runs independently.
   accepted JVMs and their exports belong to the registration and end with it.
 
 As long as every job has `load: never`, the host part only lists JVMs. It never uses root and the port stays closed.
+Only the test of a job with another value uses both for a moment.
 
 ## One job for each application
 
@@ -130,7 +131,9 @@ current settings. Test does more than check the values, and never loads the agen
 - The [test of a job](host/trial.go) tells what the Java applications table would show for the job. It fails when no
   such application runs, when Netdata doesn't support it, or when the receiver cannot open. Otherwise the helper checks
   the JVMs for the chosen `load`. The test uses the list and the loads that the host part knows, but it stores nothing
-  there. So it doesn't disturb running jobs, doesn't wait for them and takes none of the six places.
+  there. So it doesn't disturb running jobs, doesn't wait for them and takes none of the six places. Without contact to
+  the JVM, nobody knows how much of its heap is in memory. The test of `runtime` therefore refuses only what the load is
+  sure to refuse, and the load measures again.
 
 Both can fail for an application that just isn't running. Then the settings can still be saved.
 

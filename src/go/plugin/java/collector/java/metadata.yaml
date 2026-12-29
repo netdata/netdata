@@ -52,8 +52,8 @@ modules:
         description: |
           Keep the permissions set by the source installer on `ndsudo`, `nd-java-monitor` and `java.plugin`.
           Netdata lists JVMs without elevated privileges. It uses `nd-java-monitor` only to load the agent into a
-          running JVM and to check an application before it shows the launch option. The helper does both as the
-          application user.
+          running JVM, and to check an application before it shows the launch option or when you use **Test** in the
+          form of its job. The helper does this as the application user.
           Only grant these operations to trusted accounts. They can invoke the helper independently
           of the jobs. Everyone who may edit Dynamic Configuration can let Netdata load the agent.
 
@@ -196,8 +196,9 @@ modules:
             **Monitor one application**
 
             Edit its job in Dynamic Configuration and set `load` to `runtime` to try it, or to `startup` to keep it.
-            Before you save, **Test** tells whether Netdata can monitor the application this way. It loads nothing. The
-            edit stays when the application gets a new version, ends or starts again.
+            Before you save, **Test** tells whether Netdata can monitor the application this way. It loads nothing. With
+            `runtime`, it can only estimate the memory, so Netdata can still refuse the load. The edit stays when the
+            application gets a new version, ends or starts again.
 
             **Monitor all applications, with exceptions**
 
@@ -496,7 +497,7 @@ modules:
             when: The **Details** column of the Java applications table shows that there is no running job.
             cause: |
               The application has just started, you have disabled the job or removed its settings, the service
-              discovery `jvm` is off, or its account runs more than 100 applications.
+              discovery `jvm` is off or has wrong settings, or its account runs more than 100 applications.
             fix: |
               Follow the **Details** column of **Java applications** in Live.
 
@@ -517,7 +518,7 @@ modules:
               Compare `application` and `service` or `account` with the columns **Application** and **Owner** of **Java
               applications** in Live. If the application is only not running, save the job. It works when the
               application starts.
-          - error: pattern `number` of include matches no running application
+          - error: no running application matches pattern `number` of include
             when: The test of the service discovery `jvm` fails.
             cause: |
               The name has a typo, or the application is not running at the moment. With a typo in an exception, Netdata

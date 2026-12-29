@@ -16,7 +16,8 @@ const (
 	// AttachCommand loads the agent into a running JVM.
 	AttachCommand = "java-attach-v2"
 	// CheckCommand examines a JVM without contacting it. It answers whether the
-	// application would start with the launch option of Netdata and get the agent.
+	// application would start with the launch option of Netdata and get the agent, or
+	// whether a load into the running JVM would work.
 	CheckCommand = "java-check-v2"
 )
 

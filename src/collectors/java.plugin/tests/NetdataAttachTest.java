@@ -242,14 +242,22 @@ public final class NetdataAttachTest {
         try {
             for (int i = 0; i < files.size(); i++) Files.writeString(files.get(i), contents.get(i));
             var memory = new Memory(proc, "7", cgroups);
-            require(NetdataAttach.examineStart(process, memory).equals("READY"));
-            Files.writeString(files.get(2), "MemTotal: 2097152 kB\nMemAvailable: 1024 kB\n");
-            require(NetdataAttach.examineStart(process, memory).startsWith("H"));
-            // The answer names what cannot be read.
-            Files.writeString(files.get(2), "");
-            require(NetdataAttach.examineStart(process, memory).equals("MEMINFO"));
-            Files.writeString(files.get(1), "");
-            require(NetdataAttach.examineStart(process, memory).equals("CGROUP"));
+            for (boolean running : new boolean[]{false, true}) {
+                Files.writeString(files.get(1), contents.get(1));
+                Files.writeString(files.get(2), contents.get(2));
+                require(NetdataAttach.examineMemory(process, memory, running).equals("READY"));
+                // Only the launcher needs to see the group. A load works in the root group, too.
+                Files.writeString(files.get(1), "0::/\n");
+                require(NetdataAttach.examineMemory(process, memory, running).equals(running ? "READY" : "CGROUP"));
+                Files.writeString(files.get(2), "MemTotal: 2097152 kB\nMemAvailable: 1024 kB\n");
+                Files.writeString(files.get(1), contents.get(1));
+                require(NetdataAttach.examineMemory(process, memory, running).startsWith("H"));
+                // The answer names what cannot be read.
+                Files.writeString(files.get(2), "");
+                require(NetdataAttach.examineMemory(process, memory, running).equals("MEMINFO"));
+                Files.writeString(files.get(1), "");
+                require(NetdataAttach.examineMemory(process, memory, running).equals("CGROUP"));
+            }
         } finally {
             for (Path file : files) Files.deleteIfExists(file);
             for (Path directory : List.of(cgroups.resolve("shop"), cgroups, process, proc)) Files.delete(directory);

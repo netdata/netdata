@@ -21,15 +21,16 @@ import (
 type config struct {
 	// Load is for the applications that Include matches. All others get "never".
 	Load confopt.Enum[host.LoadSpec] `json:"load"`
-	// Include has simple patterns for the names of the applications.
-	Include string `json:"include"`
+	// Include has simple patterns for the names of the applications. It is nil after
+	// a setting without a value, which must not mean all applications.
+	Include *string `json:"include"`
 }
 
 func defaultConfig() config {
 	var load host.LoadSpec
 	return config{
 		Load:    confopt.Enum[host.LoadSpec](load.Default()),
-		Include: "*",
+		Include: new("*"),
 	}
 }
 
@@ -74,7 +75,10 @@ func newSelection(raw json.RawMessage) (*selection, error) {
 	if cfg.Load.Validate() != nil {
 		return nil, errLoad
 	}
-	words := strings.Fields(cfg.Include)
+	var words []string
+	if cfg.Include != nil {
+		words = strings.Fields(*cfg.Include)
+	}
 	if len(words) == 0 {
 		return nil, errNoPattern
 	}
