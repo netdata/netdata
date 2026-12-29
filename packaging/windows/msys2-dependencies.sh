@@ -29,13 +29,11 @@ pacman -S --noconfirm --needed \
     msys/zlib-devel \
     msys/libcurl-devel \
     openssl-devel \
-    protobuf-devel \
     mingw-w64-x86_64-rust \
     mingw-w64-x86_64-toolchain \
     mingw-w64-ucrt-x86_64-rust \
     mingw-w64-ucrt-x86_64-toolchain \
     mingw64/mingw-w64-x86_64-brotli \
-    mingw64/mingw-w64-x86_64-go \
     mingw64/mingw-w64-x86_64-libuv \
     mingw64/mingw-w64-x86_64-lz4 \
     mingw64/mingw-w64-x86_64-openssl \
@@ -49,4 +47,7 @@ pacman -S --noconfirm --needed \
     ucrt64/mingw-w64-ucrt-x86_64-pcre2 \
     ucrt64/mingw-w64-ucrt-x86_64-protobuf \
     ucrt64/mingw-w64-ucrt-x86_64-zlib
+
+# install-dependencies.ps1 passes this script as a Windows path.
+"$(dirname "$(cygpath -u "${BASH_SOURCE[0]}")")/install-msys2-protobuf.sh"
 ${GITHUB_ACTIONS+echo "::endgroup::"}

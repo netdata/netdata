@@ -658,10 +658,8 @@ static void parse_args(int argc, char **argv)
             exit(0);
         }
 
-#if !defined(OS_WINDOWS) || !defined(RUN_UNDER_CLION)
         netdata_log_error("Cannot understand option %s", argv[i]);
         exit(1);
-#endif
     }
 
     if(freq > 0) update_every = freq;
