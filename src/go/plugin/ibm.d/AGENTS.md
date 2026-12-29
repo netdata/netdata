@@ -91,11 +91,13 @@ Regenerate after modifying:
 
 ### Verifying Generated Code
 
-After regeneration, [rebuild the plugin](#building-the-plugin) and [run the module in debug mode](#testing--debugging).
+1. [Rebuild the plugin](#building-the-plugin) after regeneration.
+2. On a test system, install the `plugin-ibm` and `plugin-ibm-libs` CMake components from that build.
+3. [Run the module in debug mode](#testing--debugging) using the newly installed binary.
 
 ## Building the Plugin
 
-The plugin is built automatically by Netdata's CMake tree when `ENABLE_PLUGIN_IBM=On` and the IBM CLI driver is available:
+From the repository root, enable the IBM plugin and build it with CMake.
 
 ```bash
 mkdir build-ibm && cd build-ibm
@@ -103,7 +105,7 @@ cmake -DENABLE_PLUGIN_IBM=On ..
 make ibm-plugin
 ```
 
-The build target downloads the driver if it is not already present; see the packaging scripts for distro-specific logic. The resulting binary is placed under `build-ibm/ibm.d.plugin` and must remain in `usr/libexec/netdata/plugins.d/` for Netdata to load it.
+CMake fetches the IBM MQ client libraries during configuration. The `ibm-plugin` target writes `build-ibm/ibm.d.plugin`. Installing `plugin-ibm` places the binary in Netdata's plugin directory. The `plugin-ibm-libs` component supplies the IBM MQ runtime libraries.
 
 ## Module Development Workflow
 
@@ -118,7 +120,7 @@ The build target downloads the driver if it is not already present; see the pack
 
 ## Testing & Debugging
 
-Run the plugin in a terminal as the `netdata` user. Replace `MODULE` with the name of a configured collector, such as `db2`.
+Run the plugin in a terminal as the `netdata` user. Adjust the path to match your installation. Replace `MODULE` with the name of a configured collector, such as `db2`.
 
 ```bash
 sudo -u netdata /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE
