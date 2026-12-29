@@ -38,8 +38,9 @@ func TestLaunchInstructions(t *testing.T) {
 	}{
 		"service": {
 			process: orders,
-			want:    []string{adds + "orders.service\n", "\nsudo systemctl restart orders.service\n"},
-			not:     []string{javaOption},
+			want: []string{adds + "orders.service\n", "\nsudo systemctl restart orders.service\n",
+				"\nsudo rm /etc/systemd/system/orders.service.d/netdata-java.conf && sudo systemctl daemon-reload"},
+			not: []string{javaOption},
 		},
 		"instance": {
 			process: instance,
@@ -48,7 +49,8 @@ func TestLaunchInstructions(t *testing.T) {
 		},
 		"escaped name": {
 			process: inService(`my\x2dorders.service`, `my\x2dorders.service`),
-			want:    []string{adds + `'my\x2dorders.service'` + "\n", "\nsudo systemctl restart 'my\\x2dorders.service'\n"},
+			want: []string{adds + `'my\x2dorders.service'` + "\n", "\nsudo systemctl restart 'my\\x2dorders.service'\n",
+				"\nsudo rm '/etc/systemd/system/my\\x2dorders.service.d/netdata-java.conf' && "},
 		},
 		"other programs in the service": {
 			process: orders, shared: true, option: lostOption,
@@ -114,13 +116,16 @@ func TestOptionCommand(t *testing.T) {
 			}
 			require.Contains(t, instructions, "\n"+optionCommand(unit)+"\n")
 
-			root := t.TempDir()
+			root, dir := t.TempDir(), t.TempDir()
 			_ = os.Remove(filepath.Join(bin, "calls"))
-			cmd := exec.Command("sh", "-c", strings.ReplaceAll(optionCommand(unit), unitDir, root))
-			cmd.Dir = t.TempDir()
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err)
-			assert.Empty(t, string(output))
+			run := func(command string) {
+				cmd := exec.Command("sh", "-c", strings.ReplaceAll(command, unitDir, root))
+				cmd.Dir = dir
+				output, err := cmd.CombinedOutput()
+				require.NoError(t, err)
+				assert.Empty(t, string(output))
+			}
+			run(optionCommand(unit))
 			var files []string
 			require.NoError(t, filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 				if err == nil && !entry.IsDir() {
@@ -130,10 +135,13 @@ func TestOptionCommand(t *testing.T) {
 			}))
 			require.Equal(t, []string{unit + ".d/netdata-java.conf"}, files)
 			assert.False(t, optionAdded(filepath.Join(root, files[0])).IsZero(), "Netdata recognizes its option")
+			require.True(t, strings.HasSuffix(instructions, "\n"+removeCommand(unit)))
+			run(removeCommand(unit))
+			assert.NoFileExists(t, filepath.Join(root, files[0]))
 			calls, err := os.ReadFile(filepath.Join(bin, "calls"))
 			require.NoError(t, err)
-			assert.Equal(t, "daemon-reload\n", string(calls))
-			left, err := os.ReadDir(cmd.Dir)
+			assert.Equal(t, "daemon-reload\ndaemon-reload\n", string(calls))
+			left, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			assert.Empty(t, left)
 		})

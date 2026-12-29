@@ -41,7 +41,8 @@ func launchInstructions(p jvm.Process, shared bool, option option) string {
 			restartAdvice(p),
 			restartCommand(p),
 			"The option reaches every java command of the service, even those that are not running now, such as in "+
-				"ExecStartPre=. "+wayBack("service", fmt.Sprintf("%s/%s.d/%s", unitDir, p.Unit, optionFile)))
+				"ExecStartPre=. "+wayBack("service")+" This command removes it:",
+			removeCommand(p.Unit))
 	}
 }
 
@@ -54,6 +55,13 @@ func optionCommand(unit string) string {
 	return fmt.Sprintf(`sudo sh -c 'umask 022; d=%s/$0.d; mkdir -p "$d" && `+
 		`printf "%%s\n" "[Service]" "%s" > "$d/%s" && systemctl daemon-reload' %s`,
 		unitDir, environmentLine(), optionFile, shellWord(unit))
+}
+
+// removeCommand includes the reload. Without it, systemd keeps the option, and a service
+// that does not start with it still fails.
+func removeCommand(unit string) string {
+	return fmt.Sprintf("sudo rm %s && sudo systemctl daemon-reload",
+		shellWord(fmt.Sprintf("%s/%s.d/%s", unitDir, unit, optionFile)))
 }
 
 func restartCommand(p jvm.Process) string {
@@ -76,13 +84,13 @@ func commandInstructions() string {
 		fmt.Sprintf("$(d=%s; [ -r $d/%s ] && echo -javaagent:$d/%s)", filepath.Dir(jvm.BundledStartFile()),
 			filepath.Base(jvm.BundledStartFile()), filepath.Base(jvm.BundledLauncher())),
 		"This works only in a shell script. If another program starts java directly, such as supervisord, "+
-			"let it start a script instead. "+wayBack("application", "the option"))
+			"let it start a script instead. "+wayBack("application"))
 }
 
 // wayBack tells when to remove the option. Netdata cannot see every reason.
-func wayBack(what, option string) string {
-	return fmt.Sprintf("If the %s does not start then, remove %s. Also remove it before you change the Java runtime or "+
-		"hide %s from it.", what, option, filepath.Dir(jvm.BundledStartFile()))
+func wayBack(what string) string {
+	return fmt.Sprintf("If the %s does not start then, remove the option and restart it. Also remove the option before you "+
+		"change the Java runtime or hide %s from it.", what, filepath.Dir(jvm.BundledStartFile()))
 }
 
 // otherRefused explains why an application gets no instructions, although the
@@ -105,9 +113,10 @@ func otherLoaded(pid int) string {
 }
 
 // shellWord quotes the only special character that a valid name of a unit can have.
-func shellWord(unit string) string {
-	if strings.Contains(unit, `\`) {
-		return "'" + unit + "'"
+// The word can also be a path with such a name.
+func shellWord(word string) string {
+	if strings.Contains(word, `\`) {
+		return "'" + word + "'"
 	}
-	return unit
+	return word
 }
