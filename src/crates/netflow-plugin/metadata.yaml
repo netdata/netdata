@@ -2737,6 +2737,8 @@ modules:
         AS-path and communities columns.
       availability: []
       scopes: []
+    # No prompt: it would open a TCP listener that has no authentication or TLS, on every interface by default.
+    agent_prompt: ''
   - meta:
       plugin_name: netflow-plugin
       module_name: bioris

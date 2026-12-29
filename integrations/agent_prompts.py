@@ -6,6 +6,7 @@ folding tags and no links that only resolve in this repository or on the integra
 """
 
 import re
+from pathlib import PurePosixPath
 
 from _common import AGENT_REPO
 
@@ -174,22 +175,35 @@ def prompt_context(item):
     options = configuration.get('options') or {}
     required_options = [option for option in options.get('list') or [] if option.get('required')]
     scopes = (item.get('metrics') or {}).get('scopes') or []
+    file_name = (file.get('name') or '').strip()
+    adds_go_d_job = bool(file_name) and plugin_name == 'go.d.plugin' and not setup.get('single_job')
+    chart_module = meta.get('module_name') if plugin_name in _CHART_MODULE_PLUGINS else None
     contexts = dict.fromkeys(metric['name'] for scope in scopes for metric in scope.get('metrics') or [])
 
     return {
         'name': (meta.get('monitored_instance') or {}).get('name') or meta['name'],
         'prerequisites': [prerequisite for prerequisite in (setup.get('prerequisites') or {}).get('list') or []
                           if prerequisite['title'].strip()],
-        'file': file if (file.get('name') or '').strip() else {},
+        'file': file if file_name else {},
         'required_options': required_options,
         'notes': '' if required_options else (options.get('description') or '').strip(),
         'example': next(iter(_vetted_examples(item)), None),
         'contexts': list(contexts)[:3],
-        'adds_go_d_job': bool(file.get('name', '').strip()) and plugin_name == 'go.d.plugin' and not setup.get('single_job'),
-        'chart_module': meta.get('module_name') if plugin_name in _CHART_MODULE_PLUGINS else None,
+        'adds_go_d_job': adds_go_d_job,
+        'long_interval': _long_interval(options) if file_name and plugin_name == 'go.d.plugin' else None,
+        # go.d.plugin takes the module of a job from the name of its file, which module_name need not match.
+        'chart_module': PurePosixPath(file_name).stem if adds_go_d_job else chart_module,
         'chart_plugin': plugin_name if plugin_name in _CHART_PLUGIN_PLUGINS else None,
         'guide': _nest_headings((setup.get('description') or '').strip()),
     }
+
+
+def _long_interval(options):
+    """The documented default `update_every`, when two such intervals are longer than the minute a prompt waits."""
+    default = next((option.get('default_value') for option in options.get('list') or []
+                    if option['name'] == 'update_every'), None)
+
+    return int(default) if str(default).isdigit() and int(default) > 30 else None
 
 
 def _nest_headings(guide):

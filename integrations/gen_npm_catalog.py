@@ -1216,6 +1216,9 @@ def build_syslog_modules():
         plugin_name='otel.plugin',
         module_name='otel',
         setup=SYSLOG_SETUP,
+        # No prompt: the work is in a Collector and in network devices, and a Collector on another host needs the Agent's
+        # OTLP endpoint opened to the network.
+        agent_prompt='',
     )]
 
 

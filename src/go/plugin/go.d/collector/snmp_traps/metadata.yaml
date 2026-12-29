@@ -666,6 +666,7 @@ modules:
               The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.
               For high-trap environments, reduce `max_size` or enable `max_duration` to age-out old entries.
               OTLP-only jobs can set `journal.enabled: false`; they do not create local journal files and do not appear as sources in the local logs Function.
+    # Must equal SNMP_TRAPS_PROMPT in integrations/gen_npm_catalog.py: change both together.
     agent_prompt: |
       ## Goal
 

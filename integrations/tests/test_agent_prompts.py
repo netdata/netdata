@@ -27,7 +27,21 @@ from gen_integrations import (  # noqa: E402
     DEPLOY_VALIDATOR, DISTROS_FILE, get_jinja_env, load_deploy, render_deploy, render_sections,
 )
 
-RULES = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8').strip()
+# Written out, not read from the template, so that a change of the rules fails here. cloud-frontend has a copy of them.
+RULES = '\n'.join((
+    '## Rules',
+    '',
+    '- Ask me before using sudo or restarting a service.',
+    '- Change only what this prompt names; back up a file before editing it.',
+    "- Do not change firewall rules, or any user or service other than Netdata's own. If a prerequisite needs a change on "
+    'another system or service, check it, tell me exactly what to change, and wait for me.',
+    '- If a step fails, show me the error and stop; do not retry blindly.',
+    '- Ask me for any credential you need. Put secrets only in the file or command this prompt names, and never repeat '
+    'them back to me.',
+))
+# In the step that creates a configuration file. The hand-written prompts have that step without it.
+WINDOWS_SHELL = (' On Windows, run it in the MSYS2 shell that Netdata installs, `C:\\Program Files\\Netdata\\msys2.exe`; if '
+                 'you cannot, tell me and wait.')
 
 
 @functools.cache
@@ -38,6 +52,12 @@ def source_entries():
                if name.startswith('load_') and name not in ('load_yaml', 'load_categories', 'load_stock_rules')]
 
     return tuple(entry for load in loaders for entry in load())
+
+
+class RulesTest(unittest.TestCase):
+    def test_the_rules_are_word_for_word(self):
+        rules = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8')
+        self.assertEqual(RULES, rules.strip())
 
 
 class FinishPromptTest(unittest.TestCase):
@@ -194,7 +214,7 @@ class CollectorPromptTest(unittest.TestCase):
         self.assertIn('\n   - `url`: Server URL.\n4. Write the values', text)
         self.assertNotIn('http://127.0.0.1/x', text)
         self.assertNotIn('timeout', text)
-        self.assertNotIn('update_every', text)
+        self.assertNotIn('Global: update_every', text)
 
     def test_notes_replace_the_list_when_nothing_is_required(self):
         text = self.prompt(options=self.options('Two sections:\n\n- `[a]`\n\n```ini\n[a]\n  x = y|z\n```\n'))
@@ -207,6 +227,17 @@ class CollectorPromptTest(unittest.TestCase):
                       'at its default.\n4. Write', text)
         self.assertNotIn('which settings I want to change', text)
 
+    def test_notes_and_the_question_are_separate_sentences(self):
+        question = 'Ask me for the values this needs'
+        for notes, expected in {
+            'Set `[a]`': f'\n3. Set `[a]`. {question}',
+            'Set `[a]`.': f'\n3. Set `[a]`. {question}',
+            'Set this:': f'\n3. Set this: {question}',
+            'One.\n\n```ini\n[a]\n```': f'\n   ```\n\n   {question}',
+        }.items():
+            with self.subTest(notes):
+                self.assertIn(expected, self.prompt(options=self.options(notes)))
+
     def test_blank_notes_leave_no_trailing_space(self):
         self.assertIn('\n3. Ask me which settings I want to change, and leave every other setting at its default.\n4. Write',
                       self.prompt(options=self.options('')))
@@ -214,7 +245,7 @@ class CollectorPromptTest(unittest.TestCase):
     def test_edit_config_does_not_promise_a_stock_file(self):
         self.assertIn('If it does not, create it from that directory with `./edit-config --editor true '
                       'go.d/example.conf`, which creates it from the stock file when there is one, without opening an '
-                      'editor.\n3. ', self.prompt())
+                      f'editor.{WINDOWS_SHELL}\n3. ', self.prompt())
 
     def test_unmarked_example_never_appears(self):
         text = self.prompt(examples={'list': [self.example(), self.example(agent_prompt=False)]})
@@ -277,8 +308,11 @@ class CollectorPromptTest(unittest.TestCase):
 
     def test_verify_checks_the_added_go_d_job(self):
         verify = (
-            "## Verify\n\nWait a minute, then run `curl -s 'http://localhost:19999/api/v1/allmetrics?format=json&"
-            "filter=netdata.go_d_example*_data_collection_status'` and find the chart of the job you added: "
+            '## Verify\n\nWait a minute, or two collection intervals if `go.d/example.conf` sets an `update_every` of more '
+            'than 30 seconds, then run '
+            "`curl -s 'http://localhost:19999/api/v1/allmetrics?format=json&"
+            "filter=netdata.go_d_example*_data_collection_status'` (in Windows PowerShell, use `curl.exe`) and find the "
+            'chart of the job you added: '
             '`netdata.go_d_example_<job>_data_collection_status`, where `<job>` is the job name from step 4 with spaces, '
             'dots and colons replaced by `_`, or `netdata.go_d_example_data_collection_status` when the job is named '
             '`example`. Ignore charts of other modules. It must show the job collecting successfully: `success` is 1 and '
@@ -289,6 +323,44 @@ class CollectorPromptTest(unittest.TestCase):
                 text = self.prompt(contexts=contexts)
                 self.assertIn(verify, text)
                 self.assertNotIn('a.1', text)
+
+    def test_verify_filters_by_the_module_the_file_configures(self):
+        # go.d.plugin takes the module of a job from the name of its file; module_name is part of the integration id.
+        text = self.prompt(file={'name': 'go.d/other.conf'})
+        self.assertIn('filter=netdata.go_d_other*_data_collection_status', text)
+        self.assertIn('`netdata.go_d_other_<job>_data_collection_status`', text)
+        self.assertIn('`netdata.go_d_other_data_collection_status` when the job is named `other`', text)
+        self.assertNotIn('go_d_example', text)
+
+    def test_verify_waits_for_two_intervals_of_a_slow_collector(self):
+        def options(default):
+            return {'description': '', 'list': [
+                {'name': 'update_every', 'description': 'Interval.', 'default_value': default, 'required': False}]}
+
+        slow = ('## Verify\n\nWait for two collection intervals: this collector collects every 300 seconds, unless '
+                '`go.d/example.conf` sets another `update_every`. Then run `curl -s ')
+        minute = '## Verify\n\nWait a minute, '
+        for fields, expected in (
+            ({'options': options(300)}, slow),
+            ({'options': options('300')}, slow),
+            ({'options': options(300), 'single_job': True}, slow),
+            ({'options': options(30)}, minute),
+            ({'options': options('')}, minute),
+            ({'options': options(300), 'plugin_name': 'python.d.plugin'}, minute),
+        ):
+            with self.subTest(fields):
+                self.assertIn(expected, self.prompt(**fields))
+
+    def test_a_collector_with_nothing_to_set_is_checked_first(self):
+        first = ('## Steps\n\nFirst, run the check under Verify without waiting. If the charts are there, Netdata already '
+                 'collects this data: tell me, and go on only if I want to change a setting.\n\n1. Find')
+        bare = {'plugin_name': 'proc.plugin', 'options': self.options('')}
+        self.assertIn(first, self.prompt(**bare))
+        required = self.collector_item()['setup']['configuration']['options']
+        for fields in ({'plugin_name': 'go.d.plugin'}, {'contexts': ()}, {'options': self.options('Notes.')},
+                       {'options': required}, {'file': {'name': ''}}):
+            with self.subTest(fields):
+                self.assertNotIn('First, run the check', self.prompt(**{**bare, **fields}))
 
     def test_verify_names_up_to_three_contexts(self):
         contexts = ('a.1', 'a.2', 'a.3', 'a.4')
@@ -301,6 +373,9 @@ class CollectorPromptTest(unittest.TestCase):
             with self.subTest(contexts):
                 self.assertIn('look for the context `a.1`. If', self.prompt(plugin_name='proc.plugin', contexts=contexts))
 
+    RUNS_ONLY = (' This shows only that the collector runs: ask me to confirm that I see Example in Netdata.\n\n## Rules')
+    BY_NAME = ('## Verify\n\nAsk me to open the Netdata dashboard and confirm that I see Example there.\n\n## Rules')
+
     def test_verify_without_contexts_names_what_the_plugin_writes_on_its_charts(self):
         cases = {
             'go.d.plugin': 'charts whose `module` is `example`',
@@ -308,31 +383,41 @@ class CollectorPromptTest(unittest.TestCase):
             'python.d.plugin': 'charts whose `module` is `example`',
             'netflow-plugin': 'charts whose `plugin` is `netflow-plugin`',
             'netdata': 'charts whose `plugin` is `netdata`',
-            'otel.plugin': 'charts for Example',
-            'network-viewer.plugin': 'charts for Example',
         }
         for plugin_name, expected in cases.items():
             with self.subTest(plugin_name):
                 text = self.prompt(plugin_name=plugin_name, contexts=(), single_job=True)
-                self.assertIn(f'look for {expected}. If', text)
+                self.assertIn(f'Wait a minute, then run `curl -s http://localhost:19999/api/v1/charts` (in Windows '
+                              f'PowerShell, use `curl.exe`) and look for {expected}. If they are missing, show me the '
+                              f'recent Netdata log lines about it and stop.{self.RUNS_ONLY}', text)
+
+    def test_verify_with_contexts_needs_no_confirmation(self):
+        text = self.prompt(plugin_name='proc.plugin')
+        self.assertIn('look for the context `example.requests`. If they are missing, show me the recent Netdata log lines about '
+                      'it and stop.\n\n## Rules', text)
+
+    def test_verify_by_name_is_left_to_a_person(self):
+        for plugin_name in ('otel.plugin', 'network-viewer.plugin'):
+            with self.subTest(plugin_name):
+                self.assertIn(self.BY_NAME, self.prompt(plugin_name=plugin_name, contexts=()))
 
     def test_verify_without_a_module_name_falls_through(self):
         cases = {
-            ('go.d.plugin', ('a.1',)): 'the context `a.1`',
-            ('go.d.plugin', ()): 'charts for Example',
-            ('python.d.plugin', ()): 'charts for Example',
+            ('go.d.plugin', ('a.1',)): 'look for the context `a.1`. If',
+            ('go.d.plugin', ()): self.BY_NAME,
+            ('python.d.plugin', ()): self.BY_NAME,
         }
         for (plugin_name, contexts), expected in cases.items():
             with self.subTest(plugin_name, contexts=contexts):
-                item = self.collector_item(plugin_name=plugin_name, contexts=contexts)
+                item = self.collector_item(plugin_name=plugin_name, contexts=contexts, single_job=True)
                 del item['meta']['module_name']
                 text, _ = render_agent_prompt(get_jinja_env(), item)
-                self.assertIn(f'look for {expected}. If', text)
+                self.assertIn(expected, text)
 
     def test_context_tolerates_a_missing_setup(self):
         self.assertEqual({'name': 'X', 'prerequisites': [], 'file': {}, 'required_options': [], 'notes': '',
-                          'example': None, 'contexts': [], 'adds_go_d_job': False, 'chart_module': None,
-                          'chart_plugin': None, 'guide': ''}, prompt_context({'meta': {'name': 'X'}}))
+                          'example': None, 'contexts': [], 'adds_go_d_job': False, 'long_interval': None,
+                          'chart_module': None, 'chart_plugin': None, 'guide': ''}, prompt_context({'meta': {'name': 'X'}}))
 
 
 class OtherTypesPromptTest(unittest.TestCase):
@@ -449,7 +534,8 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertIn('## Goal\n\nNetdata can read secrets from Example.\n\n## Before', text)
         self.assertIn('one entry under `jobs:` in the file. Ask me for its name.\n\n1. ', text)
         self.assertIn(self.RESTART, text)
-        self.assertRegex(text, r'## Verify\n\n.*Netdata log.*error for this secretstore')
+        self.assertIn('## Verify\n\nRead the recent Netdata log. There must be no error or warning for this secretstore. If '
+                      'there is one, show it to me and stop.\n\n## Rules', text)
 
     def test_service_discovery(self):
         text = self.configured_prompt('service_discovery')
@@ -458,7 +544,122 @@ class OtherTypesPromptTest(unittest.TestCase):
                       'I ask to change them.', text)
         self.assertIn('`disabled: yes`', text)
         self.assertIn(self.RESTART, text)
-        self.assertRegex(text, r'## Verify\n\n.*Netdata log.*no discovery error')
+        self.assertIn('## Verify\n\nWait a minute, then read the recent Netdata log lines about service discovery. There must '
+                      'be no discovery error or warning. If there is one, show it to me and stop. Otherwise, ask me to '
+                      'confirm that the jobs I expect appear.\n\n## Rules', text)
+
+
+class TemplateSafetyTest(unittest.TestCase):
+    """Every sentence of the shared templates that restricts the agent. Full sentences: a prompt that keeps the words but
+    weakens the requirement must fail."""
+
+    BEFORE = (
+        'Confirm each of these with me. If one needs a change outside Netdata, check it and tell me what to change; do not '
+        'do it yourself.',
+    )
+    CONFIG_STEPS = (
+        'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install) or '
+        '`C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a container, the directory is inside it. If '
+        'there is none, stop and tell me.',
+        'If `example.conf` exists there, back it up. If it does not, create it from that directory with `./edit-config '
+        '--editor true example.conf`, which creates it from the stock file when there is one, without opening an editor.'
+        + WINDOWS_SHELL,
+        'Ask me for each value below. Skip one that does not apply to the setup I choose. You may suggest a value you find '
+        'on this machine, but do not use it until I confirm it, and never show me a password, key or token you find.',
+        'Write the values to `example.conf`. Keep everything else in the file as it is.',
+    )
+    RESTART = (
+        'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, or restart '
+        'its container.',
+    )
+    CLOUD = (
+        'It is written for a person: use it to guide me, and do not carry out its steps yourself.',
+        'Take me through the Example side one step at a time.',
+        'End with a list of each value to enter in Netdata Cloud and where I find it. Do not ask me to paste a secret to '
+        'you.',
+        'Ask me to confirm that Netdata Cloud accepted the values.',
+    )
+    SAFETY = {
+        'collector': (*BEFORE, *CONFIG_STEPS, *RESTART,
+                      'If they are missing, show me the recent Netdata log lines about it and stop.'),
+        'exporter': (*BEFORE, *CONFIG_STEPS, *RESTART,
+                     'Ask me for the instance name.',
+                     'If there is an error, show it to me and stop. Otherwise, ask me to confirm that data arrives in '
+                     'Example.'),
+        'agent_notification': (*BEFORE, *CONFIG_STEPS,
+                               'Tell me that real test messages will be sent, through every notification method enabled '
+                               'for the `sysadmin` role, and ask me first. Then,',
+                               'If it reports a failure, show me the output and stop. Otherwise, ask me to confirm that '
+                               'the messages arrived.'),
+        'secretstore': (*BEFORE, *CONFIG_STEPS, *RESTART,
+                        'Ask me for its name.',
+                        'There must be no error or warning for this secretstore. If there is one, show it to me and '
+                        'stop.'),
+        'service_discovery': (*BEFORE, *CONFIG_STEPS, *RESTART,
+                              'Keep the stock `services:` rules unless I ask to change them.',
+                              'There must be no discovery error or warning. If there is one, show it to me and stop. '
+                              'Otherwise, ask me to confirm that the jobs I expect appear.'),
+        'cloud_notification': CLOUD,
+        'authentication': CLOUD,
+        'logs': ('If it does not show both, show me the output and stop.',
+                 'Ask me to open the Logs tab and confirm that I see Example there.'),
+    }
+
+    @staticmethod
+    def text(integration_type, plugin_name='example.plugin', **setup):
+        setup = {**OtherTypesPromptTest.CONFIGURED, 'description': 'Guide text.', **setup}
+        item = {'integration_type': integration_type, 'setup': setup,
+                'meta': {'name': 'Example', 'module_name': 'example', 'plugin_name': plugin_name},
+                'metrics': {'scopes': [{'metrics': [{'name': 'example.requests'}]}]}}
+        return ' '.join(render_agent_prompt(get_jinja_env(), item)[0].split())
+
+    def assert_once(self, sentences, text):
+        for sentence in sentences:
+            with self.subTest(sentence):
+                self.assertEqual(1, text.count(sentence))
+
+    def test_every_safety_requirement_is_in_every_prompt(self):
+        for integration_type, sentences in self.SAFETY.items():
+            with self.subTest(integration_type):
+                self.assert_once(sentences, self.text(integration_type))
+
+    def test_a_go_d_job_adds_its_own(self):
+        self.assert_once((
+            'Add one job under `jobs:`, and ask me for its `name`. Ask me whether a job with the same name was saved from the '
+            'Netdata UI: if so, stop, because it overrides this file.',
+            'Ignore charts of other modules.',
+            'If the chart is missing or failing, show me the recent Netdata log lines about it and stop.',
+        ), self.text('collector', 'go.d.plugin'))
+
+    def test_a_file_without_required_options_leaves_the_rest_at_its_default(self):
+        for description, sentence in {
+            '': 'Ask me which settings I want to change, and leave every other setting at its default.',
+            'Notes.': 'Ask me for the values this needs, and leave every other setting at its default.',
+        }.items():
+            configuration = {**OtherTypesPromptTest.CONFIGURED['configuration'],
+                             'options': {'description': description, 'list': []}}
+            self.assert_once((sentence,), self.text('collector', configuration=configuration))
+
+
+class ScimPromptTest(unittest.TestCase):
+    SAFETY = (
+        'Confirm each of these with me.',
+        'Guide me through these steps one at a time. I do them in Netdata Cloud and in my identity provider; do not do them '
+        'yourself. Do not ask me to paste the token to you.',
+        'Ask me which identity provider I use, and whether I already have a SCIM integration in another Space.',
+        'If my identity provider is not Okta, tell me to configure it to send only the attributes Netdata supports, because a '
+        'request with any other attribute fails with `400 Bad Request`:',
+        'Ask me to confirm that the **Create a new rule** button is on the **Groups** tab, which appears once my identity '
+        'provider has provisioned groups to Netdata. In Okta, also ask me whether **Test API Credentials** succeeded.',
+    )
+
+    def test_every_safety_requirement_is_in_the_prompt(self):
+        entry, = (entry for entry in _common.load_yaml(INTEGRATIONS_DIR / 'cloud-authentication/metadata.yaml')
+                  if entry['id'] == 'scim')
+        text = ' '.join(entry['agent_prompt'].split())
+        for sentence in self.SAFETY:
+            with self.subTest(sentence):
+                self.assertEqual(1, text.count(sentence))
 
 
 class WarningsTestCase(unittest.TestCase):
@@ -648,6 +849,188 @@ class DeployPromptTest(WarningsTestCase):
 
 
 class DeployCatalogueTest(unittest.TestCase):
+    # Which prompts have which sentences. Whole steps, with the lines of a list joined: a prompt that keeps the words but
+    # weakens the requirement must fail. The question about a missing claim token has its own test.
+    SAFETY = (
+        (('deploy-linux-generic', 'deploy-macos', 'deploy-freebsd', 'deploy-windows', 'deploy-docker'), (
+            'Confirm with me that this is the machine I want to monitor.',
+        )),
+        (('deploy-docker', 'deploy-docker, Docker Compose'), (
+            'Check whether a container named `netdata` exists, running or stopped: `docker ps -a --filter '
+            'name=netdata`. The filter also matches longer names, so look for exactly `netdata`. If it exists, tell '
+            'me and stop. Do not remove or replace it.',
+            "Check that nothing answers on `http://localhost:19999`. The container uses the host's network and needs "
+            'that port. If something does, tell me and wait.',
+            "Tell me what the container gets: - the host's network and process namespaces - read-only mounts of the "
+            "host's filesystem - access to the Docker socket - the `SYS_ADMIN` and `SYS_PTRACE` capabilities - no "
+            'AppArmor confinement Wait for my approval. Do not print the claim token.',
+        )),
+        (('deploy-docker, Docker Compose', 'deploy-docker, Docker Swarm'), (
+            'If the file has a claim token, make the file readable only by its owner: `chmod 600`.',
+        )),
+        (('deploy-linux-generic',), (
+            'Check whether Netdata is already installed: look for a `netdata` command, `/opt/netdata` and a '
+            '`netdata` service. If it is, tell me and wait. Running the installer again would change the existing '
+            'installation.',
+            'Check whether you are root. If you are not, ask me whether you may use sudo.',
+            'Tell me that the command below downloads the Netdata installer from get.netdata.cloud and runs it as '
+            'root, and that the installer: - creates a `netdata` user and adds it to some groups if they exist, such '
+            "as `docker` - sets up a `netdata` service that starts at boot - can add Netdata's package repository - "
+            'on CentOS, RHEL, AlmaLinux, Rocky Linux and CloudLinux, can also add the EPEL repository and, from '
+            'version 9, enable the CodeReady Builder (CRB) repository - turns on automatic updates where the system '
+            'supports them Wait for my approval. Do not print the claim token.',
+            'Run the command with ` --non-interactive` added at the very end, so that the installer does not wait '
+            'for answers. In this mode it cannot ask for a sudo password. If sudo needs one, do not ask me for it: '
+            'tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.',
+            'If the command has `--claim-token`, run `sudo netdatacli aclk-state` (`/opt/netdata/bin/netdatacli` on '
+            'a static install), or ask me to run it and show you the output.',
+        )),
+        (('deploy-macos',), (
+            'Check whether Netdata is already installed: look for a `netdata` command, `/usr/local/netdata` and a '
+            'Homebrew package (`brew list netdata`). If it is, tell me and wait. Running the installer again could '
+            'change the existing installation.',
+            'Check that you are not root. The installer uses Homebrew, which must run as my normal user.',
+            'Check that `brew` works and that `bash --version` shows version 4 or newer. The installer needs both to '
+            'install its build dependencies. If one is missing or too old, tell me and wait. For `bash`, ask me '
+            'whether you may run `brew install bash`.',
+            'Ask me whether you may use sudo. The installer uses it for the steps that need root.',
+            'Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the '
+            'installer: - installs build dependencies with Homebrew - builds Netdata from source and installs it as '
+            'root - creates a hidden `netdata` user - sets up a system service that starts at boot - turns on '
+            'automatic updates where the system supports them Wait for my approval. Do not print the claim token.',
+            'Run the command as my normal user, without sudo in front, with ` --non-interactive` added at the very '
+            'end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo password. '
+            'If sudo needs one, do not ask me for it: tell me to run the command myself in a terminal, without ` '
+            '--non-interactive`, and wait.',
+            'If the command has `--claim-token`, run `sudo /usr/local/netdata/usr/sbin/netdatacli aclk-state`, or '
+            'ask me to run it and show you the output.',
+        )),
+        (('deploy-freebsd',), (
+            'Check whether Netdata is already installed: look for a `netdata` command, '
+            '`/usr/local/usr/sbin/netdata`, a package (`pkg info netdata`) and a `netdata` service. If it is, tell '
+            'me and wait. Running the installer again could change the existing installation.',
+            'Check whether you are root. If you are not, ask me whether you may use sudo or doas for the steps below '
+            'that need root.',
+            'Ask me whether you may install the packages that the installer needs, then run this as root: `pkg '
+            'install -y bash e2fsprogs-libuuid git curl autoconf automake pkgconf pidof liblz4 libuv json-c cmake '
+            'gmake`',
+            'Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the '
+            'installer: - builds Netdata from source and installs it as root - creates a `netdata` user and adds it '
+            'to some groups if they exist, such as `docker` - sets up a `netdata` service that starts at boot - '
+            'turns on automatic updates where the system supports them Wait for my approval. Do not print the claim '
+            'token.',
+            'Run the command with ` --non-interactive` added at the very end, so that the installer does not wait '
+            'for answers. In this mode it cannot ask for a sudo or doas password. If one is needed, do not ask me '
+            'for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.',
+            'If you cannot run it as root, ask me to run it and show you the output.',
+            'If the command has `--claim-token`, run `/usr/local/usr/sbin/netdatacli aclk-state` as root, or ask me '
+            'to run it and show you the output.',
+        )),
+        (('deploy-windows',), (
+            'Check whether Netdata is already installed: `Get-Service Netdata` finds a service. If it does, tell me '
+            'and wait. Running the installer again would change the existing installation.',
+            'Tell me that the command below downloads the Netdata installer (`netdata-x64.msi`) from GitHub into the '
+            'current directory and installs it silently as a Windows service. Tell me too that a silent installation '
+            'accepts the GPL-3 license of the Netdata Agent and the NCUL1 license of its web interface '
+            '(https://app.netdata.cloud/LICENSE.txt), and that the installer can add an inbound Windows Firewall '
+            "rule that lets any address reach Netdata's high availability plugin (`ha.plugin.exe`). My approval of "
+            'this step covers that rule and no other firewall change. Wait for my approval. Do not print the claim '
+            'token.',
+            'If PowerShell runs as Administrator, run the command. If it does not, tell me to run the command myself '
+            'in a PowerShell window opened with "Run as administrator", and wait.',
+            '`msiexec` returns before the installation ends, and it shows no errors in this mode. Run `Get-Service '
+            'Netdata` every few seconds, for up to five minutes, until its status is `Running`. If it does not get '
+            'there, tell me and stop.',
+            'If the command has `TOKEN=`, run `& "C:\\Program Files\\Netdata\\usr\\bin\\netdatacli.exe" aclk-state` as '
+            'Administrator, or ask me to run it and show you the output.',
+        )),
+        (('deploy-docker',), (
+            'Check that Docker is running: `docker info` shows a server. If Docker needs root, ask me whether you '
+            'may use sudo.',
+        )),
+        (('deploy-docker, Docker Compose',), (
+            'The YAML below is the content of a Docker Compose file, not a command.',
+            'Confirm with me that this is the machine I want to monitor, and ask me which directory the file belongs '
+            'in.',
+            'Check that Docker is running (`docker info` shows a server) and that `docker compose version` works. If '
+            'Docker needs root, ask me whether you may use sudo.',
+            'Save the content below as `docker-compose.yml` in that directory. If the directory already has a '
+            'Compose file, under this name or another one such as `compose.yaml`, back it up and merge the `netdata` '
+            'service and the three volumes into it instead. If it already has a service or volume with one of these '
+            'names, tell me the name without showing its content, and wait.',
+            'In that directory, run `docker compose up -d`. If you merged into an existing file, run `docker compose '
+            'up -d netdata` instead, so that my other services stay as they are. Docker downloads the image first, '
+            'which can take several minutes.',
+        )),
+        (('deploy-docker, Docker Swarm',), (
+            'The YAML below is the content of a Docker stack file, not a command.',
+            'Check that this machine is a Swarm manager: `docker node ls` works only there. Show me the list of '
+            'nodes, confirm with me that this is the Swarm I want to monitor, and ask me which directory the file '
+            'belongs in. If Docker needs root, ask me whether you may use sudo.',
+            'Check whether a stack named `netdata` exists: `docker stack ls`. If it does, tell me and stop. '
+            'Deploying again would change it.',
+            'Tell me what the stack does: - It runs one Netdata container on every active node, now and when a node '
+            "joins. - Each container gets read-only mounts of its node's filesystem, access to the Docker socket, "
+            "and the `SYS_ADMIN` and `SYS_PTRACE` capabilities. - The file also asks for the node's network and "
+            'process namespaces and for no AppArmor confinement (`network_mode`, `pid`, `security_opt`), but `docker '
+            'stack deploy` ignores these three options. Netdata then sees less of each node, and its port 19999 is '
+            'not open on the nodes. Wait for my approval. Do not print the claim token.',
+            'Save the content below as `netdata-stack.yml` in that directory. If the file exists, back it up first.',
+            'If Docker says that it ignores an option other than `network_mode`, `pid` and `security_opt`, or '
+            'rejects any option, show me the message and stop. In that case, if Docker only ignored the option, it '
+            'still deployed the stack: tell me whether the stack is there (`docker stack ls`) and ask me whether to '
+            'keep it and go on.',
+            'If a task fails, show me its error (`docker stack ps --no-trunc netdata`) and stop.',
+            'This checks only this node: ask me to confirm in Netdata Cloud that the others are there.',
+        )),
+        (('deploy-kubernetes',), (
+            'Show me the current context (`kubectl config current-context`) and namespace (`kubectl config view '
+            "--minify -o jsonpath='{..namespace}'`; if that prints nothing, it is `default`), and wait for me to "
+            'confirm both. The command below installs into that namespace of that cluster.',
+            'Check whether Netdata is already installed: `helm list -A` shows a release named `netdata` or one with '
+            'a `netdata` chart. If it does, tell me and stop. For that case, Netdata Cloud has other instructions, '
+            'under "Existing Cluster".',
+            'Tell me that the command below adds the Netdata chart repository to Helm on this machine and installs '
+            'the chart as the release `netdata`, and that the chart creates: - one parent pod that stores the '
+            "metrics - one child pod on each node that collects them. It runs with the node's network, process and "
+            'IPC namespaces, the `SYS_ADMIN` and `SYS_PTRACE` capabilities, and no AppArmor confinement. It mounts '
+            "the node's `/proc` (read-only), `/sys` and `/var/log`, and keeps its data on the node in "
+            '`/var/lib/netdata-k8s-child` - a service account that can read resources of the whole cluster, Secrets '
+            'included - an Ingress for the host `netdata.k8s.local` Wait for my approval. Do not print the claim '
+            'token.',
+            'If a pod does not get ready, show me its events (`kubectl get events -n <namespace> --field-selector '
+            'involvedObject.name=<pod>`) and stop. Never show me its environment or its full description: they '
+            'contain the claim token. If a node has no child pod, tell me which one.',
+        )),
+        (('deploy-kubernetes, Existing Cluster',), (
+            'The YAML below is a set of Helm values, not a command.',
+            'Show me the current context (`kubectl config current-context`) and the Netdata release and its '
+            'namespace (`helm list -A`), and wait for me to confirm all three. If there is no Netdata release, tell '
+            'me and stop. If the release has another name than `netdata`, use that name in the commands below: `helm '
+            'get values <release>` and `helm upgrade -f override.yaml <release> netdata/netdata`.',
+            'Check that Helm knows the chart repository: `helm repo list` shows `netdata` with '
+            '`https://netdata.github.io/helmchart/`. If it does not, ask me whether you may run `helm repo add '
+            'netdata https://netdata.github.io/helmchart/`.',
+            'Ask me which directory the values files belong in. They can hold a claim token, so make them readable '
+            'only by their owner (`chmod 600`).',
+            'In that directory, save the current values: `helm get values netdata -n <namespace> -o yaml > '
+            'current-values.yaml`. Keep this file as the backup, and do not show me its content: it can hold a claim '
+            'token. If it holds only `null`, the release has no custom values: start with an empty `override.yaml` '
+            'in step 3.',
+            'Copy the current values to `override.yaml` and merge the values below into it. If `override.yaml` '
+            'exists, back it up first. Keep every other value: without the merge, Helm drops my custom values. If a '
+            'value below would replace a different one of mine, ask me which to keep; for a token or another secret, '
+            'say only that it differs. Do not print the claim token.',
+            'Show me the difference between `current-values.yaml` and `override.yaml` without any tokens or other '
+            'secrets, and both chart versions. Tell me that the upgrade can restart the Netdata pods, and that '
+            '`restarter` adds a scheduled job, with its own service account, that restarts them to update their '
+            'image. Wait for my approval.',
+            'If a pod does not get ready, show me its events (`kubectl get events -n <namespace> --field-selector '
+            'involvedObject.name=<pod>`) and stop. Never show me its environment or its full description: they '
+            'contain the claim token.',
+        )),
+    )
+
     @classmethod
     def setUpClass(cls):
         cls.source = {item['id']: item for item in load_deploy()}
@@ -670,6 +1053,17 @@ class DeployCatalogueTest(unittest.TestCase):
         self.assertEqual(20, len(self.source))
         self.assertEqual([], [name for name, item in self.source.items() if not item.get('agent_prompt')])
         self.assertEqual([], self.warnings)
+
+    def test_every_safety_requirement_is_in_its_prompts(self):
+        prompts = dict(self.prompts(self.rich))
+        linux = {name for name, prompt in prompts.items() if prompt == prompts['deploy-linux-generic']}
+        self.assertEqual(set(prompts), {name for names, _ in self.SAFETY for name in names} | linux)
+        for names, sentences in self.SAFETY:
+            for name in names:
+                text = ' '.join(prompts[name].split())
+                for sentence in sentences:
+                    with self.subTest(name, sentence=sentence):
+                        self.assertEqual(1, text.count(sentence))
 
     def test_linux_entries_share_one_prompt(self):
         others = {'deploy-macos', 'deploy-freebsd', 'deploy-windows', 'deploy-docker', 'deploy-kubernetes'}
@@ -913,10 +1307,11 @@ class TrapPromptTest(unittest.TestCase):
         self.assertEqual(1, len({self.prompts[name] for name in self.vendors}))
         self.assertEqual(4, len(self.distinct))
 
-    def test_only_trap_entries_have_a_prompt(self):
+    def test_other_entries_get_the_generated_prompt_or_none(self):
         others = [module for module in self.modules if module['meta']['module_name'] != 'snmp_traps']
-        self.assertEqual([], [module['meta']['monitored_instance']['name'] for module in others
-                              if 'agent_prompt' in module])
+        self.assertEqual({'Syslog from Network Devices': ''},
+                         {module['meta']['monitored_instance']['name']: module['agent_prompt'] for module in others
+                          if 'agent_prompt' in module})
 
     def test_shared_text_is_stored_once(self):
         self.assertEqual(self.entry_count, len(self.modules))
@@ -1046,6 +1441,8 @@ class TrapPromptTest(unittest.TestCase):
         file = {'name': 'go.d/snmp_traps.conf'}
         collector, _ = render_agent_prompt(get_jinja_env(), CollectorPromptTest.collector_item(file=file))
         shared = [re.search(rf'^{number}\. .+$', collector, re.MULTILINE)[0] for number in (1, 2)]
+        self.assertIn(WINDOWS_SHELL, shared[1])
+        shared[1] = shared[1].replace(WINDOWS_SHELL, '')
         shared.append(re.search(r'^5\. (.+)$', collector, re.MULTILINE)[1])
         self.assertEqual(4, len(self.distinct))
         for prompt in self.distinct:
@@ -1277,7 +1674,7 @@ class OtelPromptTest(unittest.TestCase):
     def test_wording_is_the_one_of_the_collector_prompts(self):
         collector, _ = render_agent_prompt(
             get_jinja_env(), CollectorPromptTest.collector_item(file={'name': 'otel.yaml'}))
-        create = re.search(r'^2\. (.+)$', collector, re.MULTILINE)[1]
+        create = re.search(r'^2\. (.+)$', collector, re.MULTILINE)[1].replace(WINDOWS_SHELL, '')
         for name, prompt in self.prompts.items():
             with self.subTest(name):
                 self.assertIn(create, prompt)
@@ -1338,7 +1735,11 @@ class CatalogueTest(unittest.TestCase):
     """The generated integrations.js (rich) and integrations.json (clean): run gen_integrations.py first."""
 
     # Integrations that opt out of a prompt. Add an id only together with an explicit `agent_prompt: ''` in its source.
-    WITHOUT_PROMPT = {'service-discovery-k8s'}
+    WITHOUT_PROMPT = {
+        'netflow-plugin-bmp-BMP_(BGP_Monitoring_Protocol)',
+        'otel.plugin-otel-Syslog_from_Network_Devices',
+        'service-discovery-k8s',
+    }
 
     SECTIONS = ['Goal', 'Before you start', 'Steps', 'Verify', 'Rules']
     # Template syntax, folding HTML, and links that only work in this repository or on the integration's page.
@@ -1414,6 +1815,14 @@ class CatalogueTest(unittest.TestCase):
                     failures.append((name, headings))
             with self.subTest(artifact):
                 self.assert_no_failures(failures, f'the sections are not some of {self.SECTIONS}, in order')
+
+    def test_no_section_is_empty(self):
+        for artifact in self.artifacts:
+            failures = [(name, section.splitlines()[0]) for name, _, prompt in self.prompts(artifact)
+                        for section in re.split(r'^## ', prompt, flags=re.MULTILINE)[1:]
+                        if not section.partition('\n')[2].strip()]
+            with self.subTest(artifact):
+                self.assert_no_failures(failures, 'a section has no text')
 
     def test_only_deploy_prompts_have_the_placeholder(self):
         deploy, others = [], []

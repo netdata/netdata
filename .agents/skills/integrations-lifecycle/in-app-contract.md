@@ -103,9 +103,9 @@ in the dashboard's schema, so it renders as its plain text.
   offers the prompt MUST offer nothing then.
 - **Deploy methods** MAY have their own `methods[].agent_prompt`, for a method whose content is not a command to run (a
   Compose file, Helm values). A method without one has no key, and the prompt of the record applies to it.
-- **Plain Markdown**: the text has no Markdoc markers and no `<details>` or `<summary>` tags. Links to repository files
-  are GitHub URLs, and other relative links are reduced to their text. It is meant to be copied as it is, not rendered
-  with Markdoc.
+- **Plain Markdown**: the text has no Markdoc markers other than the install command placeholder below, and no
+  `<details>` or `<summary>` tags. Links to repository files are GitHub URLs, and other relative links are reduced to
+  their text. It is meant to be copied as it is, not rendered with Markdoc.
 - **Sections**: `## Goal`, `## Before you start`, `## Steps`, `## Verify`, `## Rules`, in that order. A section with
   nothing to say is left out. The Rules block is the same in every prompt, and always last.
 - **Install command**: in `integrations.js`, every deploy prompt, method prompts included, has a placeholder line,
@@ -114,6 +114,10 @@ in the dashboard's schema, so it renders as its plain text.
 - **`integrations.json`** holds the substituted form: the placeholder is replaced with the first `stable` command of the
   method, or its first command when none is `stable`, without the frontend's tags. The record's own prompt uses its
   first method. All other prompts are identical in both files.
+- **Copies in cloud-frontend**: `src/domains/agentPrompts/constants.js` there holds a copy of the Rules text
+  (`rules.md`) and of the sentence that finds the configuration directory (step 1 of `_config_steps.md`), for the
+  dashboard's own alert and configuration prompts. Nothing compares them: when you change either text, change it there
+  too.
 - **Pages**: no page generator reads the field, so it is not on Learn.
 
 ## Rules

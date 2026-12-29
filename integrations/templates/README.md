@@ -51,7 +51,10 @@ plain Markdown prompt that a user copies into their own AI agent:
   include.
 - The templates get `entry` and the variables that `prompt_context` in that file
   returns: `name`, `prerequisites`, `file`, `required_options`, `notes`, `example`,
-  `contexts`, `adds_go_d_job`, `chart_module`, `chart_plugin` and `guide`.
+  `contexts`, `adds_go_d_job`, `long_interval`, `chart_module`, `chart_plugin` and
+  `guide`. For a go.d job, `chart_module` is the name of its configuration file, not
+  the `module_name` of the metadata, because go.d.plugin names the module after the
+  file.
 - They get no `clean` variable: both output files have the same text. Do not
   write Markdoc markers or folding HTML in them.
 - `deploy.md` holds the line `{% install_command %}`, alone at column 0 inside a code
@@ -59,6 +62,8 @@ plain Markdown prompt that a user copies into their own AI agent:
   replaces it in the `integrations.json` text.
 - Do not write a `## Rules` section in a template or in a hand-written prompt.
   `finish_prompt` appends `rules.md` to every prompt, hand-written ones included.
+- cloud-frontend holds a copy of `rules.md` and of step 1 of `_config_steps.md` in
+  `src/domains/agentPrompts/constants.js`: change it there too.
 - A template that renders nothing gives an empty prompt. The tests reject it.
   To give an integration no prompt, set `agent_prompt: ''` in its source entry.
 
