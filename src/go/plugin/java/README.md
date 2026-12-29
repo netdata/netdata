@@ -122,10 +122,14 @@ fails.
 An application must start and run, whatever is wrong with Netdata. So Netdata never edits a service, and in every doubt
 the agent stays out.
 
-1. The user sets `load: startup`. The helper examines the running JVM and answers whether its next start would work with
-   the launch option. This reads files only and does not contact the JVM.
+1. The user sets `load: startup`. The helper examines the running JVMs of the application and answers for each whether
+   its next start would work with the launch option. This reads files only and does not contact the JVM.
 2. The Java applications table shows the status **Restart required** with the [lines to add](host/launch.go), or the
-   reason and what to change first. An application outside a systemd service gets a line for its start script.
+   reason and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every
+   JVM of the service belongs to this application and passes the check. A service that also runs other Java programs
+   gets a line for the start script of the application instead, and so does an application outside a service. Netdata
+   does not examine programs whose job has `load: never`. JVMs that the helper has loaded before cannot be checked and
+   have to restart once.
 3. The user adds the lines and restarts the application.
 
    ```ini
@@ -139,28 +143,55 @@ the agent stays out.
    application. It works on Java 8 and later and never lets an error reach the application. It makes the
    [same checks](../../../collectors/java.plugin/launcher/org/netdata/start/Eligibility.java) as the Attach client,
    compares the checksums of the agent files, needs 96 MiB beside the maximum heap and starts the agent. Otherwise the
-   application runs without it. JDK tools and other Java programs of the service never get the agent.
+   application runs without it. JDK tools and other Java programs of the service never get the agent, but they read the
+   option, too.
 6. When `java -jar` starts without the agent on Java 17, 21 or 25, an idle thread keeps the
    [reason](internal/protocol/refusal.go) in its name, such as `netdata-memory`. The table explains it.
 
 The option alone is the consent to load. Netdata loads nothing itself, so these JVMs don't count for the limit of six.
 
-Three things still keep an application with the option from starting, and the launcher cannot help because it doesn't
-run yet. The check finds the first two before it shows the lines.
+`EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that
+already have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.
+
+### What can keep an application from starting
+
+The launcher cannot help when the JVM ends before it runs, or when something else fails because of the option. The check
+finds these causes in the running JVMs and then shows no lines:
 
 - The service cannot read the launcher, for example with `InaccessiblePaths=` or a different root directory. systemd
   reads `start.env` outside these restrictions, so the option is set anyway.
+- The JVM runs in a profile of AppArmor or a domain of SELinux. It can forbid the access, but `/proc` tells only its
+  name. The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services
+  without a policy of their own have. A user who has allowed the access can add the lines without the check.
 - The Java runtime has no module `java.instrument`.
-- Somebody changes the runtime or the isolation of the service later, or deletes the launcher. The lines contain a
-  warning. [Installation and removal](../../../../packaging/java/README.md) keep the launcher readable at every moment.
+- The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
+  agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
+  doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
+  applications for both values of `load`.
 
-The option must not reach a JVM that writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java
-refuses to write one with an agent and doesn't start. After a load into the running JVM, the changed classes end up in
-the archive. Java 25 also doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So
-the helper refuses such applications for both values of `load`.
+The check cannot see the following, so the table tells how to go back:
 
-`EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that already
-have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.
+- `java` commands that aren't running, for example in `ExecStartPre=` or earlier in a start script. The causes above
+  apply to them, too.
+- A script that reads the output of `java -version 2>&1`. Java first prints `NOTE: Picked up JDK_JAVA_OPTIONS`.
+- A limit of threads, such as `TasksMax=`, that leaves no room. The agent adds about ten.
+- Later changes of the runtime or the isolation of the service, or a deleted launcher.
+  [Installation and removal](../../../../packaging/java/README.md) keep the launcher readable at every moment.
+
+Memory never keeps an application from starting, because the launcher decides about it. The host and each enclosing
+group must have room for the maximum heap and 96 MiB, below both `memory.max` and `memory.high`. When the launcher
+cannot read the limits, the application runs without the agent. The check finds two reasons for that: `ProcSubset=pid`
+hides `/proc/meminfo`, and `ProtectControlGroups=private` or `strict` hides the limits above the service.
+
+### When the option has no effect
+
+The lines reach only programs that inherit the environment of the service. Commands such as `env -i`, `sudo` and `su`
+clear it, and cron sets its own. The table then shows the same lines again after the restart. In this case, the `java`
+command itself needs the option, in front of `-jar`. The shell leaves it out when the launcher doesn't exist:
+
+```sh
+java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) -jar orders.jar
+```
 
 ## From a running JVM to charts
 
@@ -213,7 +244,8 @@ secret exists. The receiver recognizes the sender in two steps.
   kernel module `tcp_diag` and netlink sockets. The receiver closes connections of root and connections that the client
   has closed in the meantime. It also closes connections of accounts without a running JVM that has the agent. An
   account gets one connection for each of these JVMs and two more, up to 64 of the 128 places, so it cannot lock out
-  other accounts. Applications of the same account share these places.
+  other accounts. Applications of the same account share these places. The [count](host/gate.go) has no limit for the
+  whole host, so thousands of processes of another account change nothing. When a count fails, the previous one holds.
 - The extension adds the PID and the start time of its process to every export. Before it reads the body, the receiver
   checks in `/proc` that this process exists and belongs to the account. The process must have a load marker or the
   thread of the agent, and a running job with `load: startup` or `load: runtime` must monitor its application. The

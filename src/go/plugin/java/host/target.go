@@ -74,7 +74,8 @@ const (
 	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
 		"Set load to startup in the job to load the agent with the next start."
 	detailNoData = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
-		"If not, allow the application to connect to 127.0.0.1 on port 338 and restart it."
+		"If not, look for errors of the agent in the output of the application, " +
+		"allow the application to connect to 127.0.0.1 on port 338, and restart it."
 	detailNoFreshData = "The last data is older than 5 seconds. " +
 		"Check that the application responds and that the host has free CPU time."
 )

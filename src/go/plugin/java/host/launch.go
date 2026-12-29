@@ -28,7 +28,7 @@ func launchInstructions(unit string, shared bool) string {
 			"and restart the service. The lines reach every java command of the service, "+
 			"also those that do not run now, such as in ExecStartPre=. %s "+
 			"If this text comes again after the restart, the lines do not reach the application, "+
-			"for example because sudo starts it. Then add the option to its start script, "+
+			"for example because sudo starts it. Then add the option to its java command, "+
 			"as the documentation of java.plugin describes.",
 			shellWord(unit), jvm.BundledStartFile(), wayBack("service", "lines"))
 	}
