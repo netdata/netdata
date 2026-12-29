@@ -156,6 +156,8 @@ func TestGateCountsDespiteProcessesOfOthers(t *testing.T) {
 	}
 	_, err := jvm.List(t.Context(), f.Proc.Dir)
 	require.ErrorIs(t, err, jvm.ErrTooMany)
+	_, err = h.countAgents()
+	require.NoError(t, err, "a limit would make the result depend on the order of the processes")
 
 	require.Equal(t, 1+spareConns, (&gate{host: h}).limit(fakehost.Account, 1), "the first count of this run")
 	now = now.Add(h.sys.Interval)

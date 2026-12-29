@@ -71,7 +71,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.targets = make(map[procfs.ID]*target, len(targets))
 	for _, t := range targets {
 		if _, ok := h.adopted[t.ID]; ok {
-			t.agent.Running = true
+			t.agent = jvm.Agent{Running: true}
 		}
 		h.targets[t.ID] = t
 	}

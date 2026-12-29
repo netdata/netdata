@@ -13,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -54,11 +55,17 @@ func TestRefreshKeepsJVMsAdoptedMeanwhile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
 			reg := enroll(h, checkout, LoadStartup)
+			// The agent has come after the launcher gave up.
+			f.Proc.StartThread(f.JVM.PID, "netdata-"+protocol.RefusedFailed)
 			h.refresh(t.Context())
+			require.Equal(t, []string{protocol.Blocked}, statuses(applications(t, h)))
 			require.Empty(t, reg.ingress.Instances())
 			var targets []*target
 			if listed {
-				targets = append(targets, &target{Process: f.JVM})
+				targets = append(targets, &target{
+					Process: f.JVM,
+					agent:   jvm.ReadAgent(h.sys.ProcDir, f.JVM.PID),
+				})
 			}
 			f.Proc.StartAgent(f.JVM.PID)
 			require.Same(t, reg, h.adopt(f.JVM.ID, fakehost.Account))

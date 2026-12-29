@@ -142,7 +142,7 @@ func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
 	reg.ingress.Restore(id.String(), p.Application.Name)
 	h.adopted[id] = struct{}{}
 	if t := h.targets[id]; t != nil {
-		t.agent.Running = true
+		t.agent = jvm.Agent{Running: true}
 	}
 	return reg
 }
