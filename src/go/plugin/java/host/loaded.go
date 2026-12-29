@@ -31,7 +31,7 @@ func loadedPIDs(ctx context.Context, procDir, markerDir string) ([]int, error) {
 		pids = append(pids, id.PID)
 	}
 	for _, p := range listed {
-		if !slices.Contains(marked, p.ID) && jvm.HasAgentThread(procDir, p.PID) {
+		if !slices.Contains(marked, p.ID) && jvm.ReadAgent(procDir, p.PID).Running {
 			pids = append(pids, p.PID)
 		}
 	}

@@ -8,19 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseService(t *testing.T) {
+func TestParseUnit(t *testing.T) {
 	tests := map[string]struct {
 		cgroups string
 		want    string
+		service string
 	}{
-		"service":               {cgroups: "0::/system.slice/orders.service\n", want: "orders"},
-		"instance":              {cgroups: "0::/system.slice/system-orders.slice/orders@2.service\n", want: "orders"},
-		"own slice":             {cgroups: "0::/shop.slice/shop-api.slice/orders.service\n", want: "orders"},
-		"escaped name":          {cgroups: "0::/system.slice/orders\\x2deu:1.service\n", want: `orders\x2deu:1`},
-		"name of a kernel file": {cgroups: "0::/system.slice/_memory.service\n", want: "memory"},
-		"name with underscore":  {cgroups: "0::/system.slice/__orders.service\n", want: "_orders"},
-		"cgroup of the account": {cgroups: "0::/system.slice/orders.service/billing.service/x\n", want: "orders"},
-		"hybrid hierarchies":    {cgroups: "4:memory:/system.slice/x.service\n0::/system.slice/orders.service\n", want: "orders"},
+		"service":               {cgroups: "0::/system.slice/orders.service\n", want: "orders.service", service: "orders"},
+		"instance":              {cgroups: "0::/system.slice/system-orders.slice/orders@2.service\n", want: "orders@.service", service: "orders"},
+		"own slice":             {cgroups: "0::/shop.slice/shop-api.slice/orders.service\n", want: "orders.service", service: "orders"},
+		"escaped name":          {cgroups: "0::/system.slice/orders\\x2deu:1.service\n", want: `orders\x2deu:1.service`, service: `orders\x2deu:1`},
+		"name of a kernel file": {cgroups: "0::/system.slice/_memory.service\n", want: "memory.service", service: "memory"},
+		"name with underscore":  {cgroups: "0::/system.slice/__orders.service\n", want: "_orders.service", service: "_orders"},
+		"cgroup of the account": {cgroups: "0::/system.slice/orders.service/billing.service/x\n", want: "orders.service", service: "orders"},
+		"hybrid hierarchies":    {cgroups: "4:memory:/system.slice/x.service\n0::/system.slice/orders.service\n", want: "orders.service", service: "orders"},
 
 		"only old hierarchies":  {cgroups: "4:memory:/system.slice/orders.service\n"},
 		"login session":         {cgroups: "0::/user.slice/user-1001.slice/session-3.scope\n"},
@@ -32,7 +33,9 @@ func TestParseService(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, test.want, parseService(test.cgroups))
+			unit := parseUnit(test.cgroups)
+			require.Equal(t, test.want, unit)
+			require.Equal(t, test.service, serviceName(unit))
 		})
 	}
 }

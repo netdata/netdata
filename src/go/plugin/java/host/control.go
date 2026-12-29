@@ -7,9 +7,9 @@ import (
 	"sync"
 )
 
-// control attaches to the pending JVMs one at a time. Slow JVM activation must
-// never block status, exports or the next list, so the helper runs in a worker.
-// The latest list replaces the queue.
+// control runs the helper for the pending JVMs one at a time. The helper can be slow
+// and must never block status, exports or the next list, so it runs in a worker. The
+// latest list replaces the queue.
 func (h *Host) control(ctx context.Context, serveErr <-chan error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var worker sync.WaitGroup
@@ -39,18 +39,22 @@ func (h *Host) control(ctx context.Context, serveErr <-chan error) error {
 		}
 		busy = true
 		worker.Go(func() {
-			h.attach(ctx, next)
+			h.run(ctx, next)
 			done <- struct{}{}
 		})
 	}
 }
 
-// attach ends early with the port or with the job that wants the load.
-func (h *Host) attach(ctx context.Context, l *load) {
-	defer l.reg.attaching.Done()
+// run ends early with the port or with the job that wants the task.
+func (h *Host) run(ctx context.Context, t *task) {
+	defer t.reg.running.Done()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(l.reg.ctx, cancel)()
-	outcome := h.sys.Attach(ctx, l.request())
-	h.settle(l, outcome, ctx.Err() != nil)
+	defer context.AfterFunc(t.reg.ctx, cancel)()
+	help := h.sys.Check
+	if t.loads() {
+		help = h.sys.Attach
+	}
+	outcome := help(ctx, t.request())
+	h.settle(t, outcome, ctx.Err() != nil)
 }

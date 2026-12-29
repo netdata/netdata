@@ -1,0 +1,3 @@
+Premain-Class: org.netdata.start.Launcher
+Can-Redefine-Classes: true
+Can-Retransform-Classes: true

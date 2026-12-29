@@ -40,12 +40,17 @@ download_fixed("https://raw.githubusercontent.com/open-telemetry/opentelemetry-j
 
 # Compile into an empty tree. Maven's incremental compiler can leave deleted
 # classes in the extension and jlink requires a nonexistent destination.
-file(REMOVE_RECURSE "${bundle}/tools" "${bundle}/install" "${bundle}/extension-build")
-file(MAKE_DIRECTORY "${bundle}/tools" "${bundle}/install/attach")
+file(REMOVE_RECURSE "${bundle}/tools" "${bundle}/install" "${bundle}/extension-build" "${bundle}/launcher")
+file(MAKE_DIRECTORY "${bundle}/tools" "${bundle}/install/attach" "${bundle}/launcher")
 run_tool("${CMAKE_COMMAND}" -E tar xf "${bundle}/downloads/${jdk_name}")
 run_tool("${CMAKE_COMMAND}" -E tar xf "${bundle}/downloads/maven.tar.gz")
-run_tool("${jdk}/bin/javac" --release 17 --add-modules jdk.attach
-         -d "${bundle}/install/attach" "${source}/NetdataAttach.java")
+# The launcher runs in every JVM that has the launch option, also in unsupported ones. A class file
+# that is too new for the JVM would stop it.
+run_tool("${jdk}/bin/javac" --release 8 -Xlint:-options -Werror -d "${bundle}/launcher"
+         "${source}/launcher/org/netdata/start/Eligibility.java"
+         "${source}/launcher/org/netdata/start/Launcher.java")
+run_tool("${jdk}/bin/javac" --release 17 --add-modules jdk.attach -d "${bundle}/install/attach"
+         "${source}/NetdataAttach.java" "${source}/launcher/org/netdata/start/Eligibility.java")
 run_tool("${jdk}/bin/jlink" --add-modules jdk.attach --strip-debug --no-header-files
          --no-man-pages --output "${bundle}/install/runtime")
 run_tool("${CMAKE_COMMAND}" -E env "JAVA_HOME=${jdk}" "MAVEN_SKIP_RC=1" "MAVEN_OPTS="
@@ -59,6 +64,20 @@ configure_file("${bundle}/downloads/opentelemetry-javaagent.jar" "${bundle}/inst
 configure_file("${bundle}/downloads/opentelemetry-javaagent.LICENSE" "${bundle}/install/opentelemetry-javaagent.LICENSE" COPYONLY)
 configure_file("${bundle}/extension-build/netdata-javaagent-extension-2.0.jar"
                "${bundle}/install/netdata-javaagent-extension.jar" COPYONLY)
+configure_file("${SOURCE_DIR}/packaging/java/remove-bundle.sh" "${bundle}/install/remove.sh" COPYONLY)
+foreach(name opentelemetry-javaagent.properties start.env)
+    configure_file("${CMAKE_CURRENT_BINARY_DIR}/${name}" "${bundle}/install/${name}" COPYONLY)
+endforeach()
+
+# Last, because the launcher contains the checksums of the files that it needs.
+run_tool("${jdk}/bin/java" -cp "${bundle}/launcher" "${SOURCE_DIR}/packaging/java/BundleList.java"
+         "${bundle}/launcher/org/netdata/start/bundle"
+         "${bundle}/install/opentelemetry-javaagent.jar"
+         "${bundle}/install/netdata-javaagent-extension.jar"
+         "${bundle}/install/opentelemetry-javaagent.properties")
+run_tool("${jdk}/bin/jar" --create --file "${bundle}/install/netdata-java-start.jar"
+         --manifest "${source}/launcher/MANIFEST.MF" --date 2000-01-01T00:00:00Z -C "${bundle}/launcher" .)
+
 file(WRITE "${bundle}/install/VERSIONS"
      "Temurin JDK 21.0.12.1+1\nOpenTelemetry Java agent 2.34.0\nNetdata Java agent extension 2.0\nNetdata Java protocol 2\n")
 file(WRITE "${bundle}/complete" "complete\n")

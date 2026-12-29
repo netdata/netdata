@@ -46,13 +46,16 @@ type Host struct {
 	JVM     jvm.Process
 	// Account owns all connections to the receiver.
 	Account uint32
-	// Outcome is the answer of the helper.
+	// Outcome is the answer of the helper to a load.
 	Outcome string
+	// CheckOutcome is its answer to a check.
+	CheckOutcome string
 
 	mu       sync.Mutex
 	address  string
 	listener net.Listener
-	requests []protocol.AttachRequest
+	requests []protocol.Request
+	checks   []protocol.Request
 }
 
 func New(t testing.TB) *Host {
@@ -65,6 +68,8 @@ func New(t testing.TB) *Host {
 		Account: Account,
 		Outcome: protocol.Attached,
 		address: "127.0.0.1:0",
+
+		CheckOutcome: protocol.Ready,
 	}
 	require.NoError(t, os.Mkdir(h.Markers, 0o755))
 	h.Proc.Add(h.JVM)
@@ -103,12 +108,12 @@ func (h *Host) NewPeerLookup() (peercred.Lookup, error) {
 	return func(*net.TCPConn) (uint32, error) { return h.Account, nil }, nil
 }
 
-func (h *Host) Attach(_ context.Context, req protocol.AttachRequest) protocol.AttachResult {
+func (h *Host) Attach(_ context.Context, req protocol.Request) protocol.Result {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.requests = append(h.requests, req)
 	if procfs.Exited(h.Proc.Dir, req.ID()) {
-		return protocol.AttachResult{
+		return protocol.Result{
 			Status: protocol.Blocked,
 			Detail: "the process has exited",
 		}
@@ -116,8 +121,19 @@ func (h *Host) Attach(_ context.Context, req protocol.AttachRequest) protocol.At
 	if h.Outcome != protocol.Blocked {
 		h.Load(req.ID())
 	}
-	return protocol.AttachResult{
+	return protocol.Result{
 		Status: h.Outcome,
+		Detail: "detail of the helper",
+	}
+}
+
+// Check changes nothing in the JVM.
+func (h *Host) Check(_ context.Context, req protocol.Request) protocol.Result {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checks = append(h.checks, req)
+	return protocol.Result{
+		Status: h.CheckOutcome,
 		Detail: "detail of the helper",
 	}
 }
@@ -135,10 +151,17 @@ func (h *Host) Mark(id procfs.ID) {
 }
 
 // Attached returns all requests to load the agent.
-func (h *Host) Attached() []protocol.AttachRequest {
+func (h *Host) Attached() []protocol.Request {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.requests)
+}
+
+// Checked returns all requests to check a JVM.
+func (h *Host) Checked() []protocol.Request {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.checks)
 }
 
 // ReadExport returns a recorded agent export with the time of the recording.

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import org.netdata.start.Eligibility;
 
 /** Standalone checks. Does not contact a JVM or require elevated privileges. */
 public final class NetdataAttachTest {
@@ -15,6 +19,11 @@ public final class NetdataAttachTest {
 
     private static void testArchive(String boot, String mvc, String tomcat, String hikari,
                                     boolean supported, String... extra) throws Exception {
+        testArchive(Map.of(), boot, mvc, tomcat, hikari, supported, extra);
+    }
+
+    private static void testArchive(Map<String, String> changes, String boot, String mvc, String tomcat, String hikari,
+                                    boolean supported, String... extra) throws Exception {
         Path file = Files.createTempFile("netdata-attach", ".jar");
         try {
             var manifest = new Manifest();
@@ -22,6 +31,7 @@ public final class NetdataAttachTest {
             attributes.putValue("Manifest-Version", "1.0");
             attributes.putValue("Main-Class", "org.springframework.boot.loader.launch.JarLauncher");
             attributes.putValue("Spring-Boot-Version", boot);
+            changes.forEach(attributes::putValue);
             try (var jar = new JarOutputStream(Files.newOutputStream(file), manifest)) {
                 for (String module : new String[] {"spring-boot-" + boot, "spring-boot-autoconfigure-" + boot,
                         "spring-webmvc-" + mvc, "tomcat-embed-core-" + tomcat, "HikariCP-" + hikari}) {
@@ -33,7 +43,7 @@ public final class NetdataAttachTest {
                     jar.closeEntry();
                 }
             }
-            require(NetdataAttach.supportedJar(file) == supported);
+            require(Eligibility.supportedJar(file) == supported);
         } finally {
             Files.delete(file);
         }
@@ -60,13 +70,121 @@ public final class NetdataAttachTest {
                 "tomcat-embed-core-10.1.48", "HikariCP-5.1.0"}) {
             testArchive("3.5.8", "6.2.14", "10.1.49", "6.3.3", false, other);
         }
+        // A launch that Netdata does not know, and an application that brings its own agent.
+        var changes = Map.of("Main-Class", "org.example.Main", "Launcher-Agent-Class", "org.example.Agent");
+        for (var change : changes.entrySet()) {
+            testArchive(Map.ofEntries(change), "3.5.8", "6.2.14", "10.1.49", "6.3.3", false);
+        }
+    }
+
+    private static String refuse(String environment, Path launcher) throws Exception {
+        return Eligibility.refuseVariables(NetdataAttach.parseEnvironment(environment), launcher);
+    }
+
+    private static void testConfiguration() throws Exception {
+        require(refuse("", null) == null);
+        require(refuse("PATH=/usr/bin\0EMPTY=\0", null) == null);
+        for (String key : new String[]{"OTEL_METRICS_EXPORTER", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+                "otel.javaagent.configuration-file"}) {
+            require("CONFIG".equals(refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=other\0", null)));
+        }
+        Path launcher = Files.createTempFile("netdata-java-start", ".jar");
+        try {
+            Path link = launcher.resolveSibling(launcher.getFileName() + ".link");
+            Files.createSymbolicLink(link, launcher);
+            try {
+                for (Path path : new Path[]{launcher, link}) {
+                    require(refuse("JDK_JAVA_OPTIONS=-javaagent:" + path + "\0", launcher) == null);
+                    // Nothing that is already there may be taken over.
+                    require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=-javaagent:" + path + "\0", null)));
+                }
+            } finally {
+                Files.delete(link);
+            }
+            for (String value : new String[]{"", "-Xmx1g", "-javaagent:", "-javaagent:/missing.jar",
+                    "-javaagent:" + launcher + "=x", "-javaagent:" + launcher + " -Xmx1g", launcher.toString()}) {
+                require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=" + value + "\0", launcher)));
+                // One value of two can be hidden behind the other.
+                require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=" + value + "\0JDK_JAVA_OPTIONS=-javaagent:"
+                        + launcher + "\0", launcher)));
+            }
+        } finally {
+            Files.delete(launcher);
+        }
+        for (String incomplete : new String[]{"PATH=/usr/bin", "PATH\0", "=x\0"}) {
+            try {
+                NetdataAttach.parseEnvironment(incomplete);
+                throw new AssertionError("Incomplete environment accepted");
+            } catch (IOException expected) {
+                // The missing part could be a setting.
+            }
+        }
+        Properties system = new Properties();
+        require(Eligibility.compatibleProperties(system));
+        for (String key : new String[]{"otel.javaagent.configuration-file", "OTEL.EXPORTER.OTLP.HEADERS",
+                "otel-instrumentation-common-default-enabled", "java.security.manager"}) {
+            system.setProperty(key, "");
+            require(!Eligibility.compatibleProperties(system));
+            system.remove(key);
+        }
+        system.setProperty("java.security.manager", "disallow");
+        require(Eligibility.compatibleProperties(system));
+    }
+
+    private static void testRuntimes() throws Exception {
+        String temurin = "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"21.0.12.1\"\nMODULES=\"java.base\"\n";
+        require(NetdataAttach.supportedRuntime(temurin));
+        require(NetdataAttach.supportedRuntime("JAVA_VERSION=\"25\"\n"));
+        require(NetdataAttach.supportedRuntime("IMPLEMENTOR=\"Debian\"\nJAVA_VERSION=\"21.0.9\"\n"));
+        for (String release : new String[]{"", "IMPLEMENTOR=\"Eclipse Adoptium\"\n", "JAVA_VERSION=\"1.8.0_472\"\n",
+                "JAVA_VERSION=\"24.0.2\"\n", "IMPLEMENTOR=\"Debian\"\nJAVA_VERSION=\"17.0.17\"\n",
+                "IMPLEMENTOR=\"Other\"\nJAVA_VERSION=\"21.0.9\"\n"}) {
+            require(!NetdataAttach.supportedRuntime(release));
+        }
+
+        // What procfs shows of a process: its program and its root directory.
+        Path proc = Files.createTempDirectory("netdata-attach");
+        Path release = proc.resolve("root/jdk/release");
+        Path program = proc.resolve("exe");
+        try {
+            Files.createDirectories(release.getParent());
+            Files.createSymbolicLink(program, Path.of("/jdk/bin/java"));
+            require("JDK".equals(NetdataAttach.examine(proc, null)));
+            Files.writeString(release, "JAVA_VERSION=\"24.0.2\"\n");
+            require("JDK".equals(NetdataAttach.examine(proc, null)));
+            Files.writeString(release, temurin);
+            require("INSTRUMENT".equals(NetdataAttach.examine(proc, null)));
+        } finally {
+            for (Path path : List.of(program, release, release.getParent(), proc.resolve("root"), proc)) {
+                Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    private static void testLaunches() throws Exception {
+        var environment = NetdataAttach.parseEnvironment("PATH=/usr/bin\0");
+        require(NetdataAttach.refuseLaunch(List.of("-Xmx1g", "-Xshare:auto", "-Xshare:off",
+                "-XX:SharedArchiveFile=a.jsa", "-XX:-AutoCreateSharedArchive",
+                "-Dx=-XX:ArchiveClassesAtExit=a.jsa", "-Dy", "-Djava.security.manager=disallow"), environment, null) == null);
+        for (String option : new String[]{"-Xshare:dump", "-Xshare:on", "-XX:ArchiveClassesAtExit=a.jsa",
+                "-XX:+AutoCreateSharedArchive", "-XX:+RecordDynamicDumpInfo", "-XX:+DumpSharedSpaces",
+                "-XX:+DynamicDumpSharedSpaces", "-XX:VMOptionsFile=a", "-XX:Flags=a", "-XX:AOTMode=on",
+                "-XX:AOTCacheOutput=a.aot", "-XX:+AOTClassLinking"}) {
+            require("ARCHIVE".equals(NetdataAttach.refuseLaunch(List.of(option, "-Xmx1g"), environment, null)));
+        }
+        for (String option : new String[]{"-Djava.security.manager", "-Djava.security.manager=allow", "-Dotel.x=y",
+                "-javaagent:other.jar", "-agentlib:jdwp=server=y"}) {
+            require("CONFIG".equals(NetdataAttach.refuseLaunch(List.of("-Xmx1g", option), environment, null)));
+        }
+        require("OPTIONS".equals(NetdataAttach.refuseLaunch(List.of(),
+                NetdataAttach.parseEnvironment("JDK_JAVA_OPTIONS=-Xmx1g\0"), null)));
     }
 
     private static void testJVMs() {
         Properties system = new Properties();
         system.setProperty("java.vm.name", "OpenJDK 64-Bit Server VM");
         system.setProperty("os.arch", "amd64");
-        require(!NetdataAttach.supportedJVM(system));
+        require(!Eligibility.supportedJVM(system));
         for (String vendor : new String[]{"Eclipse Adoptium", "Amazon.com Inc.", "Debian", "Other"}) {
             system.setProperty("java.vendor", vendor);
             for (String major : new String[]{"11", "17", "21", "24", "25", "26"}) {
@@ -76,16 +194,16 @@ public final class NetdataAttachTest {
                     case "21" -> !vendor.equals("Other");
                     default -> false;
                 };
-                require(NetdataAttach.supportedJVM(system) == supported);
+                require(Eligibility.supportedJVM(system) == supported);
             }
         }
         system.setProperty("java.vendor", "Eclipse Adoptium");
         system.setProperty("java.specification.version", "21");
         system.setProperty("os.arch", "aarch64");
-        require(!NetdataAttach.supportedJVM(system));
+        require(!Eligibility.supportedJVM(system));
         system.setProperty("os.arch", "amd64");
         system.setProperty("java.vm.name", "Eclipse OpenJ9 VM");
-        require(!NetdataAttach.supportedJVM(system));
+        require(!Eligibility.supportedJVM(system));
     }
 
     public static void main(String[] args) throws Exception {
@@ -99,18 +217,9 @@ public final class NetdataAttachTest {
         } catch (IllegalArgumentException expected) {
             // Exactly one byte over the HotSpot limit.
         }
-        Properties system = new Properties();
-        require(NetdataAttach.compatibleConfiguration(system, "PATH=/usr/bin\0"));
-        for (String key : new String[]{"OTEL_METRICS_EXPORTER", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
-                "_JAVA_OPTIONS", "otel.javaagent.configuration-file"}) {
-            require(!NetdataAttach.compatibleConfiguration(system, "ABC=1\0" + key + "=other\0"));
-        }
-        for (String key : new String[]{"otel.javaagent.configuration-file", "OTEL.EXPORTER.OTLP.HEADERS",
-                "otel-instrumentation-common-default-enabled"}) {
-            system.setProperty(key, "other");
-            require(!NetdataAttach.compatibleConfiguration(system, ""));
-            system.remove(key);
-        }
+        testConfiguration();
+        testRuntimes();
+        testLaunches();
         testJVMs();
         testApplications();
         System.out.println("Java launch, configuration and application checks passed");

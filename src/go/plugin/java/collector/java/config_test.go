@@ -112,9 +112,9 @@ func TestConfigCheck(t *testing.T) {
 				Name:        "orders@shop",
 				Application: "orders",
 				Service:     "shop",
-				Load:        "startup",
+				Load:        "restart",
 			},
-			wantErr: `load must be "never" or "runtime", got "startup"`,
+			wantErr: `load must be "never", "startup" or "runtime", got "restart"`,
 		},
 		"interval": {
 			config: Config{

@@ -14,20 +14,22 @@ import (
 // maxCgroups leaves room for a longest path in each of a dozen hierarchies.
 const maxCgroups = 64 << 10
 
-// readService returns the systemd service that runs the process, or an empty
-// string outside a service.
-func readService(procRoot string, pid int) (string, error) {
+const serviceSuffix = ".service"
+
+// readUnit returns the systemd unit file of the service that runs the process, or an
+// empty string outside a service.
+func readUnit(procRoot string, pid int) (string, error) {
 	data, err := procfs.ReadBounded(procfs.Path(procRoot, pid, "cgroup"), maxCgroups)
 	if err != nil {
 		return "", err
 	}
-	return parseService(string(data)), nil
+	return parseUnit(string(data)), nil
 }
 
-// parseService takes the outermost service of the cgroup v2 path. An account can
+// parseUnit takes the outermost service of the cgroup v2 path. An account can
 // only add cgroups below its own service or below user.slice, where the units
 // belong to a login session.
-func parseService(cgroups string) string {
+func parseUnit(cgroups string) string {
 	for line := range strings.SplitSeq(cgroups, "\n") {
 		path, ok := strings.CutPrefix(line, "0::/")
 		if !ok {
@@ -37,18 +39,25 @@ func parseService(cgroups string) string {
 			return ""
 		}
 		for group := range strings.SplitSeq(path, "/") {
-			unit, ok := strings.CutSuffix(group, ".service")
+			unit, ok := strings.CutSuffix(group, serviceSuffix)
 			if !ok {
 				continue
 			}
 			// systemd puts an underscore in front of units that look like a file of
 			// the kernel, such as memory.service.
 			unit = strings.TrimPrefix(unit, "_")
-			service, _, _ := strings.Cut(unit, "@")
-			return service
+			if template, _, ok := strings.Cut(unit, "@"); ok {
+				unit = template + "@"
+			}
+			return unit + serviceSuffix
 		}
 	}
 	return ""
+}
+
+// serviceName returns the unit file without what is the same for every service.
+func serviceName(unit string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(unit, serviceSuffix), "@")
 }
 
 // accountNames resolves the accounts of one list. It reads only the local account

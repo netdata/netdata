@@ -322,7 +322,7 @@ func TestOptIn(t *testing.T) {
 		"checkout@checkout": "never", "orders@orders": "never", "billing-api@billing-api": "never",
 		"ledger@ledger": "never", "refused@refused": "never",
 	})
-	require.Contains(t, d.row("checkout").detail, "set load to runtime in the job")
+	require.Contains(t, d.row("checkout").detail, "set load to startup or runtime in the job")
 
 	// One application.
 	d.job(newConfig(fakehost.JAR, host.LoadRuntime), "update", "running")
@@ -365,7 +365,7 @@ func TestOptIn(t *testing.T) {
 	d.passes()
 	require.NotContains(t, d.jobs(), "checkout@checkout")
 	require.Contains(t, d.row("checkout").detail,
-		`Otherwise add the job checkout@checkout with application "checkout", service "checkout" and load "runtime".`)
+		`Otherwise add the job checkout@checkout with application "checkout", service "checkout" and load "startup" or "runtime".`)
 	d.create(newConfig(fakehost.JAR, host.LoadRuntime))
 	loads(map[string]string{"checkout@checkout": "runtime"})
 }

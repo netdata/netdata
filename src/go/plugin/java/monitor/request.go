@@ -27,9 +27,9 @@ func cancelOnWithdrawal(input *bufio.Reader, cancel context.CancelFunc) {
 	cancel()
 }
 
-func readRequestWithin(input *bufio.Reader, timeout time.Duration) (protocol.AttachRequest, error) {
+func readRequestWithin(input *bufio.Reader, timeout time.Duration) (protocol.Request, error) {
 	type reading struct {
-		req protocol.AttachRequest
+		req protocol.Request
 		err error
 	}
 	done := make(chan reading, 1)
@@ -41,33 +41,33 @@ func readRequestWithin(input *bufio.Reader, timeout time.Duration) (protocol.Att
 	case r := <-done:
 		return r.req, r.err
 	case <-time.After(timeout):
-		return protocol.AttachRequest{}, errors.New("attach input deadline exceeded")
+		return protocol.Request{}, errors.New("attach input deadline exceeded")
 	}
 }
 
 // readRequest reads one line holding exactly one JSON object. The reader buffer
 // must hold maxRequest bytes.
-func readRequest(input *bufio.Reader) (protocol.AttachRequest, error) {
+func readRequest(input *bufio.Reader) (protocol.Request, error) {
 	line, err := input.ReadSlice('\n')
 	if err != nil || len(line) > maxRequest {
-		return protocol.AttachRequest{}, errors.New("incomplete or oversized request")
+		return protocol.Request{}, errors.New("incomplete or oversized request")
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
 	d.DisallowUnknownFields()
-	var req protocol.AttachRequest
+	var req protocol.Request
 	if err := d.Decode(&req); err != nil {
-		return protocol.AttachRequest{}, err
+		return protocol.Request{}, err
 	}
 	if d.Decode(new(any)) != io.EOF {
-		return protocol.AttachRequest{}, errors.New("trailing request data")
+		return protocol.Request{}, errors.New("trailing request data")
 	}
 	return req, nil
 }
 
-func validateRequest(req protocol.AttachRequest) error {
+func validateRequest(req protocol.Request) error {
 	if req.Version != protocol.Version || req.PID <= 0 || req.StartTime == 0 || req.UID == 0 || req.GID == 0 ||
 		!jvm.ValidJAR(req.JAR) {
-		return errors.New("invalid attach request")
+		return errors.New("invalid request")
 	}
 	return nil
 }

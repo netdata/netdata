@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"maps"
 	"slices"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
@@ -11,16 +12,20 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-// refresh lists the JVMs, brings the admissions in step and queues the JVMs that
-// can be attached to. A failed list changes nothing else, so exports of known
-// JVMs are still accepted.
+// refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
+// helper. A failed list ends only the admissions of JVMs that have exited, so exports
+// of the others are still accepted.
 func (h *Host) refresh(ctx context.Context) {
-	h.loads.Lock()
-	defer h.loads.Unlock()
+	h.tasks.Lock()
+	defer h.tasks.Unlock()
+	h.mu.Lock()
+	clear(h.adopted)
+	h.mu.Unlock()
 	listed, marked, err := h.list(ctx)
 	if ctx.Err() != nil {
 		return
 	}
+	h.forgetExited()
 	if err != nil {
 		h.pending = nil
 		h.setListError(err)
@@ -31,10 +36,9 @@ func (h *Host) refresh(ctx context.Context) {
 		targets = append(targets, &target{
 			Process: p,
 			marked:  slices.Contains(marked, p.ID),
-			agent:   jvm.HasAgentThread(h.sys.ProcDir, p.PID),
+			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
 		})
 	}
-	h.forgetExited()
 	h.discovery.Listed(listed)
 	h.commit(targets, marked)
 	signal(h.queued)
@@ -60,13 +64,16 @@ func (h *Host) Probe(ctx context.Context) error {
 }
 
 // commit replaces what is known about the JVMs. A marked JVM missing from the
-// list may still be running, so it keeps its admission. The caller holds loads.
+// list may still be running, so it keeps its admission. The caller holds tasks.
 func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	known := h.targets
 	h.targets = make(map[procfs.ID]*target, len(targets))
 	for _, t := range targets {
+		if _, ok := h.adopted[t.ID]; ok {
+			t.agent = jvm.Agent{Running: true}
+		}
 		h.targets[t.ID] = t
 	}
 	for _, id := range marked {
@@ -88,44 +95,64 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	h.full = len(marked) >= maxProducers
 
 	h.replicas = make(map[jvm.Application][]*target)
-	h.pending = nil
+	h.shared = make(map[string]bool)
+	units := make(map[string]jvm.Application)
 	for _, t := range targets {
 		h.replicas[t.Application] = append(h.replicas[t.Application], t)
+		if t.Unit == "" {
+			continue
+		}
+		if first, ok := units[t.Unit]; ok && first != t.Application {
+			h.shared[t.Unit] = true
+		}
+		units[t.Unit] = t.Application
+	}
+	h.pending = nil
+	for _, t := range targets {
 		a := h.assess(t)
-		if a.loadable {
+		if a.wanted {
 			h.pending = append(h.pending, t.Process)
 		}
 		if a.collects && !t.missing {
-			h.loader(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
+			h.collector(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
 		}
 	}
 	for app, reg := range h.registrations {
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
-			if t := h.targets[id]; t == nil || t.Application != app || !h.assess(t).collects {
+			t := h.targets[id]
+			if _, ok := h.adopted[id]; ok && t == nil {
+				// It has started after this list.
+				continue
+			}
+			if t == nil || t.Application != app || !h.assess(t).collects {
 				reg.revoke(instance)
 			}
 		}
 	}
 }
 
-// forgetExited drops the attempts of processes that have exited. The caller holds
-// loads.
+// forgetExited drops the attempts and admissions of processes that have exited. It
+// does not need a list. JVMs with the launch option are admitted without one, so they
+// would add up while lists fail. The caller holds tasks.
 func (h *Host) forgetExited() {
 	h.mu.Lock()
-	var tried []procfs.ID
+	var known []procfs.ID
 	for _, reg := range h.registrations {
-		for id := range reg.tried {
-			tried = append(tried, id)
+		known = slices.AppendSeq(known, maps.Keys(reg.tried))
+		for _, instance := range reg.ingress.Instances() {
+			id, _ := procfs.ParseID(instance)
+			known = append(known, id)
 		}
 	}
 	h.mu.Unlock()
-	exited := slices.DeleteFunc(tried, func(id procfs.ID) bool { return !procfs.Exited(h.sys.ProcDir, id) })
+	exited := slices.DeleteFunc(known, func(id procfs.ID) bool { return !procfs.Exited(h.sys.ProcDir, id) })
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, reg := range h.registrations {
 		for _, id := range exited {
 			delete(reg.tried, id)
+			reg.revoke(id.String())
 		}
 	}
 }

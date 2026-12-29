@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 func TestInspect(t *testing.T) {
@@ -39,6 +40,8 @@ func TestInspect(t *testing.T) {
 		return func(p *jvm.Process) { p.UID, p.GID, p.Monitorable = uid, gid, false }
 	}
 	const tick = 10 * time.Millisecond
+	attachDisabled := new(orders)
+	attachDisabled.AttachDisabled = true
 
 	tests := map[string]struct {
 		change  func(r fakeproc.Root)
@@ -85,33 +88,39 @@ func TestInspect(t *testing.T) {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "cmdline", "java\x00-javaagent:x.jar\x00-jar\x00orders.jar\x00")
 			},
-			want: refused("Existing instrumentation or OpenTelemetry configuration"),
+			want: refused(protocol.RefusalDetail(protocol.RefusedConfig)),
+		},
+		"attachment disabled": {
+			change: func(r fakeproc.Root) {
+				r.WriteOf(orders.PID, "cmdline", "java\x00-XX:+DisableAttachMechanism\x00-jar\x00orders.jar\x00")
+			},
+			want: attachDisabled,
 		},
 		"unknown JAR": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "cmdline", "java\x00-cp\x00/x\x00Main\x00") },
-			want:   refused("Requires a direct java -jar launch", unnamed),
+			want:   refused("Requires a direct java -jar launch. Start the application with java -jar and the path of the JAR file.", unnamed),
 		},
 		"oversized command line": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "cmdline", "java\x00-jar\x00orders.jar\x00"+strings.Repeat("\x00", 64<<10))
 			},
-			want: refused("Cannot verify complete Java launch", unnamed),
+			want: refused("Cannot verify complete Java launch. Restart the application without changing its process title.", unnamed),
 		},
 		"different PID namespace": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", strings.Replace(fakeproc.Status(1001, 1002), "\t42\n", "\t42\t1\n", 1))
 			},
-			want: refused("Different pid namespace is unsupported", never),
+			want: refused("Different pid namespace is unsupported. Run the application without this isolation.", never),
 		},
 		"different user namespace": {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "uid_map", "         0     100000      65536\n")
 			},
-			want: refused("Different user namespace is unsupported", never),
+			want: refused("Different user namespace is unsupported. Run the application without this isolation.", never),
 		},
 		"user namespace without IDs": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "uid_map", "") },
-			want:   refused("Different user namespace is unsupported", never),
+			want:   refused("Different user namespace is unsupported. Run the application without this isolation.", never),
 		},
 		"kernel without user namespaces": {
 			change: func(r fakeproc.Root) {
@@ -124,15 +133,15 @@ func TestInspect(t *testing.T) {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "status", "Uid: 0 1001 0 1001\nGid: 1002 1002 1002 1002\nNSpid: 42\n")
 			},
-			want: refused("Mixed process credentials are unsupported", never),
+			want: refused("Mixed process credentials are unsupported. Run the application with one account.", never),
 		},
 		"root user": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "status", fakeproc.Status(0, 0)) },
-			want:   refused("Root-owned JVMs are unsupported", credentials(0, 0)),
+			want:   refused("Root-owned JVMs are unsupported. Run the application with another account.", credentials(0, 0)),
 		},
 		"root group": {
 			change: func(r fakeproc.Root) { r.WriteOf(orders.PID, "status", fakeproc.Status(1001, 0)) },
-			want:   refused("Root group JVMs are unsupported", credentials(1001, 0)),
+			want:   refused("Root group JVMs are unsupported. Run the application with another group.", credentials(1001, 0)),
 		},
 	}
 	for name, test := range tests {
@@ -195,7 +204,7 @@ func TestUnknownOwner(t *testing.T) {
 	for _, missing := range []string{"8388608/cgroup", "self/root/etc/passwd"} {
 		t.Run(missing, func(t *testing.T) {
 			p := fakeproc.JVM(fakeproc.PID, 1001, "orders.jar")
-			p.Application.Service, p.Application.Account = "", "deploy"
+			p.Unit, p.Application.Service, p.Application.Account = "", "", "deploy"
 			r := fakeproc.New(t)
 			r.Add(p)
 			require.NoError(t, os.Remove(filepath.Join(r.Dir, missing)))
@@ -272,12 +281,25 @@ func TestListLimit(t *testing.T) {
 	require.ErrorIs(t, err, jvm.ErrTooMany)
 }
 
-func TestHasAgentThread(t *testing.T) {
+func TestReadAgent(t *testing.T) {
 	orders := fakeproc.JVM(fakeproc.PID, 1001, "orders.jar")
 	r := fakeproc.New(t)
-	assert.False(t, jvm.HasAgentThread(r.Dir, orders.PID))
+	assert.Equal(t, jvm.Agent{}, jvm.ReadAgent(r.Dir, orders.PID), "no process")
 	r.Add(orders)
-	assert.False(t, jvm.HasAgentThread(r.Dir, orders.PID))
+	for name, want := range map[string]jvm.Agent{
+		"java":            {},
+		"netdata-agent":   {Running: true},
+		"netdata-options": {Refusal: "options"},
+		"netdata-other":   {},
+		"netdata-OPTIONS": {},
+		"netdata-":        {},
+		"options":         {},
+	} {
+		r.StartThread(orders.PID, name)
+		assert.Equal(t, want, jvm.ReadAgent(r.Dir, orders.PID), name)
+	}
+
+	r.WriteOf(orders.PID, "task/3/comm", "netdata-stack\n")
 	r.StartAgent(orders.PID)
-	assert.True(t, jvm.HasAgentThread(r.Dir, orders.PID))
+	assert.Equal(t, jvm.Agent{Running: true}, jvm.ReadAgent(r.Dir, orders.PID), "whatever else a thread says")
 }

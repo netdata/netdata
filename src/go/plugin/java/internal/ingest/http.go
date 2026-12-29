@@ -16,16 +16,26 @@ import (
 const (
 	metricHTTPSummary = "netdata.http.summary"
 
-	tomcatScope        = "io.opentelemetry.tomcat-10.0"
-	servletScope       = "io.opentelemetry.servlet-5.0"
-	serverScopeVersion = "2.34.0-alpha"
-	serverSchemaURL    = "https://opentelemetry.io/schemas/1.41.0"
+	tomcatScope  = "io.opentelemetry.tomcat-10.0"
+	servletScope = "io.opentelemetry.servlet-5.0"
 
 	statusCodeAttribute = "http.response.status_code"
 
 	// maxExactCount keeps counts exact when chart values become float64.
 	maxExactCount = 1 << 53
 )
+
+// instrumentation is a version of the agent as its HTTP metrics tell it.
+type instrumentation struct {
+	version string
+	schema  string
+}
+
+// supportedInstrumentation has every version that Netdata has shipped, because a JVM
+// keeps its agent until it restarts, across updates of Netdata.
+var supportedInstrumentation = map[instrumentation]struct{}{
+	{version: "2.34.0-alpha", schema: "https://opentelemetry.io/schemas/1.41.0"}: {},
+}
 
 // Fixed by HttpViews. No source can select the metrix descriptor for peers.
 var bounds = [...]float64{.005, .01, .025, .05, .075, .1, .25, .5, .75, 1, 2.5, 5, 7.5, 10}
@@ -112,7 +122,11 @@ func (e *httpExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now
 
 func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
 	source, h := scope.GetScope(), m.GetHistogram()
-	return source.GetVersion() == serverScopeVersion && scope.GetSchemaUrl() == serverSchemaURL &&
+	_, supported := supportedInstrumentation[instrumentation{
+		version: source.GetVersion(),
+		schema:  scope.GetSchemaUrl(),
+	}]
+	return supported &&
 		len(source.GetAttributes()) == 0 && source.GetDroppedAttributesCount() == 0 &&
 		m.GetUnit() == "s" && len(h.GetDataPoints()) != 0 &&
 		h.GetAggregationTemporality() == metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE

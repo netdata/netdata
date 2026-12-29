@@ -60,7 +60,8 @@ func TestPrepareHistory(t *testing.T) {
 
 	// An earlier version kept the directory private.
 	require.NoError(t, os.Chmod(dir, 0700))
-	require.EqualError(t, prepareHistory(r.Dir, dir), "The Netdata account cannot read the load history in "+dir)
+	require.EqualError(t, prepareHistory(r.Dir, dir), "The Netdata account cannot read the load history in "+dir+
+		". Give this directory the mode 0755, then restart the job.")
 	require.NoError(t, os.Chmod(dir, 0777))
-	require.EqualError(t, prepareHistory(r.Dir, dir), "Cannot verify same-boot load history")
+	require.EqualError(t, prepareHistory(r.Dir, dir), "Cannot verify same-boot load history"+tryAgain)
 }

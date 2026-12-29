@@ -18,9 +18,15 @@ import (
 type Load string
 
 const (
-	LoadNever   Load = "never"
+	LoadNever Load = "never"
+	// LoadStartup loads nothing. The user starts the JVM with a launch option, and
+	// Netdata checks first whether the application can have it.
+	LoadStartup Load = "startup"
 	LoadRuntime Load = "runtime"
 )
+
+// collects reports whether the job accepts exports. It needs the receiver then.
+func (l Load) collects() bool { return l != LoadNever }
 
 // Registration is the monitoring of one application for one job. Everything that
 // must end with the job belongs to it.
@@ -28,16 +34,16 @@ type Registration struct {
 	host        *Host
 	application jvm.Application
 	load        Load
-	// ctx ends with the registration and stops its running load.
+	// ctx ends with the registration and stops its running task.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// attaching counts the running load.
-	attaching sync.WaitGroup
+	// running counts the running task.
+	running sync.WaitGroup
 
-	// tried holds the outcomes of the loads. A refused JVM is tried once more after
+	// tried holds the outcomes of the loads or checks. A JVM is tried once more after
 	// a change of the job. A marker outlives the plugin and prevents a second load.
-	// The host's loads and mu guard it.
-	tried map[procfs.ID]protocol.AttachResult
+	// The host's tasks and mu guard it.
+	tried map[procfs.ID]protocol.Result
 
 	// The host's mu guards these.
 	ingress *ingest.Store
@@ -53,18 +59,18 @@ func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 		load:        load,
 		ctx:         ctx,
 		cancel:      cancel,
-		tried:       make(map[procfs.ID]protocol.AttachResult),
+		tried:       make(map[procfs.ID]protocol.Result),
 		ingress:     ingest.New(),
 	}
 }
 
-// Register monitors one application. With LoadRuntime it needs the receiver and
+// Register monitors one application. Except for LoadNever it needs the receiver and
 // fails without any effect when that cannot work.
 func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	if h.failed() {
 		return nil, ErrStopped
 	}
-	if load == LoadRuntime {
+	if load.collects() {
 		if err := h.joinReceiver(); err != nil {
 			return nil, err
 		}
@@ -77,7 +83,7 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	}
 	h.mu.Unlock()
 	if taken {
-		if load == LoadRuntime {
+		if load.collects() {
 			h.leaveReceiver()
 		}
 		return nil, fmt.Errorf("another job already monitors %s", app.JobName())
@@ -137,7 +143,7 @@ func (reg *Registration) exports(now time.Time) map[string]ingest.Application {
 	return exports
 }
 
-// Withdraw stops a load for this job and refuses further exports before it
+// Withdraw stops a load or check for this job and refuses further exports before it
 // returns. Other jobs continue, and the host part keeps listing the JVMs.
 func (reg *Registration) Withdraw() {
 	h := reg.host
@@ -149,8 +155,8 @@ func (reg *Registration) Withdraw() {
 		reg.revoke(instance)
 	}
 	h.mu.Unlock()
-	reg.attaching.Wait()
-	if reg.load == LoadRuntime {
+	reg.running.Wait()
+	if reg.load.collects() {
 		h.leaveReceiver()
 	}
 }

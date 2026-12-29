@@ -4,9 +4,12 @@ package monitor
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,8 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 func TestWorkerPrivilegesDropped(t *testing.T) {
@@ -123,5 +131,76 @@ func waitForExit(t *testing.T, pid int) unix.WaitStatus {
 		}
 		require.NoError(t, err)
 		return status
+	}
+}
+
+// The options of a service can hide what the launcher must read.
+func TestSeesLimits(t *testing.T) {
+	const (
+		meminfo = "self/root/proc/meminfo"
+		limit   = "self/root/sys/fs/cgroup/system.slice/orders.service/memory.max"
+	)
+	for name, test := range map[string]struct {
+		files []string
+		group string
+		want  bool
+	}{
+		"both":                 {files: []string{meminfo, limit}, want: true},
+		"ProcSubset=pid":       {files: []string{limit}},
+		"hidden cgroups":       {files: []string{meminfo}},
+		"outside every cgroup": {files: []string{meminfo, "self/root/sys/fs/cgroup/memory.max"}, group: "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTarget(t)
+			for _, file := range test.files {
+				r.Write(file, "")
+			}
+			group := cmp.Or(test.group, "/system.slice/orders.service")
+			require.Equal(t, test.want, seesLimits(r.Dir, testRequest().PID, group))
+		})
+	}
+}
+
+func TestHiddenFrom(t *testing.T) {
+	stock := buildinfo.StockDataDir
+	t.Cleanup(func() { buildinfo.StockDataDir = stock })
+	buildinfo.StockDataDir = t.TempDir()
+	require.NoError(t, os.Mkdir(bundleDir(), 0o755))
+	files := []string{startFile, launcherJar, agentJar, agentExtension, agentProperties}
+	for _, name := range files {
+		require.NoError(t, os.WriteFile(bundlePath(name), nil, 0o644))
+	}
+
+	r, pid := newTarget(t), testRequest().PID
+	require.Equal(t, protocol.RefusedHidden, hiddenFrom(r.Dir, pid))
+	mounted := filepath.Join(r.Dir, "self/root", bundleDir())
+	require.NoError(t, os.MkdirAll(filepath.Dir(mounted), 0o755))
+	require.NoError(t, os.Symlink(bundleDir(), mounted))
+	require.Equal(t, protocol.RefusedLimits, hiddenFrom(r.Dir, pid))
+	r.Write("self/root/proc/meminfo", "")
+	r.Write("self/root/sys/fs/cgroup/system.slice/orders.service/memory.max", "")
+	require.Empty(t, hiddenFrom(r.Dir, pid))
+	r.WriteOf(pid, "cgroup", "4:memory:/orders\n0::/system.slice/orders.service\n")
+	require.Equal(t, protocol.RefusedCgroups, hiddenFrom(r.Dir, pid))
+	r.WriteOf(pid, "cgroup", "0::/system.slice/orders.service\n")
+	for _, name := range files {
+		require.NoError(t, os.Rename(bundlePath(name), bundlePath("hidden")))
+		require.Equal(t, protocol.RefusedHidden, hiddenFrom(r.Dir, pid), name)
+		require.NoError(t, os.Rename(bundlePath("hidden"), bundlePath(name)))
+	}
+}
+
+func TestVisible(t *testing.T) {
+	dir := t.TempDir()
+	file, secret := filepath.Join(dir, "file"), filepath.Join(dir, "secret")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	require.NoError(t, os.WriteFile(secret, nil, 0o000))
+
+	assert.True(t, visible(procfs.Root, os.Getpid(), file))
+	assert.False(t, visible(procfs.Root, os.Getpid(), filepath.Join(dir, "missing")))
+	assert.False(t, visible(procfs.Root, os.Getpid(), dir))
+	assert.False(t, visible(procfs.Root, math.MaxInt32, file), "the target has exited")
+	if os.Getuid() != 0 {
+		assert.False(t, visible(procfs.Root, os.Getpid(), secret))
 	}
 }

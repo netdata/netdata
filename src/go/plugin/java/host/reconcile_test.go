@@ -13,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -35,17 +36,55 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
 	// A failed list proves nothing.
-	f.Proc.Remove(f.JVM.PID)
 	f.Proc.Remove(1)
 	h.refresh(t.Context())
 	require.Empty(t, h.pending)
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
+
+	// Lists can fail for as long as the host runs, so exited processes must not wait for the next one.
+	f.Proc.Remove(f.JVM.PID)
+	h.refresh(t.Context())
+	require.Error(t, h.listErr)
+	assert.Empty(t, reg.ingress.Instances())
 
 	f.Proc.WriteOf(1, "stat", fakeproc.Stat("systemd", "S", 1))
 	h.refresh(t.Context())
 	require.Empty(t, h.pending)
 	assert.Empty(t, h.targets)
 	assert.Empty(t, reg.ingress.Instances())
+}
+
+// An export can come after the list has been read, and prove more than the list knows.
+func TestRefreshKeepsJVMsAdoptedMeanwhile(t *testing.T) {
+	for name, listed := range map[string]bool{"in the list": true, "started after the list": false} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			reg := enroll(h, checkout, LoadStartup)
+			// The agent has come after the launcher gave up.
+			f.Proc.StartThread(f.JVM.PID, "netdata-"+protocol.RefusedFailed)
+			h.refresh(t.Context())
+			require.Equal(t, []string{protocol.Blocked}, statuses(applications(t, h)))
+			require.Empty(t, reg.ingress.Instances())
+			var targets []*target
+			if listed {
+				targets = append(targets, &target{
+					Process: f.JVM,
+					agent:   jvm.ReadAgent(h.sys.ProcDir, f.JVM.PID),
+				})
+			}
+			f.Proc.StartAgent(f.JVM.PID)
+			require.Same(t, reg, h.adopt(f.JVM.ID, fakehost.Account))
+			require.Equal(t, []string{statusWaitingForData}, statuses(applications(t, h)), "no wait for the next list")
+
+			h.commit(targets, nil)
+			require.True(t, reg.ingress.Admitted(fakehost.Instance))
+
+			// The next list knows it, or it has exited.
+			f.Proc.Remove(f.JVM.PID)
+			h.refresh(t.Context())
+			require.Empty(t, reg.ingress.Instances())
+		})
+	}
 }
 
 // What was known about a process does not prove what it is now.

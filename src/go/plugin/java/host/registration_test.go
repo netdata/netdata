@@ -31,12 +31,28 @@ import (
 func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 	for outcome, test := range map[string]struct {
 		first  string
+		detail string
 		second string
 		loads  int
 	}{
-		protocol.Attached: {first: statusWaitingForData, second: statusWaitingForData, loads: 1},
-		protocol.Unknown:  {first: protocol.Unknown, second: statusWaitingForData, loads: 1},
-		protocol.Blocked:  {first: protocol.Blocked, second: protocol.Blocked, loads: 2},
+		protocol.Attached: {
+			first:  statusWaitingForData,
+			detail: detailNoData,
+			second: statusWaitingForData,
+			loads:  1,
+		},
+		protocol.Unknown: {
+			first:  protocol.Unknown,
+			detail: "detail of the helper",
+			second: statusWaitingForData,
+			loads:  1,
+		},
+		protocol.Blocked: {
+			first:  protocol.Blocked,
+			detail: "detail of the helper",
+			second: protocol.Blocked,
+			loads:  2,
+		},
 	} {
 		t.Run(outcome, func(t *testing.T) {
 			f, h := newHost(t)
@@ -56,7 +72,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 				Pools:      "Not observed",
 				LastSample: "Never",
 				Restart:    outcome != protocol.Blocked,
-				Detail:     "detail of the helper",
+				Detail:     test.detail,
 			}
 			assert.Equal(t, want, row)
 			withdraw()
@@ -66,7 +82,7 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			register(t, h, checkout, LoadRuntime)
 			waitForStatus(t, h, test.second)
 			for _, got := range f.Attached() {
-				assert.Equal(t, protocol.AttachRequest{
+				assert.Equal(t, protocol.Request{
 					Version:   protocol.Version,
 					PID:       f.JVM.PID,
 					StartTime: f.JVM.StartTime,
@@ -77,6 +93,78 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			}
 			assert.Len(t, f.Attached(), test.loads)
 		})
+	}
+}
+
+// The helper checks each JVM once for each job and never loads anything into it.
+func TestStartupChecksEveryJVM(t *testing.T) {
+	f, h := newHost(t)
+	start(t, h)
+	second := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+	_, withdraw := register(t, h, checkout, LoadStartup)
+	require.Contains(t, waitForStatus(t, h, statusRestart).Detail, "systemctl edit checkout.service")
+	f.Proc.Add(second)
+	h.refresh(t.Context())
+	// The answer for the second JVM decides about the first one, too.
+	waitForStatuses(t, h, statusRestart, statusRestart)
+	withdraw()
+
+	f.CheckOutcome = protocol.Blocked
+	register(t, h, checkout, LoadStartup)
+	require.Equal(t, "detail of the helper", waitForStatuses(t, h, protocol.Blocked, protocol.Blocked)[0].Detail)
+
+	var checked []protocol.Request
+	for _, p := range []jvm.Process{f.JVM, second, f.JVM, second} {
+		checked = append(checked, (&task{process: p}).request())
+	}
+	require.ElementsMatch(t, checked, f.Checked())
+	require.Empty(t, f.Attached())
+}
+
+// A JVM of each kind meets every change of the job.
+func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
+	const loadedByHelper, withOption, refused, without = 0, 1, 2, 3
+	jobs := map[Load][]string{
+		LoadNever: {statusNotMonitored, statusNotMonitored, statusNotMonitored, statusNotMonitored},
+		// The first JVM stands against the launch option for the last one.
+		LoadStartup: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
+		// The load of the helper is refused, so that this JVM stays without the agent.
+		LoadRuntime: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
+	}
+	for from := range jobs {
+		for to, want := range jobs {
+			t.Run(string(from)+" to "+string(to), func(t *testing.T) {
+				f, h := newHost(t)
+				f.Outcome = protocol.Blocked
+				for i := range 3 {
+					f.Proc.Add(fakeproc.JVM(fakeproc.PID+1+i, fakehost.Account, fakehost.JAR))
+				}
+				f.Load(f.JVM.ID)
+				f.Proc.StartAgent(fakeproc.PID + withOption)
+				f.Proc.StartThread(fakeproc.PID+refused, "netdata-config")
+				start(t, h)
+				_, withdraw := register(t, h, checkout, from)
+				waitForStatuses(t, h, jobs[from]...)
+				withdraw()
+				reg, _ := register(t, h, checkout, to)
+				rows := waitForStatuses(t, h, want...)
+
+				instances := []string{rows[loadedByHelper].Instance, rows[withOption].Instance}
+				if to == LoadNever {
+					instances = nil
+				}
+				h.mu.Lock()
+				assert.ElementsMatch(t, instances, reg.ingress.Instances())
+				h.mu.Unlock()
+				for i, row := range rows {
+					assert.Equal(t, i == loadedByHelper || i == withOption, row.Restart, i)
+				}
+				// Only the JVM without the agent needs the helper.
+				for _, req := range append(f.Attached(), f.Checked()...) {
+					assert.Equal(t, fakeproc.PID+without, req.PID)
+				}
+			})
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ on:
       - 'packaging/cmake/Modules/NetdataOptions.cmake'
       - 'packaging/cmake/Modules/NetdataPluginJava.cmake'
       - 'packaging/installer/functions.sh'
+      - 'packaging/installer/netdata-uninstaller.sh'
       - 'packaging/installer/tests/test_java_delivery.py'
       - 'packaging/java/**'
       - 'src/collectors/java.plugin/**'
@@ -74,6 +75,10 @@ jobs:
           test -s "$bundle/VERSIONS"
           test -s "$bundle/netdata-javaagent-extension.jar"
           test -s "$bundle/attach/NetdataAttach.class"
+          test -s "$bundle/attach/org/netdata/start/Eligibility.class"
+          test -s "$bundle/netdata-java-start.jar"
+          test -x "$bundle/remove.sh"
+          grep -qxF 'JDK_JAVA_OPTIONS=-javaagent:/opt/netdata/usr/share/netdata/java/netdata-java-start.jar' "$bundle/start.env"
           "$bundle/runtime/bin/java" --list-modules | grep '^jdk.attach@'
           stock="$prefix/usr/lib/netdata/conf.d"
           test ! -e "$prefix/etc/netdata/java.conf"
@@ -85,15 +90,16 @@ jobs:
           cmp src/go/plugin/java/config/java/sd/jvm.conf "$stock/java/sd/jvm.conf"
           test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load" "never" }}$')" -eq 1
           test "$(grep -v '^#' "$stock/java/sd/jvm.conf" | grep -c '"load"')" -eq 1
-      - name: Test the Attach client and the agent extension
+      - name: Test the launcher, the Attach client and the agent extension
         run: |
           bundle="$PWD/build/java-bundle"
           jdk=("$bundle"/tools/jdk-*)
           test "${#jdk[@]}" -eq 1
           deps=$(find "$bundle/maven-repository"/{io/opentelemetry,com/zaxxer,net/bytebuddy,org/slf4j} -name '*.jar' | paste -sd: -)
-          classes="$bundle/install/attach:$bundle/extension-build/classes:$deps"
+          classes="$bundle/launcher:$bundle/install/attach:$bundle/extension-build/classes:$deps"
           "${jdk[0]}/bin/javac" --release 17 --add-modules jdk.attach -cp "$classes" \
             -d "$bundle/checks" src/collectors/java.plugin/tests/*.java
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
+          "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest

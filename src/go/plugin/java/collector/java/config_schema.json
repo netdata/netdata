@@ -22,10 +22,11 @@
       },
       "load": {
         "title": "Load the agent",
-        "description": "When Netdata may load the OpenTelemetry Java agent into the application. By default it never does, and the job only counts the running JVMs.",
+        "description": "When the OpenTelemetry Java agent gets into the application. By default it never does, and the job only counts the running JVMs.",
         "type": "string",
         "enum": [
           "never",
+          "startup",
           "runtime"
         ],
         "default": "never"
@@ -70,7 +71,7 @@
       "ui:options": {
         "inline": true
       },
-      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. The agent uses CPU and memory until the application restarts, also after you change this back to `never`."
+      "ui:help": "- **never**: Netdata loads nothing, accepts no metrics and needs no root rights for this application.\n- **startup**: The agent starts together with the application, so running requests never stall. Netdata checks the running JVM, and then the **Details** column of the **Java applications** table shows the launch option. You add it to the service or start script and restart the application. Netdata never edits a service.\n- **runtime**: Netdata loads the agent into running JVMs, one at a time. This can stall requests for a second or longer. After a restart, Netdata loads it again.\n\nThe agent uses CPU and memory until the application restarts, also after you change this back to `never`. With the launch option, every start loads the agent, whatever is set here. Remove the option to stop that."
     }
   }
 }

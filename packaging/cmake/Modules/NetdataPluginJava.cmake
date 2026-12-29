@@ -17,20 +17,35 @@ if(ENABLE_PLUGIN_JAVA)
     set(JAVA_BUNDLE_DIR "${CMAKE_BINARY_DIR}/java-bundle")
     file(GLOB_RECURSE JAVA_EXTENSION_SOURCES CONFIGURE_DEPENDS
          "${CMAKE_SOURCE_DIR}/src/collectors/java.plugin/extension/src/*")
+    configure_file(src/collectors/java.plugin/opentelemetry-javaagent.properties.in
+                   opentelemetry-javaagent.properties @ONLY)
+    configure_file(src/collectors/java.plugin/start.env.in start.env @ONLY)
     # Removing a source or service descriptor must invalidate the old JAR too.
     file(GENERATE OUTPUT "${JAVA_BUNDLE_DIR}/sources" CONTENT "${JAVA_EXTENSION_SOURCES}")
     add_custom_command(
         OUTPUT "${JAVA_BUNDLE_DIR}/complete"
                "${JAVA_BUNDLE_DIR}/install/attach/NetdataAttach.class"
+               "${JAVA_BUNDLE_DIR}/install/attach/org/netdata/start/Eligibility.class"
                "${JAVA_BUNDLE_DIR}/install/runtime/bin/java"
+               "${JAVA_BUNDLE_DIR}/install/netdata-java-start.jar"
                "${JAVA_BUNDLE_DIR}/install/netdata-javaagent-extension.jar"
                "${JAVA_BUNDLE_DIR}/install/opentelemetry-javaagent.jar"
                "${JAVA_BUNDLE_DIR}/install/opentelemetry-javaagent.LICENSE"
+               "${JAVA_BUNDLE_DIR}/install/opentelemetry-javaagent.properties"
+               "${JAVA_BUNDLE_DIR}/install/remove.sh"
+               "${JAVA_BUNDLE_DIR}/install/start.env"
                "${JAVA_BUNDLE_DIR}/install/VERSIONS"
         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
                 -P "${CMAKE_SOURCE_DIR}/packaging/java/build-bundle.cmake"
         DEPENDS packaging/java/build-bundle.cmake
+                packaging/java/BundleList.java
+                packaging/java/remove-bundle.sh
                 src/collectors/java.plugin/NetdataAttach.java
+                src/collectors/java.plugin/launcher/MANIFEST.MF
+                src/collectors/java.plugin/launcher/org/netdata/start/Eligibility.java
+                src/collectors/java.plugin/launcher/org/netdata/start/Launcher.java
+                "${CMAKE_BINARY_DIR}/opentelemetry-javaagent.properties"
+                "${CMAKE_BINARY_DIR}/start.env"
                 src/collectors/java.plugin/extension/pom.xml
                 "${JAVA_BUNDLE_DIR}/sources" ${JAVA_EXTENSION_SOURCES}
         COMMENT "Building the private Java monitoring bundle"
@@ -51,19 +66,7 @@ if(ENABLE_PLUGIN_JAVA)
             DESTINATION ${LIBCONFIG_DEST}
             FILES_MATCHING PATTERN "*.conf")
 
-    configure_file(src/collectors/java.plugin/opentelemetry-javaagent.properties.in
-                   opentelemetry-javaagent.properties @ONLY)
-    install(FILES "${CMAKE_BINARY_DIR}/opentelemetry-javaagent.properties"
-            COMPONENT plugin-java
-            DESTINATION ${STOCK_DATA_DEST}/java)
-
-    # Normalize permissions even under a permissive build umask. The target
-    # user needs to run java and read the complete bundle, including legal/.
-    install(DIRECTORY "${JAVA_BUNDLE_DIR}/install/"
-            COMPONENT plugin-java
-            DESTINATION ${STOCK_DATA_DEST}/java
-            FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
-            DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
-            REGEX "/runtime/(bin/[^/]+|lib/jspawnhelper|lib/jexec)$"
-            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+    install(CODE "set(JAVA_BUNDLE \"${JAVA_BUNDLE_DIR}/install\")\nset(JAVA_BUNDLE_DEST \"${STOCK_DATA_DEST}/java\")"
+            COMPONENT plugin-java)
+    install(SCRIPT packaging/java/install-bundle.cmake COMPONENT plugin-java)
 endif()

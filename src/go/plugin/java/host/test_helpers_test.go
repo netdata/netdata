@@ -54,6 +54,7 @@ func newHost(t *testing.T) (*fakehost.Host, *Host) {
 		Listen:        f.Listen,
 		NewPeerLookup: f.NewPeerLookup,
 		Attach:        f.Attach,
+		Check:         f.Check,
 	}, new(discoveryRecorder))
 }
 

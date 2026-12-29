@@ -8,11 +8,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-// Version covers attach requests and the installed bundle.
+// Version covers requests to the helper and the installed bundle.
 const Version = 2
 
-// AttachCommand is what ndsudo maps to the helper.
-const AttachCommand = "java-attach-v2"
+// Commands that ndsudo maps to the helper.
+const (
+	// AttachCommand loads the agent into a running JVM.
+	AttachCommand = "java-attach-v2"
+	// CheckCommand examines a JVM without contacting it. It answers whether the
+	// application would start with the launch option of Netdata and get the agent.
+	CheckCommand = "java-check-v2"
+)
 
 // Instrumented JVMs keep exporting to this receiver across plugin restarts. The
 // agent settings, src/collectors/java.plugin/opentelemetry-javaagent.properties.in,
@@ -31,7 +37,8 @@ const (
 // extension, ProcessIdentity.java, sets it.
 const ProcessHeader = "x-netdata-java-process"
 
-type AttachRequest struct {
+// Request names one JVM for the helper.
+type Request struct {
 	Version   int    `json:"version"`
 	PID       int    `json:"pid"`
 	StartTime uint64 `json:"start_time"`
@@ -41,25 +48,40 @@ type AttachRequest struct {
 	JAR string `json:"application"`
 }
 
-func (r AttachRequest) ID() procfs.ID {
+func (r Request) ID() procfs.ID {
 	return procfs.ID{
 		PID:       r.PID,
 		StartTime: r.StartTime,
 	}
 }
 
-type AttachResult struct {
+// Result is the answer of the helper.
+type Result struct {
 	Status string `json:"status"`
 	Detail string `json:"detail"`
 }
 
-// Attachment outcomes. Only Blocked rules out that the agent was loaded.
+// Outcomes of both commands. After an attachment, only Blocked rules out that the
+// agent was loaded.
 const (
+	Blocked = "Blocked"
+	Unknown = "Unknown"
+	// Attached is the success of AttachCommand.
 	Attached = "Attached"
-	Blocked  = "Blocked"
-	Unknown  = "Unknown"
+	// Ready is the success of CheckCommand.
+	Ready = "Ready"
 )
 
-func ValidOutcome(status string) bool {
-	return status == Attached || status == Blocked || status == Unknown
+// ValidOutcome reports whether the command can end like this.
+func ValidOutcome(command, status string) bool {
+	switch status {
+	case Blocked, Unknown:
+		return true
+	case Attached:
+		return command == AttachCommand
+	case Ready:
+		return command == CheckCommand
+	default:
+		return false
+	}
 }

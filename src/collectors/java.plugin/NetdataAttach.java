@@ -5,16 +5,42 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.Locale;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
-import java.util.jar.JarFile;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.netdata.start.Eligibility;
 
 /** Runs only as the target user. Policy and identity grants come from the supervisor. */
 public final class NetdataAttach {
+    /** The application can start with the launch option. */
+    private static final String READY = "READY";
+    /** The application has started with the launch option. */
+    private static final String PRESENT = "PRESENT";
+    /** With the launch option, the application would not start on this runtime. */
+    private static final String INSTRUMENT = "INSTRUMENT";
+    /**
+     * The JVM writes a class data archive. With the launch option it would not start. After a load, the
+     * archive can contain changed classes, which break the next start without the agent.
+     */
+    private static final String ARCHIVE = "ARCHIVE";
+    private static final String BLOCKED = "BLOCKED";
+
+    // The last two name files that can contain such options. With the agent, Java 25 does not start with
+    // -XX:AOTMode=on. The other AOT options and -Xshare:on are refused as a precaution.
+    private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
+            + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
+            + "|Flags|VMOptionsFile).*");
+
     static String agentOptions(String agent, String config) {
         String options = "otel.javaagent.configuration-file=" + config;
         // The HotSpot listener receives the agent and its options as one argument.
@@ -32,91 +58,36 @@ public final class NetdataAttach {
         }
     }
 
-    private static boolean isOtelSetting(String key) {
-        return key.toLowerCase(Locale.ROOT).replace('_', '.').replace('-', '.').startsWith("otel.");
-    }
-
-    static boolean compatibleConfiguration(Properties properties, String environment) {
-        for (String key : properties.stringPropertyNames()) {
-            if (isOtelSetting(key)) return false;
-        }
+    /** Parses the environment of a process. Its values can be secrets, so never print or keep them. */
+    static List<Map.Entry<String, String>> parseEnvironment(String environment) throws IOException {
+        List<Map.Entry<String, String>> variables = new ArrayList<>();
         for (int start = 0; start < environment.length();) {
             int end = environment.indexOf('\0', start);
-            if (end < 0) return false;
+            if (end < 0) throw new IOException();
             int separator = environment.indexOf('=', start);
-            if (separator <= start || separator >= end) return false;
-            String key = environment.substring(start, separator);
-            if (isOtelSetting(key) || key.equals("JAVA_TOOL_OPTIONS") || key.equals("_JAVA_OPTIONS")
-                    || key.equals("JDK_JAVA_OPTIONS")) return false;
+            if (separator <= start || separator >= end) throw new IOException();
+            variables.add(Map.entry(
+                    environment.substring(start, separator), environment.substring(separator + 1, end)));
             start = end + 1;
         }
-        return true;
+        return variables;
     }
 
-    static boolean supportedJVM(Properties system) {
-        if (!"OpenJDK 64-Bit Server VM".equals(system.getProperty("java.vm.name"))
-                || !"amd64".equals(system.getProperty("os.arch"))) return false;
-        String version = system.getProperty("java.specification.version", "");
-        String vendor = system.getProperty("java.vendor", "");
-        return switch (vendor) {
-            case "Eclipse Adoptium", "Amazon.com Inc." ->
-                    version.equals("17") || version.equals("21") || version.equals("25");
-            case "Debian" -> version.equals("21");
-            default -> false;
-        };
+    private static List<Map.Entry<String, String>> environment(Path proc) throws IOException {
+        return parseEnvironment(readBounded(proc.resolve("environ"), 8 * 1024 * 1024));
     }
 
-    // A qualified JAR has one version of each library. Spring Boot also ships
-    // sibling artifacts such as spring-boot-autoconfigure and spring-boot-web.
-    private static boolean hasOnlyVersion(JarFile jar, String name, String version) {
-        String prefix = "BOOT-INF/lib/" + name + "-";
-        String expected = prefix + version + ".jar";
-        var matches = jar.stream().map(entry -> entry.getName())
-                .filter(path -> path.startsWith(prefix) && path.endsWith(".jar"))
-                .filter(path -> !name.equals("spring-boot") || Character.isDigit(path.charAt(prefix.length())))
-                .limit(2).toList();
-        return matches.size() == 1 && matches.get(0).equals(expected);
-    }
-
-    private static boolean hasStack(JarFile jar, String mvc, String tomcat, String hikari) {
-        return hasOnlyVersion(jar, "spring-webmvc", mvc)
-                && hasOnlyVersion(jar, "tomcat-embed-core", tomcat)
-                && hasOnlyVersion(jar, "HikariCP", hikari);
-    }
-
-    static boolean supportedJar(Path file) throws IOException {
-        if (!Files.isRegularFile(file)) return false;
-        try (JarFile jar = new JarFile(file.toFile(), false)) {
-            var manifest = jar.getManifest();
-            if (manifest == null) return false;
-            var attributes = manifest.getMainAttributes();
-            if (!"org.springframework.boot.loader.launch.JarLauncher".equals(attributes.getValue("Main-Class"))
-                    || attributes.getValue("Launcher-Agent-Class") != null) return false;
-            String boot = attributes.getValue("Spring-Boot-Version");
-            if (boot == null || !hasOnlyVersion(jar, "spring-boot", boot)) return false;
-            return switch (boot) {
-                case "3.2.11" -> hasStack(jar, "6.1.14", "10.1.31", "5.0.1");
-                case "3.2.12" -> hasStack(jar, "6.1.15", "10.1.33", "5.0.1");
-                case "3.3.12" -> hasStack(jar, "6.1.20", "10.1.41", "5.1.0");
-                case "3.3.13" -> hasStack(jar, "6.1.21", "10.1.42", "5.1.0");
-                case "3.4.11" -> hasStack(jar, "6.2.12", "10.1.48", "5.1.0");
-                case "3.4.12" -> hasStack(jar, "6.2.14", "10.1.49", "5.1.0");
-                case "3.5.7" -> hasStack(jar, "6.2.12", "10.1.48", "6.3.3");
-                case "3.5.8" -> hasStack(jar, "6.2.14", "10.1.49", "6.3.3");
-                case "4.0.1" -> hasStack(jar, "7.0.2", "11.0.15", "7.0.2");
-                case "4.0.2" -> hasStack(jar, "7.0.3", "11.0.15", "7.0.2");
-                default -> false;
-            };
-        }
+    private static List<String> commandLine(Path proc) throws IOException {
+        return Arrays.asList(readBounded(proc.resolve("cmdline"), 64 * 1024).split("\u0000"));
     }
 
     // Inspect an open JAR, not just a pathname that could have been replaced
     // since launch. Application arguments following -jar are never interpreted.
     private static String supportedApplication(Path proc) throws IOException {
-        String[] argv = readBounded(proc.resolve("cmdline"), 64 * 1024).split("\u0000");
-        for (int i = 1; i + 1 < argv.length; i++) {
-            if (!argv[i].equals("-jar")) continue;
-            String launch = argv[i + 1];
+        List<String> argv = commandLine(proc);
+        for (int i = 1; i + 1 < argv.size(); i++) {
+            if (!argv.get(i).equals("-jar")) continue;
+            String launch = argv.get(i + 1);
             Path jar = launch.startsWith("/") ? proc.resolve("root" + launch) : proc.resolve("cwd").resolve(launch);
             try (Stream<Path> descriptors = Files.list(proc.resolve("fd"))) {
                 for (var it = descriptors.iterator(); it.hasNext();) {
@@ -126,20 +97,100 @@ public final class NetdataAttach {
                     } catch (IOException ignored) {
                         continue; // An unrelated descriptor may have closed.
                     }
-                    return supportedJar(fd) ? launch : null;
+                    return Eligibility.supportedJar(fd) ? launch : null;
                 }
             }
         }
         return null;
     }
 
-    private static boolean compatibleProcess(Path proc, Properties properties) throws IOException {
-        if (!compatibleConfiguration(properties, readBounded(proc.resolve("environ"), 8 * 1024 * 1024))) return false;
-        // A dynamically installed Java agent need not leave a launch option
-        // or set a version property. Treat an existing instrumentation VM as owned.
+    private static boolean maps(Path proc, Predicate<String> library) throws IOException {
         try (Stream<String> maps = Files.lines(proc.resolve("maps"))) {
-            return maps.noneMatch(line -> line.contains("/libinstrument.so") || line.contains("/libjdwp.so"));
+            return maps.anyMatch(library);
         }
+    }
+
+    private static boolean hasDebugger(String mapping) {
+        return mapping.contains("/libjdwp.so");
+    }
+
+    // A dynamically installed Java agent need not leave a launch option
+    // or set a version property. Treat an existing instrumentation VM as owned.
+    private static boolean hasAgent(String mapping) {
+        return mapping.contains("/libinstrument.so") || hasDebugger(mapping);
+    }
+
+    private static boolean compatibleProcess(Path proc, Properties system) throws IOException {
+        return Eligibility.compatibleProperties(system) && Eligibility.refuseVariables(environment(proc), null) == null
+                && !maps(proc, NetdataAttach::hasAgent);
+    }
+
+    /** Reads what the runtime says about itself in its release file. A runtime made by jlink names no vendor. */
+    static boolean supportedRuntime(String release) throws IOException {
+        Properties runtime = new Properties();
+        runtime.load(new StringReader(release));
+        String version = runtime.getProperty("JAVA_VERSION", "").replace("\"", "").split("[^0-9]", 2)[0];
+        String vendor = runtime.getProperty("IMPLEMENTOR");
+        return Eligibility.supportedVersion(version)
+                && (vendor == null || Eligibility.supportedVendor(vendor.replace("\"", ""), version));
+    }
+
+    /** Returns the options in front of -jar. */
+    private static List<String> launchOptions(Path proc) throws IOException {
+        List<String> arguments = commandLine(proc);
+        return arguments.subList(1, arguments.indexOf("-jar"));
+    }
+
+    private static boolean writesArchive(List<String> options) {
+        return options.stream().anyMatch(ARCHIVE_OPTION.asMatchPredicate());
+    }
+
+    /** Returns why the application cannot have the launch option in its environment, or null. */
+    static String refuseLaunch(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
+        String refusal = Eligibility.refuseVariables(environment, launcher);
+        if (refusal != null) return refusal;
+        if (writesArchive(options)) return ARCHIVE;
+        Properties system = new Properties();
+        for (String option : options) {
+            if (option.startsWith("-D")) {
+                String[] property = option.substring(2).split("=", 2);
+                system.setProperty(property[0], property.length == 2 ? property[1] : "");
+            }
+        }
+        return Eligibility.compatibleProperties(system) && !Eligibility.hasOtherAgent(options, launcher)
+                ? null : Eligibility.CONFIG;
+    }
+
+    private static boolean hasLaunchOption(List<String> options, List<Map.Entry<String, String>> environment,
+                                           Path launcher) {
+        return Stream.concat(options.stream(), environment.stream()
+                .filter(variable -> variable.getKey().equals(Eligibility.LAUNCH_VARIABLE)).map(Map.Entry::getValue))
+                .anyMatch(option -> Eligibility.isLaunchOption(option, launcher));
+    }
+
+    /**
+     * Says whether the application would start with the launch option and get the agent. It only reads
+     * files. The launcher cannot protect an application from a JVM that does not start with it, so this
+     * must find these cases. The supervisor has checked that the application can see the launcher.
+     */
+    static String examine(Path proc, Path launcher) throws IOException {
+        Path java = Files.readSymbolicLink(proc.resolve("exe"));
+        Path home = proc.resolve("root" + java.getParent().getParent());
+        try {
+            if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
+        } catch (NoSuchFileException e) {
+            return Eligibility.JDK; // The version is unknown.
+        }
+        if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
+        if (supportedApplication(proc) == null) return Eligibility.STACK;
+        List<String> options = launchOptions(proc);
+        var environment = environment(proc);
+        String refusal = refuseLaunch(options, environment, launcher);
+        if (refusal != null) return refusal;
+        boolean present = hasLaunchOption(options, environment, launcher);
+        // The launcher itself needs libinstrument.so.
+        if (maps(proc, present ? NetdataAttach::hasDebugger : NetdataAttach::hasAgent)) return Eligibility.CONFIG;
+        return present ? PRESENT : READY;
     }
 
     private static void requestGrant(BufferedReader in, String stage) throws IOException {
@@ -148,37 +199,27 @@ public final class NetdataAttach {
         if (!stage.equals(in.readLine())) throw new IOException();
     }
 
-    public static void main(String[] args) {
-        String outcome = "BLOCKED";
+    private static String attach(String pid, String agent, String config) {
+        String outcome = BLOCKED;
         try {
-            if (args.length != 3 || !args[0].matches("[1-9][0-9]*")
-                    || !args[1].matches("/[A-Za-z0-9._/-]+")
-                    || !args[2].matches("/[A-Za-z0-9._/-]+")) throw new IllegalArgumentException();
-            String pid = args[0];
-            String agent = args[1];
-            String options = agentOptions(agent, args[2]);
+            String options = agentOptions(agent, config);
             Path proc = Path.of("/proc", pid);
             String launch = supportedApplication(proc);
-            if (launch == null) {
-                System.out.println("STACK");
-                return;
-            }
-            if (!compatibleProcess(proc, new Properties())) {
-                System.out.println("CONFIG");
-                return;
-            }
+            if (launch == null) return Eligibility.STACK;
+            if (writesArchive(launchOptions(proc))) return ARCHIVE;
+            if (!compatibleProcess(proc, new Properties())) return Eligibility.CONFIG;
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
             requestGrant(in, "CONTACT");
             VirtualMachine vm = VirtualMachine.attach(pid);
             try {
                 Properties system = vm.getSystemProperties();
-                if (!supportedJVM(system)) {
-                    outcome = "JDK";
+                if (!Eligibility.supportedJVM(system)) {
+                    outcome = Eligibility.JDK;
                 } else if (!compatibleProcess(proc, system)) {
-                    outcome = "CONFIG";
+                    outcome = Eligibility.CONFIG;
                 } else if (!launch.equals(system.getProperty("java.class.path"))
                         || !launch.equals(supportedApplication(proc))) {
-                    outcome = "STACK";
+                    outcome = Eligibility.STACK;
                 } else {
                     requestGrant(in, "LOAD");
                     outcome = "UNKNOWN";
@@ -190,6 +231,25 @@ public final class NetdataAttach {
             }
         } catch (Throwable ignored) {
             // Diagnostics may contain target-controlled data or configuration.
+        }
+        return outcome;
+    }
+
+    /** Takes "attach", a process, the agent and its settings, or "examine", a process and the launcher. */
+    public static void main(String[] args) {
+        String outcome = BLOCKED;
+        try {
+            for (int i = 2; i < args.length; i++) {
+                if (!args[i].matches("/[A-Za-z0-9._/-]+")) throw new IllegalArgumentException();
+            }
+            if (!args[1].matches("[1-9][0-9]*")) throw new IllegalArgumentException();
+            if (args[0].equals("attach") && args.length == 4) {
+                outcome = attach(args[1], args[2], args[3]);
+            } else if (args[0].equals("examine") && args.length == 3) {
+                outcome = examine(Path.of("/proc", args[1]), Path.of(args[2]));
+            }
+        } catch (Throwable ignored) {
+            // As above.
         }
         System.out.println(outcome);
     }

@@ -70,6 +70,7 @@ func JVM(pid int, uid uint32, jar string) jvm.Process {
 			Name:    name,
 			Service: name,
 		},
+		Unit:        name + ".service",
 		Age:         JVMAge,
 		Monitorable: true,
 		Eligible:    true,
@@ -113,7 +114,13 @@ func (r Root) AddAccount(uid uint32, name string) {
 // StartAgent adds the thread of the Netdata extension.
 func (r Root) StartAgent(pid int) {
 	r.t.Helper()
-	r.WriteOf(pid, "task/2/comm", jvm.AgentThread+"\n")
+	r.StartThread(pid, jvm.AgentThread)
+}
+
+// StartThread adds a thread.
+func (r Root) StartThread(pid int, name string) {
+	r.t.Helper()
+	r.WriteOf(pid, "task/2/comm", name+"\n")
 }
 
 func (r Root) WriteOf(pid int, entry, content string) {

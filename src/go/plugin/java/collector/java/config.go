@@ -25,8 +25,10 @@ type Config struct {
 
 type loadSpec struct{}
 
-func (loadSpec) Values() []string { return []string{string(host.LoadNever), string(host.LoadRuntime)} }
-func (loadSpec) Default() string  { return string(host.LoadNever) }
+func (loadSpec) Values() []string {
+	return []string{string(host.LoadNever), string(host.LoadStartup), string(host.LoadRuntime)}
+}
+func (loadSpec) Default() string { return string(host.LoadNever) }
 
 func defaultConfig() Config {
 	var load loadSpec

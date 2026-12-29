@@ -21,7 +21,7 @@ Passive JVM monitoring in `apps.plugin` runs independently.
   the charts. While it runs, it holds a [registration](host/registration.go) with the host part. The load attempts, the
   accepted JVMs and their exports belong to the registration and end with it.
 
-Without a job that may load the agent, the host part only lists JVMs. It never uses root and the port stays closed.
+As long as every job has `load: never`, the host part only lists JVMs. It never uses root and the port stays closed.
 
 ## One job for each application
 
@@ -42,9 +42,15 @@ a very long name is replaced with a hash.
 | `load` | JVMs | Exports | Charts |
 | --- | --- | --- | --- |
 | `never` (default) | Nothing runs as root for this application | Refused | JVMs by monitoring state |
+| `startup` | The helper checks each running JVM without the agent once and loads nothing | Accepted | Also HTTP and pools |
 | `runtime` | The agent is loaded into eligible running JVMs, one at a time on the host | Accepted | Also HTTP and pools |
 
-Loading can stall requests for a second or longer. Each JVM with the agent uses additional memory and CPU.
+A load into a running JVM can stall requests for a second or longer. Each JVM with the agent uses additional memory and
+CPU.
+
+`load` does not decide whether a JVM starts with the agent. Only the launch option of the application does, see
+[Loading the agent when a JVM starts](#loading-the-agent-when-a-jvm-starts). `startup` and `runtime` both collect from
+every JVM with the agent, however it got there.
 
 ## Discovery
 
@@ -68,8 +74,8 @@ account of an application, so nothing about single JVMs ever replaces a job.
 
 ## Configuring the jobs
 
-To monitor one application, edit its job in **Dynamic Configuration** and set `load` to `runtime`. The edit is saved
-under the name of the job. It survives new versions, restarts and the end of the application.
+To monitor one application, edit its job in **Dynamic Configuration** and set `load` to `startup` or `runtime`. The edit
+is saved under the name of the job. It survives new versions, restarts and the end of the application.
 
 To monitor all applications with exceptions, edit the pipeline `jvm` in the service discovery of the plugin, or copy
 the stock file to `java/sd/jvm.conf` in the Agent configuration directory. Replace the last value of the rule:
@@ -79,8 +85,9 @@ the stock file to `java/sd/jvm.conf` in the Agent configuration directory. Repla
 ```
 
 This also covers applications that start later and that nobody has seen yet. The exceptions also apply to new versions.
-Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule. Netdata loads the agent
-into at most six JVMs of a host, whatever the rule says.
+Edited jobs and jobs from a file keep their settings, so an explicit `never` wins over the rule. With `runtime`, Netdata
+loads the agent into at most six JVMs of a host. With `startup` instead, the Java applications table shows the launch
+option for each application.
 
 - Put each pattern in its own quotes. Upper and lower case matter. A pattern with a mistake excludes nothing, and
   Netdata reports no error.
@@ -110,18 +117,107 @@ Test checks settings without contacting JVMs. Configuration preview only convert
 refuse them. Enable and Restart reuse the current settings. Test of the pipeline lists the JVMs once and tells why that
 fails.
 
+## Loading the agent when a JVM starts
+
+An application must start and run, whatever is wrong with Netdata. So Netdata never edits a service, and in every doubt
+the agent stays out.
+
+1. The user sets `load: startup`. The helper examines the running JVMs of the application and answers for each whether
+   its next start would work with the launch option. This reads files only and does not contact the JVM.
+2. The Java applications table shows the status **Restart required** with [what to add](host/launch.go), or the reason
+   and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every JVM of
+   the service belongs to this application and passes the check. For a service that also runs other Java programs, and
+   outside a service, the table shows the option for [one `java` command](#the-option-in-one-java-command) instead. That
+   reaches no other JVM, so the other JVMs don't matter. Netdata does not examine programs whose job has `load: never`.
+   JVMs that the helper has loaded before cannot be checked and have to restart once.
+3. The user adds the lines and restarts the application.
+
+   ```ini
+   [Service]
+   EnvironmentFile=-/usr/share/netdata/java/start.env
+   ```
+
+4. systemd reads `start.env` at each start. It sets `JDK_JAVA_OPTIONS`, which adds
+   `-javaagent:/usr/share/netdata/java/netdata-java-start.jar` to every `java` command of the service.
+5. The JVM runs the [launcher](../../../collectors/java.plugin/launcher/org/netdata/start/Launcher.java) before the
+   application. It works on Java 8 and later and never lets an error reach the application. It makes the
+   [same checks](../../../collectors/java.plugin/launcher/org/netdata/start/Eligibility.java) as the Attach client,
+   compares the checksums of the agent files, needs 96 MiB in addition to the maximum heap and starts the agent.
+   Otherwise the application runs without it. JDK tools and other Java programs of the service never get the agent, but
+   they read the option, too.
+6. When `java -jar` starts without the agent on Java 17, 21 or 25, an idle thread keeps the
+   [reason](internal/protocol/refusal.go) in its name, such as `netdata-memory`. The table explains it.
+
+The option alone is the consent to load. Netdata loads nothing itself, so these JVMs don't count for the limit of six.
+
+`EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that
+already have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.
+
+### What can keep an application from starting
+
+The launcher cannot help when the JVM ends before it runs, or when something else fails because of the option. The check
+finds these causes in the running JVMs and then shows no lines:
+
+- The service cannot read the launcher, for example with `InaccessiblePaths=` or a different root directory. systemd
+  reads `start.env` outside these restrictions, so the option is set anyway.
+- The JVM runs in a profile of AppArmor or a domain of SELinux. It can deny access, but `/proc` tells only its name.
+  The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services without a
+  policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
+  reads the files as the application user. Users who have allowed access can add the lines without the check.
+- The Java runtime has no module `java.instrument`.
+- The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
+  agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
+  doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
+  applications for both values of `load`.
+
+The check cannot see the following, so the table tells how to go back. The first two concern only the lines for a
+service:
+
+- Other `java` commands of the service that aren't running, for example in `ExecStartPre=` or earlier in a start
+  script. The causes above apply to them, too.
+- A script that reads the output of `java -version 2>&1`. Java first prints `NOTE: Picked up JDK_JAVA_OPTIONS`.
+- A limit of threads, such as `TasksMax=`, that leaves no room. The agent adds about ten.
+- Later changes of the runtime or the isolation of the service, or a deleted launcher.
+  [Installation and removal](../../../../packaging/java/README.md) keep the launcher readable at every moment.
+
+Memory never keeps an application from starting, because the launcher decides about it. The host and each enclosing
+group must have room for the maximum heap and 96 MiB, below both `memory.max` and `memory.high`. When the launcher
+cannot read the limits, the application runs without the agent. The check finds three reasons for that: `ProcSubset=pid`
+hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service, and hosts with
+cgroup v1 have them elsewhere.
+
+### The option in one java command
+
+```sh
+java $(d=/usr/share/netdata/java; [ -r $d/start.env ] && echo -javaagent:$d/netdata-java-start.jar) -jar orders.jar
+```
+
+This reaches exactly one JVM. An exported `JDK_JAVA_OPTIONS` would also reach every Java program that the script or the
+application starts. The shell leaves the option out when `start.env` doesn't exist. A removal of Netdata deletes this
+file first. It deletes the launcher seconds later, and only when no process has the option. The table shows this form
+for services that also run other Java programs and for applications outside a service, which include the services of
+`systemd --user`.
+
+Use it, too, when the lines for a service have no effect. They reach only programs that inherit the environment of
+the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then shows the same
+lines again after the restart.
+
+The command must be in a shell script. Programs that start `java` themselves, such as systemd with `ExecStart=` and
+supervisord with `command=`, don't expand `$(…)`. Let them start a script that runs the command with `exec`.
+
 ## From a running JVM to charts
 
 1. The host part lists the JVMs when the plugin starts and every minute. [Listing](internal/jvm/) needs no privileges.
    It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
    [load markers](internal/marker/) and the registrations.
-2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: runtime`
-   opens the receiver on a port that only privileged processes can open. The [control loop](host/control.go)
-   [dispatches](host/dispatch.go) one attachment at a time for all jobs.
-3. The [helper client](host/helper.go) invokes `nd-java-monitor` through the fixed `ndsudo` command
-   `java-attach-v2`. Both executables use the same [protocol](internal/protocol/). The [monitor](monitor/) runs as root
-   only for a load. It repeats all checks, creates the marker and supervises the
-   [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application user.
+2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: startup` or
+   `load: runtime` opens the receiver on a port that only privileged processes can open. The
+   [control loop](host/control.go) [dispatches](host/dispatch.go) one load or check at a time for all jobs.
+3. The [helper client](host/helper.go) invokes `nd-java-monitor` through two fixed `ndsudo` commands:
+   `java-attach-v2` loads the agent, and `java-check-v2` only examines a JVM. Both executables use the same
+   [protocol](internal/protocol/). The [monitor](monitor/) runs as root only for these commands. It repeats all checks
+   and supervises the [Attach client](../../../collectors/java.plugin/NetdataAttach.java) running as the application
+   user. Only a load creates a marker.
 4. The OpenTelemetry Java agent and [Netdata extension](../../../collectors/java.plugin/extension/) export metrics to
    the [receiver](host/receiver.go) every second. The [ingestion package](internal/ingest/)
    validates the expected metrics and prepares intervals for each JVM.
@@ -137,15 +233,15 @@ processes or loading agents. The chart of JVMs by monitoring state and the Funct
 ## When something fails or ends
 
 - **The receiver cannot open.** Another program uses the port, or the kernel cannot name the owner of a connection.
-  Every job with `load: runtime` fails with the cause and is retried every minute until it runs. Jobs that start at the
-  same time share one attempt. Jobs with `load: never` run.
+  Every job with `load: startup` or `load: runtime` fails with the cause and is retried every minute until it runs. Jobs
+  that start at the same time share one attempt. Jobs with `load: never` run.
 - **The receiver ends later.** The jobs keep running. The host part opens the receiver again every minute and loads
   no agent in the meantime. The log names each cause once.
 - **The JVMs cannot be listed.** Nothing changes for JVMs that are already monitored. No agent is loaded, and the
   Function shows the reason instead of rows.
 - **A job ends.** An edit, Disable, Restart, Remove or the end of the plugin withdraws the registration. This cancels
-  the helper call for this job and waits for it. Other jobs keep their loads, attempts and charts. The last job with
-  `load: runtime` closes the port. A job that follows tries refused JVMs once more.
+  the helper call for this job and waits for it. Other jobs keep their loads, attempts and charts. The last job that
+  collects closes the port. A job that follows tries refused JVMs once more.
 - **A defect causes a panic.** In the loop that lists the JVMs, only the host part ends, and only a new process starts
   it again. All jobs fail, and the Function asks for a restart of Netdata. In a goroutine of the receiver, a panic
   ends the whole plugin. The Agent starts a failed plugin again if it has produced output, and a registered Function
@@ -158,33 +254,44 @@ secret exists. The receiver recognizes the sender in two steps.
 
 - For each new connection, the kernel [names the account](internal/peercred/) that owns the other end. This needs the
   kernel module `tcp_diag` and netlink sockets. The receiver closes connections of root and connections that the client
-  has closed in the meantime. It also closes connections of accounts without a running JVM that has a load marker. One
-  account can hold 8 of the 16 places, so its idle connections alone don't lock out other accounts. Applications of the
-  same account share these places.
+  has closed in the meantime. It also closes connections of accounts without a running JVM that has the agent. An
+  account gets one connection for each of these JVMs and two more, up to 64 of the 128 places, so it cannot lock out
+  other accounts. Applications of the same account share these places. The [count](host/gate.go) has no limit for the
+  whole host, so thousands of processes of another account change nothing. When a count fails, the previous one holds.
 - The extension adds the PID and the start time of its process to every export. Before it reads the body, the receiver
-  checks in `/proc` that this process exists and belongs to the account. The process must have a load marker, and a
-  running job with `load: runtime` must monitor its application. The application also comes from `/proc`.
+  checks in `/proc` that this process exists and belongs to the account. The process must have a load marker or the
+  thread of the agent, and a running job with `load: startup` or `load: runtime` must monitor its application. The
+  application also comes from `/proc`.
 
-An account can therefore send false values only for its own monitored JVMs.
+An account can therefore send false values only for its own monitored JVMs. It can also start a process with such a
+thread name, which gives it nothing more than that.
 
-The markers in `/run/netdata-java` are the only record of loads. The helper creates one right before a load, and only a
-later load removes the markers of processes that have certainly exited. A marked JVM never gets a second load. After a
-restart of the plugin, marked JVMs continue to export and the plugin tries refused JVMs once more. The extension also
-starts an idle thread named `netdata-agent`, which shows the agent in a JVM whose marker is missing.
+The receiver accepts [every version of the agent](internal/ingest/http.go) that Netdata has installed so far, so running
+JVMs keep sending after an update. It decodes four exports at a time, because the decoded data of one can need 32 MiB.
+
+The markers in `/run/netdata-java` are the only record of loads into running JVMs. The helper creates one right before a
+load, and only a later load removes the markers of processes that have certainly exited. A marked JVM never gets a
+second load. After a restart of the plugin, marked JVMs continue to export and the plugin tries refused JVMs once more.
+The extension also starts an idle thread named `netdata-agent`, which shows the agent in a JVM without a marker, such as
+every JVM that started with it.
 
 The list shows JVMs in another PID or user namespace as unsupported. Only the helper can detect other isolation, such
 as a private network or root directory. It refuses the load, and the table shows its reason.
 
 The host part loads the agent only for a registration that allows it and enforces the limits of the host. Treat the
-Netdata service account and callers allowed to invoke this `ndsudo` operation as trusted. They can invoke the helper
+Netdata service account and callers allowed to invoke these `ndsudo` operations as trusted. They can invoke the helper
 independently of the jobs. The helper checks the bundle and target and runs the Attach client as the application user.
 
 ## Stopping monitoring
 
 Change the job to `load: never` or disable it. Each of these stops new loads for the application and refuses
-its exports. A load already handed to a JVM may finish. Restart affected applications to unload the Java agent. Until
-then, the agent tries to export every second. It writes nothing to the application's output. Only the JVM itself can
-write a few warnings there, once, when the agent is loaded.
+its exports. A load already handed to a JVM may finish. To unload the Java agent, remove the launch option if the
+application has it, and restart the application. Until then, the agent tries to export every second. It writes nothing
+to the application's output. Only the JVM itself can write a few lines there, once, about the agent or the launch
+option.
+
+Removing Netdata needs no order. The removal deletes `start.env` first, so services with the lines start without the
+option from then on. It keeps the launcher while a running process still has the option.
 
 Run `java.plugin --status` as root or as the Netdata account to list the JVMs that need a restart. This works after
 monitoring stops. Use `--help` or `--version` for command information.
