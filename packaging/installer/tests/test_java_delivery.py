@@ -70,6 +70,7 @@ printf '%s\n' "$NETDATA_CMAKE_OPTIONS"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected)
 
+
     def test_option_in_a_command_follows_start_env(self):
         # Between the shell command and the start of Java, no process shows that it needs the launcher. So the command
         # must do without it from the first step of a removal, which is seconds before the launcher can go.
@@ -86,8 +87,14 @@ printf '%s\n' "$NETDATA_CMAKE_OPTIONS"
                 Path(directory, 'start.env').unlink(missing_ok=True)
 
 
-@unittest.skipUnless(platform.system() == 'Linux' and subprocess.run([*SUDO, 'true'], capture_output=True).returncode == 0,
-                     'Requires root on Linux')
+def is_root_possible():
+    try:
+        return subprocess.run([*SUDO, 'true'], capture_output=True).returncode == 0
+    except FileNotFoundError:
+        return False
+
+
+@unittest.skipUnless(platform.system() == 'Linux' and is_root_possible(), 'Requires root on Linux')
 class JavaRemovalTests(unittest.TestCase):
     """Runs the installed script and its callers. Only root can see whether an application needs the launcher."""
 
@@ -138,7 +145,8 @@ class JavaRemovalTests(unittest.TestCase):
         tools.mkdir()
         (tools / 'rm').write_text('#!/bin/sh\necho "$@" >> "$0.log"\n')
         (tools / 'rm').chmod(0o755)
-        subprocess.run([*SUDO, 'env', f'PATH={tools}:{os.environ["PATH"]}', self.data / 'remove.sh'], capture_output=True)
+        subprocess.run([*SUDO, 'env', f'PATH={tools}:{os.environ["PATH"]}', self.data / 'remove.sh'],
+                       capture_output=True)
         removed = (tools / 'rm.log').read_text().splitlines()
         self.assertEqual(removed[0], f'-f {self.data}/start.env')
         self.assertEqual(removed[-2:], [f'-f {self.data}/{LAUNCHER}', f'-f {self.data}/remove.sh'])

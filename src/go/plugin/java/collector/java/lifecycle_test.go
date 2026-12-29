@@ -720,8 +720,9 @@ func TestStartup(t *testing.T) {
 	offset := p.mark()
 	f.Proc.Remove(f.JVM.PID)
 	started := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.JAR)
-	f.Proc.Add(started)
+	// The thread comes first, because a list can contain the JVM as soon as it exists.
 	f.Proc.StartAgent(started.PID)
+	f.Proc.Add(started)
 	require.Equal(t, http.StatusOK, send(t, f, started.PID))
 	p.waitForStatus(testApplication, "Collecting")
 	p.waitForJVMs(offset, startup, "collecting")
