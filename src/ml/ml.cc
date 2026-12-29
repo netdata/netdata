@@ -160,32 +160,6 @@ static void __attribute__((destructor)) destroy_mutex(void) {
     netdata_mutex_destroy(&db_mutex);
 }
 
-namespace {
-
-// Guard against silent truncation when time_t is narrower than sqlite3_int64
-// (e.g. 32-bit builds). if constexpr ensures the dead branches are elided at
-// compile time on 64-bit platforms, avoiding constant-expression warnings.
-static inline bool ml_sqlite_int64_fits_time_t(sqlite3_int64 value)
-{
-    if constexpr (!std::numeric_limits<time_t>::is_signed ||
-                  std::numeric_limits<time_t>::digits < std::numeric_limits<sqlite3_int64>::digits) {
-        // coverity[CONSTANT_EXPRESSION_RESULT] - on 64-bit, Coverity still analyzes
-        // this dead branch; reachable only on 32-bit or unsigned time_t builds.
-        if (value < (sqlite3_int64) std::numeric_limits<time_t>::min())
-            return false;
-    }
-    if constexpr (std::numeric_limits<time_t>::digits < std::numeric_limits<sqlite3_int64>::digits) {
-        // coverity[CONSTANT_EXPRESSION_RESULT] - dead on same-width 64-bit time_t;
-        // reachable only when time_t is narrower than sqlite3_int64, but Coverity
-        // still analyzes this discarded if constexpr branch.
-        if (value > (sqlite3_int64) std::numeric_limits<time_t>::max())
-            return false;
-    }
-    return true;
-}
-
-}
-
 static inline size_t ml_dimension_smoothing_window(const ml_dimension_t *dim)
 {
     unsigned chart_update_every = dim->rd->rrdset->update_every;
@@ -555,10 +529,9 @@ int ml_dimension_load_models(RRDDIM *rd, sqlite3_stmt **active_stmt) {
     while ((rc = sqlite3_step_monitored(res)) == SQLITE_ROW) {
         sqlite3_int64 raw_after  = sqlite3_column_int64(res, 0);
         sqlite3_int64 raw_before = sqlite3_column_int64(res, 1);
-        // Protect against silent truncation when time_t is narrower than int64_t
-        // (e.g. 32-bit builds, corrupted DB, or far-future timestamps).
-        if (!ml_sqlite_int64_fits_time_t(raw_after) ||
-            !ml_sqlite_int64_fits_time_t(raw_before)) {
+        uint32_t after, before;
+        if (!ml_model_time_from_int64(raw_after, &after) ||
+            !ml_model_time_from_int64(raw_before, &before)) {
             error_report("Skipping ML model row with out-of-range timestamps: after=%" PRId64 " before=%" PRId64,
                          (int64_t) raw_after, (int64_t) raw_before);
             continue;
@@ -567,8 +540,8 @@ int ml_dimension_load_models(RRDDIM *rd, sqlite3_stmt **active_stmt) {
         loaded_km_contexts.emplace_back();
         ml_kmeans_inlined_t &km = loaded_km_contexts.back();
 
-        km.after  = (time_t) raw_after;
-        km.before = (time_t) raw_before;
+        km.after  = after;
+        km.before = before;
 
         km.min_dist = sqlite3_column_double(res, 2);
         km.max_dist = sqlite3_column_double(res, 3);
@@ -1574,7 +1547,8 @@ static bool ml_flush_pending_models(ml_worker_t *worker) {
                 rc = ml_dimension_add_model(&pending_model.metric_uuid, &pending_model.inlined_kmeans);
 
             if (!rc)
-                rc = ml_dimension_delete_models(&pending_model.metric_uuid, pending_model.inlined_kmeans.before - (Cfg.num_models_to_use * Cfg.train_every));
+                rc = ml_dimension_delete_models(&pending_model.metric_uuid,
+                                                ml_models_delete_before(pending_model.inlined_kmeans, Cfg.num_models_to_use, Cfg.train_every));
         }
     }
 

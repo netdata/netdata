@@ -1130,8 +1130,7 @@ static void test_parameter_combinations()
 }
 
 // Test: timestamps > INT32_MAX must survive serialize -> deserialize unchanged.
-// Before the bounds-check fix, the (time_t) cast of json_object_get_int64()
-// would silently truncate on 32-bit time_t, breaking model ordering/pruning.
+// Models keep them as uint32_t, so they must not go through a signed 32-bit type.
 static void test_kmeans_timestamp_roundtrip()
 {
     fprintf(stderr, "  test_kmeans_timestamp_roundtrip...\n");
@@ -1153,8 +1152,8 @@ static void test_kmeans_timestamp_roundtrip()
     }
     original.min_dist = 1.5;
     original.max_dist = 9.5;
-    original.after    = large_after;
-    original.before   = large_before;
+    original.after    = (uint32_t) large_after;
+    original.before   = (uint32_t) large_before;
 
     BUFFER *wb = buffer_create(0, NULL);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
@@ -1183,8 +1182,8 @@ static void test_kmeans_timestamp_roundtrip()
     buffer_free(wb);
 }
 
-// Test: deserialize must reject models carrying negative timestamps.
-// Negative Unix timestamps are never valid for ML model windows.
+// Test: deserialize must reject models with times that a model cannot store,
+// and accept both ends of the range.
 static void test_kmeans_timestamp_rejection()
 {
     fprintf(stderr, "  test_kmeans_timestamp_rejection...\n");
@@ -1209,21 +1208,54 @@ static void test_kmeans_timestamp_rejection()
         return r;
     };
 
-    {
-        struct json_object *r = make_full_root(-1LL, 100LL);
-        ml_kmeans_inlined_t km;
-        bool ok = ml_kmeans_deserialize(&km, r);
-        ML_TEST_ASSERT(!ok, "negative 'after' must be rejected");
-        json_object_put(r);
-    }
+    const int64_t last = sizeof(time_t) < 8 ? (int64_t) INT32_MAX : (int64_t) UINT32_MAX;
 
-    {
-        struct json_object *r = make_full_root(100LL, -1LL);
+    const struct { int64_t after, before; bool ok; const char *msg; } cases[] = {
+        { 0,          100,       true,  "a model that starts at 0 must be accepted" },
+        { last - 100, last,      true,  "a model that ends at the last storable second must be accepted" },
+        { -1,         100,       false, "negative 'after' must be rejected" },
+        { 100,        -1,        false, "negative 'before' must be rejected" },
+        { last + 1,   last,      false, "'after' past the last storable second must be rejected" },
+        { 100,        last + 1,  false, "'before' past the last storable second must be rejected" },
+        { 100,        INT64_MAX, false, "INT64_MAX must be rejected" },
+    };
+
+    for (const auto &c : cases) {
+        struct json_object *r = make_full_root(c.after, c.before);
         ml_kmeans_inlined_t km;
         bool ok = ml_kmeans_deserialize(&km, r);
-        ML_TEST_ASSERT(!ok, "negative 'before' must be rejected");
+        ML_TEST_ASSERT(ok == c.ok, c.msg);
+        if (ok && c.ok)
+            ML_TEST_ASSERT((int64_t) km.after == c.after && (int64_t) km.before == c.before,
+                           "accepted times must survive unchanged");
         json_object_put(r);
     }
+}
+
+static void test_kmeans_model_times()
+{
+    fprintf(stderr, "  test_kmeans_model_times...\n");
+
+    // A clock near 1970 keeps distinct, ordered times, and the delete cutoff goes below 0 instead of wrapping around.
+    ml_kmeans_t km;
+    km.after = 1000;
+    km.before = 4600;
+    ml_kmeans_inlined_t early(km);
+    ML_TEST_ASSERT(early.after == 1000 && early.before == 4600, "early times must be kept as they are");
+    ML_TEST_ASSERT(ml_models_delete_before(early, 18, 10800) == (time_t) 4600 - 18 * 10800,
+                   "the delete cutoff must not underflow");
+
+    ml_kmeans_t back(early);
+    ML_TEST_ASSERT(back.after == km.after && back.before == km.before, "conversion back must restore the times");
+
+    // Local training cannot refuse a model: both conversions clamp instead of wrapping around.
+    km.after = -10;
+    km.before = -5;
+    ml_kmeans_inlined_t constructed(km);
+    ML_TEST_ASSERT(constructed.after == 0 && constructed.before == 0, "the constructor must clamp negative times to 0");
+    early = km;
+    ML_TEST_ASSERT(early.after == 0 && early.before == 0, "the assignment must clamp negative times to 0");
+    ML_TEST_ASSERT(ml_model_time_clamped(INT64_MAX) == UINT32_MAX, "local times past the range must clamp to its end");
 }
 
 static void test_downstream_model_short_circuit_and_requeue()
@@ -2215,7 +2247,7 @@ static void test_pending_models_keep_install_order()
         for (time_t i = 0; i < per_thread; i++) {
             ml_model_info_t info = {};
             spinlock_lock(&dim_lock);
-            info.inlined_kmeans.before = next_seq++;
+            info.inlined_kmeans.before = (uint32_t) next_seq++;
             ml_pending_models_add(info);
             spinlock_unlock(&dim_lock);
         }
@@ -2490,6 +2522,7 @@ extern "C" int ml_unittest()
     test_parameter_combinations();
     test_kmeans_timestamp_roundtrip();
     test_kmeans_timestamp_rejection();
+    test_kmeans_model_times();
     test_downstream_model_short_circuit_and_requeue();
     test_reset_generation_cancels_model_publish();
     test_dimension_lookup_info_short_machine_guid();

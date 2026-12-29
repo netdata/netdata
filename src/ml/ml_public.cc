@@ -421,7 +421,7 @@ void ml_dimension_new(RRDDIM *rd)
     spinlock_init(&dim->slock);
 
     // km_contexts is intentionally NOT reserved here. Reserving
-    // num_models_to_use entries at creation costs 2304 bytes (18 x 128) for
+    // num_models_to_use entries at creation costs 2160 bytes (18 x 120) for
     // every dimension, including the ones that never train and never receive a
     // model. The exact reservation is made on the first install instead, in
     // ml_dimension_update_models(); the model-load path reserves its own local
