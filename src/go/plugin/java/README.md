@@ -124,12 +124,12 @@ the agent stays out.
 
 1. The user sets `load: startup`. The helper examines the running JVMs of the application and answers for each whether
    its next start would work with the launch option. This reads files only and does not contact the JVM.
-2. The Java applications table shows the status **Restart required** with the [lines to add](host/launch.go), or the
-   reason and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every
-   JVM of the service belongs to this application and passes the check. A service that also runs other Java programs
-   gets a line for the start script of the application instead, and so does an application outside a service. Netdata
-   does not examine programs whose job has `load: never`. JVMs that the helper has loaded before cannot be checked and
-   have to restart once.
+2. The Java applications table shows the status **Restart required** with [what to add](host/launch.go), or the reason
+   and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every JVM of
+   the service belongs to this application and passes the check. For a service that also runs other Java programs, and
+   outside a service, the table shows the option for [one `java` command](#the-option-in-one-java-command) instead. That
+   reaches no other JVM, so the other JVMs don't matter. Netdata does not examine programs whose job has `load: never`.
+   JVMs that the helper has loaded before cannot be checked and have to restart once.
 3. The user adds the lines and restarts the application.
 
    ```ini
@@ -142,9 +142,9 @@ the agent stays out.
 5. The JVM runs the [launcher](../../../collectors/java.plugin/launcher/org/netdata/start/Launcher.java) before the
    application. It works on Java 8 and later and never lets an error reach the application. It makes the
    [same checks](../../../collectors/java.plugin/launcher/org/netdata/start/Eligibility.java) as the Attach client,
-   compares the checksums of the agent files, needs 96 MiB beside the maximum heap and starts the agent. Otherwise the
-   application runs without it. JDK tools and other Java programs of the service never get the agent, but they read the
-   option, too.
+   compares the checksums of the agent files, needs 96 MiB in addition to the maximum heap and starts the agent.
+   Otherwise the application runs without it. JDK tools and other Java programs of the service never get the agent, but
+   they read the option, too.
 6. When `java -jar` starts without the agent on Java 17, 21 or 25, an idle thread keeps the
    [reason](internal/protocol/refusal.go) in its name, such as `netdata-memory`. The table explains it.
 
@@ -160,19 +160,21 @@ finds these causes in the running JVMs and then shows no lines:
 
 - The service cannot read the launcher, for example with `InaccessiblePaths=` or a different root directory. systemd
   reads `start.env` outside these restrictions, so the option is set anyway.
-- The JVM runs in a profile of AppArmor or a domain of SELinux. It can forbid the access, but `/proc` tells only its
-  name. The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services
-  without a policy of their own have. A user who has allowed the access can add the lines without the check.
+- The JVM runs in a profile of AppArmor or a domain of SELinux. It can deny access, but `/proc` tells only its name.
+  The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services without a
+  policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
+  reads the files as the application user. Users who have allowed access can add the lines without the check.
 - The Java runtime has no module `java.instrument`.
 - The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
   agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
   doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
   applications for both values of `load`.
 
-The check cannot see the following, so the table tells how to go back:
+The check cannot see the following, so the table tells how to go back. The first two concern only the lines for a
+service:
 
-- `java` commands that aren't running, for example in `ExecStartPre=` or earlier in a start script. The causes above
-  apply to them, too.
+- Other `java` commands of the service that aren't running, for example in `ExecStartPre=` or earlier in a start
+  script. The causes above apply to them, too.
 - A script that reads the output of `java -version 2>&1`. Java first prints `NOTE: Picked up JDK_JAVA_OPTIONS`.
 - A limit of threads, such as `TasksMax=`, that leaves no room. The agent adds about ten.
 - Later changes of the runtime or the isolation of the service, or a deleted launcher.
@@ -180,18 +182,27 @@ The check cannot see the following, so the table tells how to go back:
 
 Memory never keeps an application from starting, because the launcher decides about it. The host and each enclosing
 group must have room for the maximum heap and 96 MiB, below both `memory.max` and `memory.high`. When the launcher
-cannot read the limits, the application runs without the agent. The check finds two reasons for that: `ProcSubset=pid`
-hides `/proc/meminfo`, and `ProtectControlGroups=private` or `strict` hides the limits above the service.
+cannot read the limits, the application runs without the agent. The check finds three reasons for that: `ProcSubset=pid`
+hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service, and hosts with
+cgroup v1 have them elsewhere.
 
-### When the option has no effect
-
-The lines reach only programs that inherit the environment of the service. Commands such as `env -i`, `sudo` and `su`
-clear it, and cron sets its own. The table then shows the same lines again after the restart. In this case, the `java`
-command itself needs the option, in front of `-jar`. The shell leaves it out when the launcher doesn't exist:
+### The option in one java command
 
 ```sh
 java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) -jar orders.jar
 ```
+
+This reaches exactly one JVM. An exported `JDK_JAVA_OPTIONS` would also reach every Java program that the script or the
+application starts. The shell leaves the option out when the launcher doesn't exist. The table shows this form for
+services that also run other Java programs and for applications outside a service, which include the services of
+`systemd --user`.
+
+Use it, too, when the lines for a service have no effect. They reach only programs that inherit the environment of
+the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then shows the same
+lines again after the restart.
+
+The command must be in a shell script. Programs that start `java` themselves, such as systemd with `ExecStart=` and
+supervisord with `command=`, don't expand `$(…)`. Let them start a script that runs the command with `exec`.
 
 ## From a running JVM to charts
 

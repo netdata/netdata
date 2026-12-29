@@ -266,10 +266,10 @@ modules:
 
                 1. Set `load` to `startup`. This loads nothing.
                 2. Open **Java applications** in Live. When the status is **Restart required**, the **Details** column
-                   shows the lines for this application. Otherwise it tells what to change first. JVMs that got the
+                   shows what to add for this application. Otherwise it tells what to change first. JVMs that got the
                    agent through `load: runtime` have to restart once before Netdata can check them.
-                3. Add the lines yourself, with the paths from the table. For `shop.service`, run
-                   `sudo systemctl edit shop.service` and add:
+                3. Add it yourself, with the paths from the table. For `shop.service`, run
+                   `sudo systemctl edit shop.service` and add these lines:
 
                    ```ini
                    [Service]
@@ -283,30 +283,36 @@ modules:
                 Netdata then decides in each JVM. Unsupported applications and other Java tools of the service run
                 without the agent. Restarting the instances of a service one after the other keeps it available.
 
-                When the service also runs other Java programs, the table shows a line for the start script of the
-                application instead.
+                **The option in one `java` command**
 
-                When the table still shows the lines after the restart, they do not reach the application, because
-                `sudo`, `su`, `env -i` or cron starts it with an environment of its own. Remove the lines and add the
-                option to the `java` command itself, in front of `-jar`. The shell leaves it out after you have removed
-                Netdata:
+                The lines do not fit every application. In these cases, add the option to the `java` command in the
+                start script instead, in front of `-jar`:
+
+                - The service also runs other Java programs, or the application runs outside a service. The table shows
+                  the option then. Services of `systemd --user` count as outside a service.
+                - The table still shows the lines after the restart. Then they do not reach the application, because
+                  `sudo`, `su`, `env -i` or cron starts it with an environment of its own. Remove the lines.
 
                 ```sh
-                java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) -jar orders.jar
+                java $(f=/usr/share/netdata/java/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) \
+                  -jar orders.jar
                 ```
 
-                :::caution
-                If the application does not start with the launch option, remove the lines and restart it. Netdata checks
-                the running JVMs before it shows the lines, but it cannot see everything:
+                The option reaches only this JVM, and the shell leaves it out after you have removed Netdata. This works
+                only in a shell script. If systemd or supervisord starts `java` directly, let it start a script instead.
 
-                - Every `java` command of the service must be able to read `/usr/share/netdata/java` and needs a Java
-                  runtime with the module `java.instrument`, also commands that run only for a moment, such as in
-                  `ExecStartPre=`.
-                - A start script that reads the output of `java -version 2>&1` gets the line
+                :::caution
+                If the application does not start with the launch option, remove the option and restart the application.
+                Netdata checks the running JVMs first, but it cannot see everything:
+
+                - With the lines, every `java` command of the service must be able to read `/usr/share/netdata/java`
+                  and needs a Java runtime with the module `java.instrument`, also commands that run only for a moment,
+                  such as in `ExecStartPre=`.
+                - With the lines, a start script that reads the output of `java -version 2>&1` gets the line
                   `NOTE: Picked up JDK_JAVA_OPTIONS` first.
                 - A command that writes a class data archive, for example with `-XX:ArchiveClassesAtExit`, fails.
 
-                Remove the lines before you change the Java runtime or the isolation of the service.
+                Remove the option before you change the Java runtime or the isolation of the service.
                 :::
 
                 The option belongs to the application, not to the job: every start loads the agent, whatever `load`
@@ -322,8 +328,8 @@ modules:
                 3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the JVMs that still have the
                    agent, and restart these applications. Adjust the installation prefix if necessary.
 
-                An update of Netdata needs none of these steps. When you remove Netdata, applications with the lines of
-                step 3 above also start afterwards, without the agent.
+                An update of Netdata needs none of these steps. When you remove Netdata, applications with the launch
+                option in one of the forms above also start afterwards, without the agent.
 
                 Netdata records each load into a running JVM as an empty file in `/run/netdata-java` until the next
                 reboot. Leave this directory in place, because it prevents a second load.
@@ -424,6 +430,14 @@ modules:
               hide the limits or the memory of the host.
             fix: |
               Remove these options from the service, or set `load` to `runtime`. Then Netdata checks the memory itself.
+          - error: The host uses cgroup v1
+            when: The **Details** column of the Java applications table shows this reason.
+            cause: |
+              Netdata reads the memory limits of applications from cgroup v2. A host with cgroup v1 keeps them
+              elsewhere, also when it has both versions.
+            fix: |
+              Switch the host to cgroup v2 only. Without that, Netdata cannot monitor its Java applications with any
+              value of `load`.
           - error: An application has no job
             when: The **Job** column of the Java applications table is empty.
             cause: |
