@@ -30,6 +30,73 @@ modules:
           list: []
       info_provided_to_referring_integrations:
         description: ""
+    agent_prompt: |
+      ## Goal
+
+      My application sends the OpenTelemetry signals I choose to Netdata on this machine.
+
+      In scope for this task: the code and configuration of my own application that I name, only to make it send telemetry to Netdata.
+
+      This prompt names two things you may change: that application, although it is not part of Netdata, and Netdata's `otel.yaml`. Every other application, and any OpenTelemetry Collector, counts as another service in the rules below: tell me exactly what to change there, and wait for me.
+
+      ## Before you start
+
+      Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until I confirm it.
+
+      - The application, where its code and configuration are, and how it is started.
+      - The service name it must have in Netdata.
+      - The signals to send: metrics, logs, traces, or several of them.
+      - Whether an OpenTelemetry Collector already runs on this machine, and whether the application already sends telemetry anywhere.
+      - Whether the application and Netdata run directly on this machine or in containers.
+
+      Never show me the value of a key, token or password, of `OTEL_EXPORTER_OTLP_HEADERS`, or of `remote_storage.uri` in `otel.yaml`: say only that it is set.
+
+      ## Steps
+
+      1. Check that Netdata's OpenTelemetry plugin runs: `curl -s http://localhost:19999/api/v1/charts` must list a chart with the context `netdata.otel.log_records`. If it does not, tell me which of these is the reason, change nothing and stop:
+         - The plugin is not available on Windows, on FreeBSD and in the static build for 32-bit ARMv6.
+         - The package `netdata-plugin-otel` is not installed. Check this only if Netdata was installed from Linux packages, with `dpkg -s netdata-plugin-otel` or `rpm -q netdata-plugin-otel`.
+         - Netdata was built from source without the plugin.
+         - Netdata is older than v2.13.0, which does not have this chart.
+         - A setting in `otel.yaml` is not valid. The recent Netdata log lines about the plugin name it.
+         - Another program, often an OpenTelemetry Collector, uses port 4317. On Linux, `ss -ltnp 'sport = :4317'` shows it, and on macOS `lsof -nP -iTCP:4317 -sTCP:LISTEN`, but they show programs of other users only when they run as root. The plugin then stays off until that program uses another port and Netdata is restarted.
+      2. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), `/usr/local/netdata/etc/netdata` (macOS), or `/opt/homebrew/etc/netdata` or `/usr/local/etc/netdata` (Homebrew). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me. If it has an `otel.yaml`, read it, but do not change it yet. By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, without TLS, and OTLP/HTTP is off. That needs no change. If the file sets a listener to an address other than `127.0.0.1`, tell me, and say whether it has TLS. Older files set the address of the OTLP/gRPC listener in `endpoint.path`. `NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any. Where any of them differs from the defaults, use what it sets in the steps below. If `auth.enabled` is `true`, logs and traces need a tenant name in the `X-Scope-OrgID` header: ask me for it.
+      3. Check that the application can reach the listener. `127.0.0.1` works only when both run on this machine and share its network. It does not work when the application is on another machine, or when the application or Netdata is in a container that does not use the host's network. Do not solve this with another address yourself: tell me, and ask me whether I want step 6 or to stop.
+      4. If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether the application must send to it or directly to Netdata. If to the Collector, tell me what to add to it, and wait until I say it is done: an OTLP/gRPC exporter with `endpoint: "127.0.0.1:4317"` and `tls.insecure: true`, which is right only for this loopback address, in the pipeline of each signal. It must keep its default protobuf encoding and gzip compression. The Collector itself cannot listen on a port that Netdata uses: 4317, and 4318 when OTLP/HTTP is on.
+      5. Use OTLP/gRPC. Turn on OTLP/HTTP only if the application sends directly to Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC: the setting is `receivers.otlp.protocols.http.enabled: true`. Leave its address at `127.0.0.1:4318`.
+      6. Never make a listener use an address other than `127.0.0.1` unless I ask you to. If I ask, first tell me that the plugin asks senders for no password or token: whoever can reach the port can send data to Netdata, unless the listener requires client certificates. The settings are under `receivers.otlp.protocols.grpc` or `receivers.otlp.protocols.http`:
+         - Ask me which address to use for `endpoint`, with its port.
+         - TLS is then required: set `tls.cert_file` and `tls.key_file` of that listener together with its `endpoint`, and stop if I have no certificate and key. Ask me for the paths of the two PEM files, which the user that runs Netdata must be able to read. Do not open or print the key file.
+         - Recommend `tls.client_ca_file` too: senders must then present a certificate signed by that CA.
+         - Tell me to restrict the listener's port, 4317 for OTLP/gRPC or 4318 for OTLP/HTTP, to the addresses of the senders. Do not change a firewall yourself.
+      7. Do this only if step 5 or 6 needs a change to `otel.yaml`. If `otel.yaml` exists there, back it up. If it does not, create it from that directory with `./edit-config --editor true otel.yaml`, which creates it from the stock file when there is one, without opening an editor. Show me the change to `otel.yaml` before you write it. Change only the settings those steps name, where they already are in the file, and keep everything else as it is. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or restart its container. Wait a minute and do step 1 again. The plugin ignores a setting it does not know, so a misspelled TLS setting has no effect: on Linux with systemd, `journalctl SYSLOG_IDENTIFIER=otel-plugin --since '-10 min' | grep 'is not a known option'` must show nothing.
+      8. Prepare the change to the application, without applying it. Use the official OpenTelemetry SDK of its language, and its automatic instrumentation when there is one. Read the current documentation of that SDK first. If it does not support a signal I need, tell me and stop.
+      9. Prepare these settings as environment variables, where the application gets its configuration. If the SDK does not read one of them, set the same value in its code. If the application already sends telemetry elsewhere, tell me how these settings would affect that, and wait for my decision.
+         - `OTEL_SERVICE_NAME`: the service name I gave you. It sets `service.name`.
+         - `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4317`. With OTLP/HTTP, they are `http/protobuf` and `http://127.0.0.1:4318`. If the application sends to a Collector, use the protocol and address of the Collector's own receiver. If the listener has TLS, use `https://` and a host name that its certificate covers.
+         - Use `127.0.0.1`, not `localhost`, which can resolve to an IPv6 address: the plugin listens on IPv4.
+         - Leave the compression of the exporter at its default, or set it to `gzip`. Netdata rejects any other algorithm.
+         - Set `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` or `OTEL_TRACES_EXPORTER` to `none` for each signal I did not choose and the application does not already send elsewhere.
+         - For metrics, do not use exponential histograms: Netdata does not ingest them. Do not use `http/json`: one value that is not a finite number then makes Netdata reject the whole request.
+      10. Show me the complete change to the code, the dependencies and the configuration before you apply any of it, and wait for my approval. Change nothing in the application that is not needed to send telemetry.
+      11. Run the commands of check 1 under Verify once, and keep the results. Ask me before you restart the application, even if I approved the change. Then ask me to use the application, so that it produces telemetry.
+
+      ## Verify
+
+      Wait two minutes, then do these checks.
+
+      1. For logs, run the first command. For traces, run the second one. Each shows the highest rate per second in the last 5 minutes, and no content:
+
+         ```bash
+         curl -s 'http://localhost:19999/api/v1/data?context=netdata.otel.log_records&after=-300&points=1&group=max&options=unaligned&format=json'
+         curl -s 'http://localhost:19999/api/v1/data?context=netdata.otel.spans&after=-300&points=1&group=max&options=unaligned&format=json'
+         ```
+
+         `accepted` must now be above 0. If it was already above 0 in step 11, other programs send data too: tell me that only the last check can show that mine arrived. If `rejected` is above 0, check that the clock of the application's machine is right. If `failed` is above 0, Netdata could not store the data: check the free disk space.
+      2. For metrics, run `curl -s http://localhost:19999/api/v1/charts` and look for contexts that start with `otel.`, followed by the name of the metric, in charts whose label `resource.attributes.service.name` is my service name. If there are none, run the first command of check 1 with the context `netdata.otel.metric_data_points`: `rejected` above 0 means that Netdata dropped data points.
+      3. For logs, ask me to open the node's Logs tab in Netdata Cloud, select `otel-logs` and look for my service name under Services. For traces, ask me to open the Traces tab and look for my service name. Both need a signed-in member of the node's Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial.
+
+      If nothing arrives, show me what the checks show and the errors of the application's exporter, and stop. Do not change the address of a listener, turn off TLS or change a firewall to make data arrive.
     # Metric kinds, sum flavors, the `otel.` context prefix, and the mapping
     # option keys are implemented in the otel-ingestor crate; both endpoints
     # (gRPC and OTLP/HTTP) are served by the ingestor worker it powers.

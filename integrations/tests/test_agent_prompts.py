@@ -18,6 +18,7 @@ REPO_ROOT = INTEGRATIONS_DIR.parent
 sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 import _common  # noqa: E402
+import gen_integrations  # noqa: E402
 import gen_npm_catalog  # noqa: E402
 from agent_prompts import INSTALL_COMMAND, finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
 from gen_integrations import (  # noqa: E402
@@ -1040,6 +1041,170 @@ class TrapPromptTest(unittest.TestCase):
             self.assertEqual(['Goal', 'Steps', 'Verify', 'Rules'], re.findall(r'^## (.+)$', text, re.MULTILINE))
             self.assertTrue(text.endswith(f'\n\n{RULES}\n'))
             self.assertEqual(1, text.count(RULES))
+
+
+class OtelPromptTest(unittest.TestCase):
+    SCOPE = ('In scope for this task: the code and configuration of my own application that I name, only to make it send '
+             'telemetry to Netdata.')
+    ENTRIES = {'otel', 'logs-opentelemetry'}
+
+    # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
+    SAFETY = {
+        'bounded scope': (
+            "This prompt names two things you may change: that application, although it is not part of Netdata, and "
+            "Netdata's `otel.yaml`. Every other application, and any OpenTelemetry Collector, counts as another service "
+            'in the rules below: tell me exactly what to change there, and wait for me.',
+            'Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until I '
+            'confirm it. - The application, where its code and configuration are, and how it is started.',
+            'If the application already sends telemetry elsewhere, tell me how these settings would affect that, and '
+            'wait for my decision.',
+        ),
+        'loopback default': (
+            'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, without TLS, and OTLP/HTTP is off. That '
+            'needs no change.',
+            'If the file sets a listener to an address other than `127.0.0.1`, tell me, and say whether it has TLS.',
+            'Do not solve this with another address yourself: tell me, and ask me whether I want step 6 or to stop.',
+            'Leave its address at `127.0.0.1:4318`.',
+        ),
+        'non-loopback only on request, with TLS': (
+            'Never make a listener use an address other than `127.0.0.1` unless I ask you to.',
+            'If I ask, first tell me that the plugin asks senders for no password or token: whoever can reach the port '
+            'can send data to Netdata, unless the listener requires client certificates.',
+            'TLS is then required: set `tls.cert_file` and `tls.key_file` of that listener together with its '
+            '`endpoint`, and stop if I have no certificate and key.',
+            'Recommend `tls.client_ca_file` too: senders must then present a certificate signed by that CA.',
+            "Tell me to restrict the listener's port, 4317 for OTLP/gRPC or 4318 for OTLP/HTTP, to the addresses of the "
+            'senders. Do not change a firewall yourself.',
+        ),
+        'secrets': (
+            'Do not open or print the key file.',
+            'Never show me the value of a key, token or password, of `OTEL_EXPORTER_OTLP_HEADERS`, or of '
+            '`remote_storage.uri` in `otel.yaml`: say only that it is set.',
+        ),
+        'show before applying': (
+            'Show me the complete change to the code, the dependencies and the configuration before you apply any of '
+            'it, and wait for my approval.',
+            'Show me the change to `otel.yaml` before you write it.',
+        ),
+        'restarts': (
+            'Ask me before you restart the application, even if I approved the change.',
+            'Ask me, then restart Netdata:',
+        ),
+        'collector': (
+            'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration.',
+        ),
+        'nothing arrives': (
+            'Do not change the address of a listener, turn off TLS or change a firewall to make data arrive.',
+        ),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        loaders = [value for name, value in vars(gen_integrations).items()
+                   if name.startswith('load_') and name not in ('load_yaml', 'load_categories', 'load_stock_rules')]
+        cls.entries = [entry for load in loaders for entry in load()]
+        cls.source = {entry.get('id') or entry['meta'].get('module_name'): entry['agent_prompt']
+                      for entry in cls.entries if cls.SCOPE in entry.get('agent_prompt', '')}
+        cls.prompts = {name: ' '.join(cls.source.get(name, '').split()) for name in cls.ENTRIES}
+
+    def test_only_these_entries_may_touch_an_application(self):
+        env = get_jinja_env()
+        scoped = []
+        for entry in self.entries:
+            method_prompts = [method.get('agent_prompt', '') for method in entry.get('methods', [])]
+            text = '\n'.join([render_agent_prompt(env, entry)[0], *method_prompts])
+            if self.SCOPE in text:
+                scoped.append(entry.get('id') or entry['meta']['module_name'])
+        self.assertGreater(len(self.entries), 1000)
+        self.assertEqual(sorted(self.ENTRIES), sorted(scoped))
+
+    def test_scope_line_stands_alone_under_the_goal(self):
+        self.assertEqual(self.ENTRIES, set(self.source))
+        for name, prompt in self.source.items():
+            with self.subTest(name):
+                goal = prompt.split('## Goal\n')[1].split('\n## ')[0]
+                self.assertEqual(1, goal.count(f'\n\n{self.SCOPE}\n\n'))
+                self.assertEqual(1, prompt.count(self.SCOPE))
+
+    def test_every_safety_requirement_is_in_both_prompts(self):
+        for name, prompt in self.prompts.items():
+            for requirement, sentences in self.SAFETY.items():
+                for sentence in sentences:
+                    with self.subTest(name, requirement=requirement, sentence=sentence):
+                        self.assertEqual(1, prompt.count(sentence))
+
+    def test_the_two_prompts_differ_only_in_their_signals(self):
+        self.assertEqual(self.ENTRIES, set(self.source))
+        all_signals, logs = (self.source[name].splitlines() for name in ('otel', 'logs-opentelemetry'))
+        expected = (
+            (logs, all_signals, ['My application sends its logs', '   - This prompt covers logs only', '1. Run this command.',
+                                 "2. Ask me to open the node's Logs tab"]),
+            (all_signals, logs, ['My application sends the OpenTelemetry signals', '- The signals to send',
+                                 '   - Set `OTEL_METRICS_EXPORTER`', '   - For metrics, do not use exponential histograms',
+                                 '1. For logs, run the first', "   curl -s 'http", '2. For metrics,', '3. For logs, ask me']),
+        )
+        for lines, others, starts in expected:
+            own = [line for line in lines if line not in others]
+            self.assertEqual(starts, [line[:len(start)] for line, start in zip(own, starts)])
+            self.assertEqual(len(starts), len(own), own)
+
+    def test_settings_are_those_of_the_stock_file(self):
+        stock = (REPO_ROOT / 'src/crates/otel-plugin/configs/otel.yaml.in').read_text(encoding='utf-8')
+        protocols = _common.YAML(typ='safe').load(re.sub(r'@\w+@', '', stock))['receivers']['otlp']['protocols']
+        self.assertEqual((True, '127.0.0.1:4317'), (protocols['grpc']['enabled'], protocols['grpc']['endpoint']))
+        self.assertEqual((False, '127.0.0.1:4318'), (protocols['http']['enabled'], protocols['http']['endpoint']))
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertIn('`receivers.otlp.protocols.http.enabled: true`', prompt)
+                self.assertIn('`receivers.otlp.protocols.grpc` or `receivers.otlp.protocols.http`', prompt)
+                for key in re.findall(r'`tls\.(\w+)`', prompt):
+                    self.assertIn(key, protocols['grpc']['tls'])
+                self.assertNotIn('0.0.0.0', prompt)
+                self.assertNotIn('::', prompt)
+
+    def test_arrival_is_checked_on_the_charts_of_the_plugin(self):
+        module, = _common.load_yaml(REPO_ROOT / 'src/crates/otel-plugin/metadata.yaml')['modules']
+        charts = {metric['name']: {dimension['name'] for dimension in metric['dimensions']}
+                  for scope in module['metrics']['scopes'] for metric in scope['metrics']}
+        expected = {'otel': ['netdata.otel.log_records', 'netdata.otel.spans'],
+                    'logs-opentelemetry': ['netdata.otel.log_records']}
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                verify = prompt.partition('## Verify')[2]
+                queried = re.findall(r"curl -s 'http://localhost:19999/api/v1/data\?context=([\w.]+)&after=-300&points=1"
+                                     r"&group=max&options=unaligned&format=json'", verify)
+                self.assertEqual(expected[name], queried)
+                for context in queried:
+                    self.assertLessEqual({'accepted', 'rejected', 'failed'}, charts[context])
+                self.assertIn('`accepted` must now be above 0.', verify)
+                self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
+                              'data, on a paid plan or an active trial', verify)
+
+    def test_wording_is_the_one_of_the_collector_prompts(self):
+        collector, _ = render_agent_prompt(
+            get_jinja_env(), CollectorPromptTest.collector_item(file={'name': 'otel.yaml'}))
+        create = re.search(r'^2\. (.+)$', collector, re.MULTILINE)[1]
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertIn(create, prompt)
+                self.assertIn('Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` '
+                              '(static install)', prompt)
+                self.assertNotIn('Restart-Service', prompt)
+
+    def test_finished_prompts_have_the_sections_and_numbered_steps(self):
+        self.assertEqual(self.ENTRIES, set(self.source))
+        for name, prompt in self.source.items():
+            with self.subTest(name):
+                text, problems = finish_prompt(get_jinja_env(), prompt)
+                self.assertEqual([], problems)
+                self.assertEqual(['Goal', 'Before you start', 'Steps', 'Verify', 'Rules'],
+                                 re.findall(r'^## (.+)$', text, re.MULTILINE))
+                self.assertTrue(text.endswith(f'\n\n{RULES}\n'))
+                self.assertEqual(1, text.count(RULES))
+                for section in ('Steps', 'Verify'):
+                    body = prompt.split(f'## {section}\n')[1].split('\n## ')[0]
+                    numbers = [int(number) for number in re.findall(r'^(\d+)\. ', body, re.MULTILINE)]
+                    self.assertEqual(list(range(1, len(numbers) + 1)), numbers)
 
 
 class SchemaTest(unittest.TestCase):
