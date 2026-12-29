@@ -902,15 +902,20 @@ if ! cmake_install "${NETDATA_BUILD_DIR}"; then
   fatal "Failed to install Netdata." I000C
 fi
 
-# CMake leaves the files of an earlier build with java.plugin. The plugin cannot work with an Agent without it.
+# CMake leaves the files of an earlier build with java.plugin. The plugin cannot work with an Agent without it. An
+# earlier run can have been interrupted at any point.
 java_bundle="${DESTDIR:-}${NETDATA_PREFIX}/usr/share/netdata/java"
-if [ "${ENABLE_JAVA}" -eq 0 ] && [ -x "${java_bundle}/remove.sh" ]; then
-  progress "Remove java.plugin"
-  run "${java_bundle}/remove.sh" || fatal "Failed to remove java.plugin." I0020
-  run rm -rf "${DESTDIR:-}${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/java.plugin" \
-    "${DESTDIR:-}${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-java-monitor" \
-    "${DESTDIR:-}${NETDATA_PREFIX}/usr/lib/netdata/conf.d/java.conf" \
-    "${DESTDIR:-}${NETDATA_PREFIX}/usr/lib/netdata/conf.d/java"
+if [ "${ENABLE_JAVA}" -eq 0 ]; then
+  if [ -x "${java_bundle}/remove.sh" ]; then
+    progress "Remove java.plugin"
+    run "${java_bundle}/remove.sh" || fatal "Failed to remove java.plugin." I0020
+  fi
+  for java_file in usr/libexec/netdata/plugins.d/java.plugin usr/libexec/netdata/plugins.d/nd-java-monitor \
+    usr/lib/netdata/conf.d/java.conf usr/lib/netdata/conf.d/java; do
+    if [ -e "${DESTDIR:-}${NETDATA_PREFIX}/${java_file}" ]; then
+      run rm -rf "${DESTDIR:-}${NETDATA_PREFIX}/${java_file}"
+    fi
+  done
 fi
 
 # -----------------------------------------------------------------------------

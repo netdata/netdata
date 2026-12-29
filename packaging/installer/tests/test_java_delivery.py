@@ -126,14 +126,17 @@ class JavaRemovalTests(unittest.TestCase):
         subprocess.run([*SUDO, 'env', f'PATH={tools}:{os.environ["PATH"]}', self.data / 'remove.sh'], capture_output=True)
         removed = (tools / 'rm.log').read_text().splitlines()
         self.assertEqual(removed[0], f'-f {self.data}/start.env')
-        self.assertEqual(removed[-1], f'-f {self.data}/{LAUNCHER}')
+        self.assertEqual(removed[-2:], [f'-f {self.data}/{LAUNCHER}', f'-f {self.data}/remove.sh'])
 
-    def uninstall(self):
+    def uninstall(self, refused=False):
+        """Runs the part from the stop of Netdata to the first file that is erased."""
         source = (ROOT / 'packaging/installer/netdata-uninstaller.sh').read_text()
         rm_dir = re.search(r'^rm_dir\(\) \{\n.*?^\}\n', source, re.M | re.S).group()
-        begin = source.index('java_bundle=')
-        end = source.index('#### STOP NETDATA', begin)
-        self.run_shell('KEEP_JAVA_LAUNCHER=0\nrun() { "$@"; }\nuser_input() { return 0; }\n'
+        begin = source.index('#### STOP NETDATA')
+        end = source.index('if issystemd; then', begin)
+        self.run_shell('KEEP_JAVA_LAUNCHER=0\nrun() { "$@"; }\nuser_input() { return 0; }\ninfo() { :; }\n'
+                       'stop_all_netdata() { :; }\n'
+                       f'remove_dem_runtime_or_exit() {{ {"exit 0" if refused else ":"}; }}\n'
                        + rm_dir + source[begin:end] + 'rm_dir "$NETDATA_PREFIX/"\nexit 0')
 
     def test_uninstaller(self):
@@ -145,23 +148,53 @@ class JavaRemovalTests(unittest.TestCase):
         self.uninstall()
         self.assertEqual(self.files(), [str(DATA / LAUNCHER)])
 
-    def test_installer_without_java_plugin(self):
+    def test_uninstaller_that_refuses_erases_nothing(self):
+        before = self.files()
+        self.uninstall(refused=True)
+        self.assertEqual(self.files(), before)
+
+    def install_without_java_plugin(self, run='"$@"', **environment):
+        installer = (ROOT / 'netdata-installer.sh').read_text()
+        begin = installer.index('java_bundle=')
+        block = installer[begin:installer.index('\nfi\n', begin) + len('\nfi\n')]
+        return self.run_shell(f'run() {{ {run}; }}\nprogress() {{ :; }}\nfatal() {{ echo failed; exit 0; }}\n'
+                              + block + 'echo finished', **{'ENABLE_JAVA': 0, **environment}).stdout
+
+    def add_plugin(self):
+        """Returns the files that a build without the plugin must keep."""
         other = [PLUGINS / 'go.d.plugin', Path('etc/netdata/java/java.conf')]
         plugin = [PLUGINS / 'java.plugin', PLUGINS / 'nd-java-monitor', PLUGIN_CONFIG, JOB_CONFIG, RULE_CONFIG]
         for path in (*other, *plugin):
             (self.prefix / path).parent.mkdir(parents=True, exist_ok=True)
             (self.prefix / path).write_text('fixture')
-        installer = (ROOT / 'netdata-installer.sh').read_text()
-        begin = installer.index('java_bundle=')
-        end = installer.index('\nfi\n', begin) + len('\nfi\n')
-        block = 'run() { "$@"; }\nprogress() { :; }\nfatal() { exit 1; }\n' + installer[begin:end]
+        return sorted(map(str, other))
+
+    def test_installer_without_java_plugin(self):
+        other = self.add_plugin()
         before = self.files()
-        self.run_shell(block, ENABLE_JAVA=1)
+        self.assertEqual(self.install_without_java_plugin(ENABLE_JAVA=1), 'finished\n')
         self.assertEqual(self.files(), before)
-        self.run_shell(block, ENABLE_JAVA=0)
-        self.assertEqual(self.files(), sorted(map(str, other)))
+        self.assertEqual(self.install_without_java_plugin(), 'finished\n')
+        self.assertEqual(self.files(), other)
         # Nothing is left to do for the next update.
-        self.run_shell(block, ENABLE_JAVA=0)
+        self.assertEqual(self.install_without_java_plugin(run='echo "$@"'), 'finished\n')
+
+    def test_next_installer_finishes_an_interrupted_removal(self):
+        other = self.add_plugin()
+        # The script waits after it has removed most files.
+        tools = self.prefix.parent / 'tools'
+        tools.mkdir()
+        (tools / 'sleep').write_text('#!/bin/sh\nkill -9 "$PPID"\n')
+        (tools / 'sleep').chmod(0o755)
+        self.assertEqual(self.install_without_java_plugin(PATH=f'{tools}:{os.environ["PATH"]}'), 'failed\n')
+        self.assertFalse((self.data / 'start.env').exists())
+        # Then the installer ends after each command.
+        runs = 0
+        while self.install_without_java_plugin(run='"$@"; exit 0') != 'finished\n':
+            runs += 1
+            self.assertLess(runs, 10)
+        self.assertEqual(runs, 5)
+        self.assertEqual(self.files(), other)
 
 
 @unittest.skipUnless(shutil.which('cmake'), 'CMake is required')

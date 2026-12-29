@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Removes the Java bundle in the directory of this script. The uninstaller runs it, and the installer when
-# the new build has no java.plugin. Applications must be able to start at every moment of the removal.
+# the new build has no java.plugin. Applications must be able to start at every moment of the removal. This script
+# removes itself last, so that the next run can finish an interrupted removal.
 
 java="$(cd "$(dirname "$0")" && pwd)" || exit 1
 launcher="${java}/netdata-java-start.jar"
+script="${java}/remove.sh"
 
 # A service reads this file when it starts. Without the file, it starts without the launch option.
 rm -f "${java}/start.env" || exit 1
 for file in "${java}"/* "${java}"/.[!.]*; do
-  [ "${file}" = "${launcher}" ] || rm -rf "${file}"
+  [ "${file}" = "${launcher}" ] || [ "${file}" = "${script}" ] || rm -rf "${file}"
 done
 
 # A JVM with the option does not start without the launcher. A process with the option in its environment
@@ -29,7 +31,9 @@ if keep_launcher; then
   echo >&2 "Kept ${launcher}."
   echo >&2 "Processes with the launch option of Netdata cannot start a JVM without it."
   echo >&2 "Remove the option from their services, restart them and delete the file."
+  rm -f "${script}"
   exit 0
 fi
 rm -f "${launcher}"
+rm -f "${script}"
 rmdir "${java}"

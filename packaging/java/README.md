@@ -35,7 +35,8 @@ Applications with the launch option need the launcher whenever a JVM starts, als
 Netdata. [The install script](install-bundle.cmake) replaces each file with a rename and `start.env` last.
 [The removal script](remove-bundle.sh) deletes `start.env` first. It keeps `netdata-java-start.jar` while a process
 still has the option, because the JVMs that this process starts would end without the file. Remove the option from the
-service, restart the application and delete the remaining file.
+service, restart the application and delete the remaining file. The script removes itself last, so the next run of the
+installer or uninstaller finishes an interrupted removal.
 
 Three stock configuration files install under `usr/lib/netdata/conf.d`.
 

@@ -847,16 +847,6 @@ trap quit_msg EXIT
 # shellcheck disable=SC1090
 . "${ENVIRONMENT_FILE}" || exit 1
 
-# Services of the user can load the files of java.plugin when they start. So its own script removes them, first and
-# without a question. It keeps the launcher while running applications need it.
-java_bundle="${NETDATA_PREFIX}/usr/share/netdata/java"
-if [ -x "${java_bundle}/remove.sh" ]; then
-  run "${java_bundle}/remove.sh" || exit 1
-fi
-if [ -f "${java_bundle}/netdata-java-start.jar" ]; then
-  KEEP_JAVA_LAUNCHER=1
-fi
-
 #### STOP NETDATA
 info "Stopping a possibly running netdata..."
 stop_all_netdata
@@ -868,6 +858,16 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 #### REMOVE NETDATA FILES
+
+# Services of the user can load the files of java.plugin when they start. So its own script removes them, first and
+# without a question. It keeps the launcher while running applications need it.
+java_bundle="${NETDATA_PREFIX}/usr/share/netdata/java"
+if [ -x "${java_bundle}/remove.sh" ]; then
+  run "${java_bundle}/remove.sh" || exit 1
+fi
+if [ -f "${java_bundle}/netdata-java-start.jar" ]; then
+  KEEP_JAVA_LAUNCHER=1
+fi
 
 if issystemd; then
   for unit in netdata.service netdata-updater.timer; do
