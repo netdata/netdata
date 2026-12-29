@@ -14,7 +14,7 @@ import (
 
 var errNotRunning = errors.New("no running application has these values, so nothing was tested. " +
 	"The table Java applications shows the running ones. " +
-	"If the application is only not running at the moment, you can still save")
+	"If the application just isn't running at the moment, you can still save")
 
 const detailNotTested = "Netdata could not check the application. Repeat the test. " +
 	"If that does not help, look for the reason in the log of Netdata."

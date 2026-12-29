@@ -224,7 +224,7 @@ modules:
             - Use the names from the **Application** column of **Java applications** in Live. Upper and lower case matter.
               The names have no version, so an exception also applies to new versions.
             - Use **Test** before you save. It fails when a name matches no running application, because the name can
-              have a typo. If the application is only not running at the moment, you can still save.
+              have a typo. If the application just isn't running at the moment, you can still save.
             - Keep the quotes around `include` in the file. Without them, YAML can drop the first exclusion, and Netdata
               does not notice it.
             - Change the service discovery `jvm` instead of adding a second one. With two, the jobs can stay on
@@ -516,7 +516,7 @@ modules:
             cause: The application is not running at the moment, or the job has a typo in one of its values.
             fix: |
               Compare `application` and `service` or `account` with the columns **Application** and **Owner** of **Java
-              applications** in Live. If the application is only not running, save the job. It works when the
+              applications** in Live. If the application just isn't running, save the job. It works when the
               application starts.
           - error: no running application matches pattern `number` of include
             when: The test of the service discovery `jvm` fails.
@@ -525,7 +525,7 @@ modules:
               would load the agent into this application.
             fix: |
               Compare the name with the **Application** column of **Java applications** in Live. Upper and lower case
-              matter. If the application is only not running, you can save.
+              matter. If the application just isn't running, you can still save.
           - error: "the service discovery jvm has wrong settings"
             when: The Netdata log contains this error, and applications have no jobs.
             cause: The file `java/sd/jvm.conf` has a wrong value. The message continues with the reason.

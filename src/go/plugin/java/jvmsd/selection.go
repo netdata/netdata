@@ -149,7 +149,7 @@ func (s *selection) test(applications []string) error {
 	case len(unmatched) > 0:
 		return refusal("no running application matches %s of include. Compare the names with the column Application "+
 			"of the table Java applications. Upper and lower case matter. "+
-			"If the application is only not running at the moment, you can still save", numbered(unmatched))
+			"If the application just isn't running at the moment, you can still save", numbered(unmatched))
 	default:
 		return nil
 	}
