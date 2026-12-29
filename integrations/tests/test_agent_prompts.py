@@ -16,8 +16,8 @@ REPO_ROOT = INTEGRATIONS_DIR.parent
 sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 import _common  # noqa: E402
-from agent_prompts import finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
-from gen_integrations import get_jinja_env, render_sections  # noqa: E402
+from agent_prompts import INSTALL_COMMAND, finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
+from gen_integrations import DEPLOY_VALIDATOR, get_jinja_env, render_deploy, render_sections  # noqa: E402
 
 RULES = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8').strip()
 
@@ -436,7 +436,7 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertRegex(text, r'## Verify\n\n.*Netdata log.*no discovery error')
 
 
-class OverrideTest(unittest.TestCase):
+class WarningsTestCase(unittest.TestCase):
     def setUp(self):
         self.warnings_before = len(_common.WARNINGS)
         self.addCleanup(self._restore_warnings)
@@ -448,6 +448,8 @@ class OverrideTest(unittest.TestCase):
     def _restore_warnings(self):
         del _common.WARNINGS[self.warnings_before:]
 
+
+class OverrideTest(WarningsTestCase):
     @staticmethod
     def render(meta=None, **fields):
         item = {
@@ -487,6 +489,139 @@ class OverrideTest(unittest.TestCase):
         self.assertIn('agent_prompt: ', warnings[0][1])
 
 
+class DeployPromptTest(WarningsTestCase):
+    NIGHTLY = 'n{% claim_token %}'
+    STABLE = 'run \\\n  -x{% if $a %} t{% /if %}\n'
+    PLACED = f'## Steps\n\n```\n{INSTALL_COMMAND}\n```\n'
+
+    @staticmethod
+    def method(*commands, name='first', **fields):
+        return {'method': name, 'commands': [{'channel': channel, 'command': command} for channel, command in commands],
+                **fields}
+
+    def entry(self, methods=None, entry_id='deploy-example', **fields):
+        return {
+            'integration_type': 'deploy',
+            'id': entry_id,
+            '_src_path': _common.REPO_PATH / 'integrations/deploy.yaml',
+            '_repo': 'netdata/netdata',
+            '_index': 0,
+            'meta': {'name': 'Example'},
+            'methods': [self.method(('nightly', self.NIGHTLY), ('stable', self.STABLE))] if methods is None else methods,
+            'platform_info': {'group': '', 'distro': ''},
+            **fields,
+        }
+
+    def render(self, *entries):
+        with contextlib.redirect_stdout(io.StringIO()):
+            rich, clean, _ = render_deploy({}, [], list(entries), {})
+        return rich, clean
+
+    def warnings(self):
+        return [message for _, message in _common.WARNINGS[self.warnings_before:]]
+
+    def assert_one_problem(self, entry, *parts):
+        before = len(_common.WARNINGS)
+        self.render(entry)
+        messages = [message for _, message in _common.WARNINGS[before:]]
+        self.assertEqual(1, len(messages), messages)
+        for part in ('agent_prompt: ', 'deploy-example', *parts):
+            self.assertIn(part, messages[0])
+
+    def test_rich_keeps_one_placeholder(self):
+        [item], _ = self.render(self.entry())
+        self.assertEqual(1, item['agent_prompt'].count(INSTALL_COMMAND))
+        self.assertIn(f'\n```\n{INSTALL_COMMAND}\n```\n', item['agent_prompt'])
+        self.assertEqual(['Goal', 'Steps', 'Verify', 'Rules'], re.findall(r'^## (.+)$', item['agent_prompt'], re.M))
+        self.assertIn('Netdata is installed and running on Example.', item['agent_prompt'])
+        self.assertEqual([], self.warnings())
+
+    def test_clean_has_the_first_stable_command(self):
+        _, [clean] = self.render(self.entry())
+        self.assertIn('\n```\nrun \\\n  -x\n```\n', clean['agent_prompt'])
+        self.assertNotIn('{%', clean['agent_prompt'])
+
+    def test_clean_falls_back_to_the_first_command(self):
+        _, [clean] = self.render(self.entry([self.method(('nightly', self.NIGHTLY))]))
+        self.assertIn('\n```\nn\n```\n', clean['agent_prompt'])
+
+    def test_clean_command_is_not_read_as_markdown(self):
+        command = '# comment \\1 \\g<0>\necho "$HOME" `id` [[ x ]] [a](/b.md) [c](d.md)\n<details>\n\n  last'
+        _, [clean] = self.render(self.entry([self.method(('stable', command + '\n'))]))
+        self.assertIn(f'\n```\n{command}\n```\n', clean['agent_prompt'])
+
+    def test_method_prompt_wins_with_its_own_command(self):
+        methods = [self.method(('stable', 'one')),
+                   self.method(('nightly', 'no'), ('stable', 'two\n'), name='second', agent_prompt=self.PLACED)]
+        [item], [clean] = self.render(self.entry(methods))
+        self.assertEqual(f'{self.PLACED}\n{RULES}\n', item['methods'][1]['agent_prompt'])
+        self.assertEqual(f'## Steps\n\n```\ntwo\n```\n\n{RULES}\n', clean['methods'][1]['agent_prompt'])
+        self.assertIn('\n```\none\n```\n', clean['agent_prompt'])
+
+    def test_method_without_a_prompt_has_no_key(self):
+        for fields in ({}, {'agent_prompt': ''}, {'agent_prompt': ' \n'}):
+            with self.subTest(fields):
+                for [item] in self.render(self.entry([self.method(('stable', 'one'), **fields)])):
+                    self.assertNotIn('agent_prompt', item['methods'][0])
+                    self.assertTrue(item['agent_prompt'])
+        self.assertEqual([], self.warnings())
+
+    def test_empty_entry_prompt_opts_out(self):
+        for methods in (None, [], [self.method()]):
+            with self.subTest(methods):
+                for [item] in self.render(self.entry(methods, agent_prompt='')):
+                    self.assertEqual('', item['agent_prompt'])
+        self.assertEqual([], self.warnings())
+
+    def test_opted_out_entry_keeps_its_method_prompt(self):
+        methods = [self.method(('stable', 'one'), agent_prompt=self.PLACED)]
+        _, [clean] = self.render(self.entry(methods, agent_prompt=''))
+        self.assertEqual('', clean['agent_prompt'])
+        self.assertIn('\n```\none\n```\n', clean['methods'][0]['agent_prompt'])
+
+    def test_shared_methods_get_rules_once(self):
+        methods = [self.method(('stable', 'one'), agent_prompt=self.PLACED)]
+        for items in self.render(self.entry(methods, 'a'), self.entry(methods, 'b')):
+            for item in items:
+                self.assertEqual(1, item['methods'][0]['agent_prompt'].count('## Rules'))
+        self.assertEqual([], self.warnings())
+
+    def test_misplaced_placeholder_is_a_problem(self):
+        fence_rule = 'inside a closed code fence whose opening line also starts at column 0'
+        cases = {
+            'missing': ('## Steps\n\nInstall it.', 'exactly once, found 0'),
+            'repeated': (self.PLACED * 2, 'exactly once, found 2'),
+            'no fence': (f'## Steps\n\n{INSTALL_COMMAND}\n', fence_rule),
+            'after a fence': (f'```\nx\n```\n\n{INSTALL_COMMAND}\n\n```\ny\n```\n', fence_rule),
+            'indented': (f'```\n  {INSTALL_COMMAND}\n```\n', fence_rule),
+            'shares its line': (f'```\nsudo {INSTALL_COMMAND}\n```\n', fence_rule),
+            'trailing text': (f'```\n{INSTALL_COMMAND} \n```\n', fence_rule),
+            'fence in a list item': (f'1. Run:\n\n   ```\n{INSTALL_COMMAND}\n   ```\n', fence_rule),
+            'unclosed fence': (f'```\n{INSTALL_COMMAND}\n', fence_rule),
+            'another tag': (self.PLACED + '\nUse {% claim_token %}.\n', 'no other `{%` than'),
+        }
+        for name, (prompt, message) in cases.items():
+            with self.subTest(name, level='entry'):
+                self.assert_one_problem(self.entry(agent_prompt=prompt), message)
+            with self.subTest(name, level='method'):
+                method = self.method(('stable', 'one'), name='Helm', agent_prompt=prompt)
+                self.assert_one_problem(self.entry([method]), "method 'Helm'", message)
+
+    def test_a_prompt_without_a_command_is_a_problem(self):
+        message = 'no command to replace'
+        for methods in ([], [self.method(), self.method(('stable', 'two'), name='second')]):
+            with self.subTest(methods):
+                self.assert_one_problem(self.entry(methods), message)
+        methods = [self.method(('stable', 'one')), self.method(name='Helm', agent_prompt=self.PLACED)]
+        self.assert_one_problem(self.entry(methods), "method 'Helm'", message)
+
+    def test_commands_are_unchanged(self):
+        source = [self.method(('nightly', self.NIGHTLY), ('stable', self.STABLE), agent_prompt=self.PLACED)]
+        [item], [clean] = self.render(self.entry(copy.deepcopy(source)))
+        self.assertEqual(source[0]['commands'], item['methods'][0]['commands'])
+        self.assertEqual(['n', 'run \\\n  -x\n'], [command['command'] for command in clean['methods'][0]['commands']])
+
+
 class SchemaTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -509,6 +644,15 @@ class SchemaTest(unittest.TestCase):
         data = copy.deepcopy(self.source)
         data['modules'][0]['agent_prompt'] = ''
         self.assertTrue(_common.COLLECTOR_VALIDATOR.is_valid(data))
+
+    def test_deploy_prompts_are_typed(self):
+        source = _common.load_yaml(INTEGRATIONS_DIR / 'deploy.yaml')[:1]
+        for name, target in {'entry': lambda entry: entry, 'method': lambda entry: entry['methods'][0]}.items():
+            for value, valid in (('text', True), ('', True), (True, False), (['text'], False)):
+                with self.subTest(name, value=value):
+                    data = copy.deepcopy(source)
+                    target(data[0])['agent_prompt'] = value
+                    self.assertEqual(valid, DEPLOY_VALIDATOR.is_valid(data))
 
 
 if __name__ == '__main__':

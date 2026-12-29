@@ -21,7 +21,7 @@ from _common import (
     make_validator,
     warn,
 )
-from agent_prompts import render_agent_prompt
+from agent_prompts import render_agent_prompt, render_deploy_prompts
 from context_owners import context_owners, context_subject
 from descriptions import build_description_index
 from markdoc_dialect import escape_attribute, html_to_markers, markdown_table_cell, table_code_cell
@@ -928,6 +928,8 @@ def render_deploy(distros, categories, deploy, ids):
     for item in deploy:
         debug(f'Processing {item["id"]}.')
         item['edit_link'] = make_edit_link(item)
+        # YAML anchors make several entries share one list.
+        item['methods'] = deepcopy(item['methods'])
         clean_item = deepcopy(item)
 
         if item['platform_info']['group']:
@@ -949,6 +951,9 @@ def render_deploy(distros, categories, deploy, ids):
             for command in method['commands']:
                 command['command'] = CUSTOM_TAG_PATTERN.sub('', command['command'])
                 command['command'] = FIXUP_BLANK_PATTERN.sub('', command['command'])
+
+        for problem in render_deploy_prompts(get_jinja_env(), item, clean_item):
+            warn(f'agent_prompt: {problem}', item['_src_path'])
 
         item['platform_info'] = data
         clean_item['platform_info'] = clean_data

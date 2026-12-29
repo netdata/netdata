@@ -9,6 +9,7 @@ import re
 
 from _common import AGENT_REPO
 
+# Netdata Cloud replaces this line of a deploy prompt with the install command it builds for the signed-in user.
 INSTALL_COMMAND = '{% install_command %}'
 
 # Integration type to template path, relative to the templates directory.
@@ -23,6 +24,7 @@ TEMPLATES = {
     'logs': 'agent_prompt/logs.md',
     'secretstore': 'agent_prompt/secretstore.md',
     'service_discovery': 'agent_prompt/service_discovery.md',
+    'deploy': 'agent_prompt/deploy.md',
 }
 
 # Plugins that write the metadata's module_name in the `module` field of their charts, and those that write no module but
@@ -51,6 +53,7 @@ _OPAQUE_RE = re.compile(
 _GUIDE_TOP_LEVEL = 4
 _HEADING_RE = re.compile(r'^( {0,3})(#{1,6})(?=[ \t]|$)', re.MULTILINE)
 _PLACEHOLDER_RE = re.compile('\0([0-9]+)\0')
+_INSTALL_COMMAND_LINE_RE = re.compile(rf'^{re.escape(INSTALL_COMMAND)}$', re.MULTILINE)
 
 _REPOSITORY_TARGET_RE = re.compile(r'\]\((\s*<?)/')
 _RELATIVE_TARGET = r'\]\((?!\s*<?(?:https?://|mailto:))'
@@ -78,6 +81,74 @@ def render_agent_prompt(env, item, variables=None):
     text, finish_problems = finish_prompt(env, body)
 
     return text, problems + finish_problems
+
+
+def render_deploy_prompts(env, item, clean_item):
+    """Set the ``agent_prompt`` of a deploy entry, and of each of its methods that declares one, on both variants.
+    Returns the problems.
+
+    The rich text keeps ``INSTALL_COMMAND``. The clean text has the command of ``clean_item`` in its place, put there
+    after the cleaning so that the command stays as written.
+    """
+    methods, clean_methods = item['methods'], clean_item['methods']
+    text, problems = render_agent_prompt(env, item)
+    item['agent_prompt'] = text
+    clean_item['agent_prompt'], command_problems = _insert_command(text, clean_methods[0] if clean_methods else None)
+    problems = [f'{item["id"]}: {problem}' for problem in problems + command_problems]
+
+    for method, clean_method in zip(methods, clean_methods):
+        clean_method.pop('agent_prompt', None)
+        text, method_problems = finish_prompt(env, method.pop('agent_prompt', ''))
+
+        if not text:
+            continue
+
+        method['agent_prompt'] = text
+        clean_method['agent_prompt'], command_problems = _insert_command(text, clean_method)
+        problems += [f'{item["id"]}, method {method["method"]!r}: {problem}'
+                     for problem in method_problems + command_problems]
+
+    return problems
+
+
+def _insert_command(text, method):
+    """The finished deploy prompt ``text`` with the command of ``method`` in place of the placeholder, and the problems
+    of both."""
+    if not text:
+        return '', []
+
+    problems = _install_command_problems(text)
+    commands = method['commands'] if method else []
+
+    if not commands:
+        return text, [*problems, f'there is no command to replace `{INSTALL_COMMAND}` with']
+
+    command = next((command for command in commands if command['channel'] == 'stable'), commands[0])
+
+    return text.replace(INSTALL_COMMAND, command['command'].rstrip('\n')), problems
+
+
+def _install_command_problems(text):
+    count = text.count(INSTALL_COMMAND)
+
+    if count != 1:
+        return [f'must contain `{INSTALL_COMMAND}` exactly once, found {count}']
+
+    problems = []
+    line = _INSTALL_COMMAND_LINE_RE.search(text)
+    # An unclosed fence runs to the end of the text, over the Rules block.
+    fenced = line and any(match['fence'] and match[0].startswith(match['fence'])
+                          and match.start() < line.start() < match.end() < len(text)
+                          for match in _OPAQUE_RE.finditer(text))
+
+    if not fenced:
+        problems.append(f'`{INSTALL_COMMAND}` must be alone on its line at column 0, inside a closed code fence whose '
+                        'opening line also starts at column 0 (not indented under a list item)')
+
+    if '{%' in text.replace(INSTALL_COMMAND, ''):
+        problems.append(f'must contain no other `{{%` than `{INSTALL_COMMAND}`')
+
+    return problems
 
 
 def _render_template(env, item):
