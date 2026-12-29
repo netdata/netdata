@@ -2430,7 +2430,7 @@ static bool metadata_scan_host(
         // when a normal scan is interrupted by shutdown, re-mark the host
         // as pending (the caller cleared its flag) so the final shutdown
         // flush picks it up and completes the remaining charts
-        if (stopped || metadata_pass_should_stop(config, pass, deadline_ut)) {
+        if (metadata_pass_should_stop(config, pass, deadline_ut)) {
             stopped = true;
             break;
         }
