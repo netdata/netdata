@@ -224,6 +224,17 @@ actually use, not the memory of the host.
 
 :::
 
+:::note
+
+On Linux, a memory limit on the Agent's systemd unit or slice (for example `MemoryMax=`) counts as the
+Agent's total memory, as a container limit does. This affects more than queries: the default
+`dbengine out of memory protection` becomes 10% of that limit, and with a limit under 1 GiB the Agent
+defaults to the `iot` profile, which turns machine learning off and allocates memory in smaller pages.
+To keep another profile, raise the limit or set it in `netdata.conf`, for example `profile = standalone`
+under `[global]`.
+
+:::
+
 ### Monitoring the Query Budget
 
 While the budget is enabled, two charts appear under the **Netdata** section → **Memory Usage**

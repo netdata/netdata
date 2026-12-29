@@ -4,6 +4,7 @@
 #include "web/api/formatters/rrd2json.h"
 #include "web/api/queries/query-internal.h"
 #include "web/api/queries/query-memory-budget.h"
+#include "daemon/pulse/pulse-daemon-memory.h"
 #include "database/contexts/rrdcontext-internal.h"
 #include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
@@ -3892,6 +3893,216 @@ static int test_query_memory_estimate(void) {
     return errors;
 }
 
+// What is reserved beyond the arrays of the query targets. Targets keep their reservation while they are pooled,
+// so with no query running this must be zero: positive is a leak, negative is a double release.
+static int64_t query_memory_unbalanced_bytes(void) {
+    return (int64_t)query_memory_in_flight_bytes() -
+           (int64_t)__atomic_load_n(&netdata_buffers_statistics.query_targets_size, __ATOMIC_RELAXED);
+}
+
+// fixed limits, not resized with the system memory, and no free-RAM floor
+static void query_memory_unittest_limits(uint64_t max_total, uint64_t max_query) {
+    query_memory_budget_init(0, 0, false, max_total, false, max_query, false);
+}
+
+// Every reservation is given back exactly once, wherever the budget refuses the query.
+static int test_query_memory_reservations_balance(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+#define QMB_CHECK(cond, name, msg) do { if(!(cond)) { fprintf(stderr, "%s: %s: %s\n", __FUNCTION__, name, msg); rc = 1; } } while(0)
+
+    const uint64_t plenty = 1024ULL * 1024 * 1024;
+    const time_t base_s = 200000000;
+    const size_t dimensions = 5;
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-query-memory", "unittest-query-memory", "netdata", NULL,
+        "Unit Testing", "x", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    for(size_t d = 0; d < dimensions; d++) {
+        char id[16];
+        snprintfz(id, sizeof(id), "d%zu", d);
+        RRDDIM *rd = rrddim_add(st, id, NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+        for(size_t at = 0; at < 10; at++)
+            unittest_storage_engine_store_metric(
+                rd->tiers[0].sch, (base_s + (time_t)at) * USEC_PER_SEC, 1, 1, 1, 1, 0, SN_DEFAULT_FLAGS);
+    }
+
+    const QUERY_TARGET_REQUEST request_v1 = {
+        .version = 1,
+        .st = st,
+        .after = base_s,
+        .before = base_s + 9,
+        .points = 2,
+        .format = DATASOURCE_JSON,
+        .time_group_method = RRDR_GROUPING_AVERAGE,
+        .query_source = QUERY_SOURCE_UNITTEST,
+        .priority = STORAGE_PRIORITY_SYNCHRONOUS,
+    };
+
+    QUERY_TARGET_REQUEST request_v2 = request_v1;
+    request_v2.version = 2;
+    request_v2.format = DATASOURCE_JSON2;
+    request_v2.group_by[0].group_by = RRDR_GROUP_BY_DIMENSION;
+    request_v2.group_by[0].aggregation = RRDR_GROUP_BY_FUNCTION_AVERAGE;
+    request_v2.cardinality_limit = 2;
+
+    QMB_CHECK(query_memory_unbalanced_bytes() == 0, "start", "reservations are held with no query running");
+
+    // The limits are set after the target is built, to exactly what the parts before the refused one need.
+    enum { FITS, BUDGET_OFF, REFUSED_TOTAL, REFUSED_RESULT, REFUSED_GROUPING, REFUSED_FOLD };
+    const struct {
+        const char *name;
+        bool v2;
+        int limit;
+    } queries[] = {
+        { "v1 fits",                    false, FITS },
+        { "v2 fits",                    true,  FITS },
+        { "v1 without a budget",        false, BUDGET_OFF },
+        { "v2 without a budget",        true,  BUDGET_OFF },
+        { "refused by the total limit", false, REFUSED_TOTAL },
+        { "v1 result refused",          false, REFUSED_RESULT },
+        { "v2 result refused",          true,  REFUSED_RESULT },
+        { "grouping refused",           true,  REFUSED_GROUPING },
+        { "cardinality fold refused",   true,  REFUSED_FOLD },
+    };
+
+    for(size_t i = 0; i < _countof(queries); i++) {
+        const char *name = queries[i].name;
+        const bool refused = queries[i].limit >= REFUSED_TOTAL;
+
+        query_memory_unittest_limits(plenty, plenty);
+        QUERY_TARGET_REQUEST request = queries[i].v2 ? request_v2 : request_v1;
+        QUERY_TARGET *qt = query_target_create(&request);
+        QMB_CHECK(qt && qt->query.used == dimensions, name, "the chart was not queried");
+        if(!qt) continue;
+
+        const uint64_t result = query_target_memory_bytes(qt) + query_memory_estimate(qt);
+        const uint64_t grouping = query_memory_group_by_rrdr_bytes(dimensions, qt->window.points);
+
+        switch(queries[i].limit) {
+            case BUDGET_OFF:       query_memory_unittest_limits(0, 0); break;
+            case REFUSED_TOTAL:    query_memory_unittest_limits(query_memory_in_flight_bytes() + query_memory_estimate(qt) - 1, 0); break;
+            case REFUSED_RESULT:   query_memory_unittest_limits(plenty, result - 1); break;
+            case REFUSED_GROUPING: query_memory_unittest_limits(plenty, result); break;
+            case REFUSED_FOLD:     query_memory_unittest_limits(plenty, result + grouping); break;
+            default: break;
+        }
+
+        const uint64_t rejections = query_memory_rejections();
+        ONEWAYALLOC *owa = onewayalloc_create(0);
+        RRDR *r = rrd2rrdr(owa, qt);
+        QMB_CHECK(r, name, "no result");
+        QMB_CHECK(r && !!(r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY) == refused, name,
+                  refused ? "the query was not refused" : "the query was refused");
+        QMB_CHECK(!r || refused || r->d == (queries[i].v2 ? request_v2.cardinality_limit : dimensions), name,
+                  "unexpected number of dimensions in the result");
+        QMB_CHECK(query_memory_rejections() - rejections == (refused ? 1 : 0), name, "the refusal was not counted once");
+        QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "the query did not return exactly what it reserved");
+
+        rrdr_free(owa, r);
+        query_target_release(qt);
+        onewayalloc_destroy(owa);
+        QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "releasing the target did not return exactly what it reserved");
+    }
+
+    // the response is reserved in the same admission as the result, and released with it
+    for(size_t i = 0; i < 4; i++) {
+        const bool v2 = i & 1, refused = i & 2;
+        const char *name = refused ? (v2 ? "v2 response refused" : "v1 response refused") : (v2 ? "v2 response" : "v1 response");
+
+        query_memory_unittest_limits(plenty, plenty);
+        QUERY_TARGET_REQUEST request = v2 ? request_v2 : request_v1;
+        request.cardinality_limit = 0;
+        QUERY_TARGET *qt = query_target_create(&request);
+        QMB_CHECK(qt, name, "the chart was not queried");
+        if(!qt) continue;
+
+        if(refused)
+            query_memory_unittest_limits(plenty, query_target_memory_bytes(qt) + query_memory_estimate(qt) +
+                                                 (v2 ? query_memory_group_by_rrdr_bytes(dimensions, qt->window.points) : 0));
+
+        ONEWAYALLOC *owa = onewayalloc_create(0);
+        CLEAN_BUFFER *wb = buffer_create(0, NULL);
+        int code = data_query_execute(owa, wb, qt, NULL);
+        QMB_CHECK(code == (refused ? HTTP_RESP_SERVICE_UNAVAILABLE : HTTP_RESP_OK), name, "unexpected response code");
+        QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "the response did not return exactly what it reserved");
+        query_target_release(qt);
+        onewayalloc_destroy(owa);
+        QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "releasing the target did not return exactly what it reserved");
+    }
+
+    // a target refused while it is built: a pooled one may already have the room, but every refused
+    // target gives its arrays back, so the pool runs out of those
+    {
+        const char *name = "target refused";
+        bool build_refused = false;
+
+        query_memory_unittest_limits(plenty, 1);
+        for(size_t i = 0; i < 1000 && !build_refused; i++) {
+            QUERY_TARGET_REQUEST request = request_v1;
+            QUERY_TARGET *qt = query_target_create(&request);
+            if(!qt) break;
+            build_refused = qt->internal.cancelled == QUERY_TARGET_CANCEL_OUT_OF_MEMORY;
+
+            ONEWAYALLOC *owa = onewayalloc_create(0);
+            RRDR *r = rrd2rrdr(owa, qt);
+            QMB_CHECK(r && (r->view.flags & RRDR_RESULT_FLAG_OUT_OF_MEMORY), name, "the query was not refused");
+            rrdr_free(owa, r);
+            query_target_release(qt);
+            onewayalloc_destroy(owa);
+            QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "the target did not return exactly what it reserved");
+        }
+        QMB_CHECK(build_refused, name, "no target was refused while it was built");
+    }
+
+    // the admission itself: what it holds, a refused growth, a budget turned off under it, a second release
+    {
+        const char *name = "admission";
+
+        query_memory_unittest_limits(plenty, plenty);
+        QUERY_TARGET_REQUEST request = request_v1;
+        QUERY_TARGET *qt = query_target_create(&request);
+        QUERY_MEMORY_ADMISSION adm;
+        QMB_CHECK(qt && query_memory_admit(qt, &adm), name, "the query was not admitted");
+        if(qt) {
+            const int64_t estimate = (int64_t)query_memory_estimate(qt);
+            QMB_CHECK(query_memory_unbalanced_bytes() == estimate, name, "the estimate is not what was reserved");
+            QMB_CHECK(query_memory_admission_grow(&adm, 1000, qt->id, "unittest"), name, "a growth that fits was refused");
+            QMB_CHECK(!query_memory_admission_grow(&adm, plenty, qt->id, "unittest"), name, "a growth over the limit was not refused");
+            QMB_CHECK(query_memory_unbalanced_bytes() == estimate + 1000, name, "a refused growth changed the reservation");
+
+            query_memory_unittest_limits(0, 0);
+            query_memory_admission_done(&adm);
+            QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "a budget turned off kept the reservation");
+            query_memory_admission_done(&adm);
+            QMB_CHECK(query_memory_unbalanced_bytes() == 0, name, "a second release returned more than was reserved");
+        }
+        query_target_release(qt);
+    }
+
+#undef QMB_CHECK
+
+    // back to the limits of an agent without configuration
+    {
+        OS_SYSTEM_MEMORY sm = os_system_memory();
+        const uint64_t ram_total = OS_SYSTEM_MEMORY_OK(sm) ? sm.ram_total_bytes : 0;
+        uint64_t reserve, max_total, max_query;
+        query_memory_budget_defaults(ram_total, &reserve, &max_total, &max_query);
+        query_memory_budget_init(ram_total, reserve, true, max_total, true, max_query, true);
+    }
+
+    rrdset_free(st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 static void query_window_test_target_init(
     QUERY_TARGET *qt, time_t after, time_t before, size_t points, time_t resampling_time,
     RRDR_TIME_GROUPING grouping, RRDR_OPTIONS options, time_t update_every) {
@@ -4169,6 +4380,9 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_query_memory_estimate())
+        return 1;
+
+    if(test_query_memory_reservations_balance())
         return 1;
 
     if(test_variable_renames())
