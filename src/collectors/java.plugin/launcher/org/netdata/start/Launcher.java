@@ -17,6 +17,7 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.locks.LockSupport;
 import java.util.zip.CRC32;
@@ -77,15 +78,16 @@ public final class Launcher {
         if (!Eligibility.compatibleProperties(System.getProperties())) return Eligibility.CONFIG;
         String refusal = Eligibility.refuseVariables(System.getenv().entrySet(), launcher);
         if (refusal != null) return refusal;
+        List<String> options;
         try {
-            if (Eligibility.hasOtherAgent(ManagementFactory.getRuntimeMXBean().getInputArguments(), launcher)) {
-                return Eligibility.CONFIG;
-            }
+            options = ManagementFactory.getRuntimeMXBean().getInputArguments();
+            if (Eligibility.hasOtherAgent(options, launcher)) return Eligibility.CONFIG;
         } catch (LinkageError e) {
             return Eligibility.JDK; // A runtime without the module java.management.
         }
         if (!Eligibility.supportedJar(Paths.get(System.getProperty("java.class.path")))) return Eligibility.STACK;
-        refusal = new Memory(Paths.get("/proc"), "self", Paths.get("/sys/fs/cgroup")).refuseStart(maximumHeap());
+        refusal = new Memory(Paths.get("/proc"), "self", Paths.get("/sys/fs/cgroup"))
+                .refuseStart(maximumHeap(), Memory.heapShare(options));
         if (refusal != null) return refusal;
 
         Path bundle = launcher.getParent();

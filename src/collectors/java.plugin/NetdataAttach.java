@@ -203,12 +203,10 @@ public final class NetdataAttach {
 
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
     static long maximumHeap(List<String> options, long memory) {
-        String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
-        if (maximum != null) return bytes(maximum);
-        String percentage = lastValue(options, "-XX:MaxRAMPercentage=");
-        long share = (long) (memory * (percentage == null ? 25 : Double.parseDouble(percentage)) / 100);
+        double share = Memory.heapShare(options);
+        if (share == 0) return bytes(lastValue(options, "-Xmx", "-XX:MaxHeapSize="));
         String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
-        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+        return Math.max(Math.max((long) (memory * share), SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
     }
 
     private static String lastValue(List<String> options, String... names) {
@@ -256,13 +254,6 @@ public final class NetdataAttach {
         }
     }
 
-    private static long heapGrowth(HotSpotVirtualMachine vm, Path proc) throws IOException {
-        long maximum = Long.parseLong(reply(vm.printFlag("MaxHeapSize")).trim().split("=")[1]);
-        try (Stream<String> smaps = Files.lines(proc.resolve("smaps"))) {
-            return maximum - residentHeap(reply(vm.executeJCmd("GC.heap_info")), smaps, maximum);
-        }
-    }
-
     private static Memory memory(String pid) {
         return new Memory(Path.of("/proc"), pid, Path.of("/sys/fs/cgroup"));
     }
@@ -270,8 +261,19 @@ public final class NetdataAttach {
     /** Answers like the launcher at the next start. */
     private static String examineMemory(String pid) throws IOException {
         Memory memory = memory(pid);
-        String refusal = memory.refuseStart(maximumHeap(launchOptions(Path.of("/proc", pid)), memory.visible()));
+        List<String> options = launchOptions(Path.of("/proc", pid));
+        String refusal = memory.refuseStart(maximumHeap(options, memory.visible()), Memory.heapShare(options));
         return refusal == null ? READY : refusal;
+    }
+
+    private static String examineMemory(HotSpotVirtualMachine vm, String pid) throws IOException {
+        Path proc = Path.of("/proc", pid);
+        long maximum = Long.parseLong(reply(vm.printFlag("MaxHeapSize")).trim().split("=")[1]);
+        long resident;
+        try (Stream<String> smaps = Files.lines(proc.resolve("smaps"))) {
+            resident = residentHeap(reply(vm.executeJCmd("GC.heap_info")), smaps, maximum);
+        }
+        return memory(pid).refuseLoad(maximum, resident, Memory.heapShare(launchOptions(proc)));
     }
 
     private static void requestGrant(BufferedReader in, String stage) throws IOException {
@@ -302,7 +304,7 @@ public final class NetdataAttach {
                         || !launch.equals(supportedApplication(proc))) {
                     outcome = Eligibility.STACK;
                 } else {
-                    String refusal = memory(pid).refuseLoad(heapGrowth((HotSpotVirtualMachine) vm, proc));
+                    String refusal = examineMemory((HotSpotVirtualMachine) vm, pid);
                     if (refusal != null) return refusal;
                     requestGrant(in, "LOAD");
                     outcome = "UNKNOWN";

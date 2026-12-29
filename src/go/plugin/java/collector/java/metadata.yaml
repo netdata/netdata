@@ -91,11 +91,13 @@ modules:
 
             | When the agent is loaded | Memory besides the maximum heap |
             | --- | --- |
-            | With the start of the application (`load: startup`) | 448 MiB for the whole application |
-            | Into the running JVM (`load: runtime`) | 256 MiB in addition to what the application uses |
+            | With the start of the application (`load: startup`) | 464 MiB for the whole application |
+            | Into the running JVM (`load: runtime`) | The same, and at least 256 MiB more than the JVM uses |
 
             The host needs the same free memory, but Netdata counts at most 256 MiB of the heap there. The **Java
-            applications** table tells how much memory is missing. The check reserves no memory.
+            applications** table tells how much memory is missing. The check reserves no memory. An application that
+            needs much memory outside the heap itself, for example for direct buffers or thousands of threads, needs a
+            higher limit.
         performance_impact:
           description: |
             Loading the agent into a running JVM can stall requests for a second or longer. On a busy host, other
@@ -452,7 +454,8 @@ modules:
             when: The **Details** column of the Java applications table shows this reason.
             cause: |
               The memory limit of the application or of a group around it is too small for the maximum heap, the other
-              memory of the JVM and the agent. Without `-Xmx`, Java uses a quarter of the limit as the maximum heap.
+              memory of the JVM and the agent. Without `-Xmx`, Java uses a quarter of the limit as the maximum heap,
+              so a higher limit also makes the heap larger. The amount in the table includes that.
             fix: |
               Raise the limit by the amount in the table, for example `MemoryMax=` of the systemd service. Or set a
               lower maximum heap with `-Xmx`, if the application works with it. Then restart the application.

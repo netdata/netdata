@@ -381,19 +381,39 @@ public final class LauncherTest {
         }
 
         void start(String refusal) {
-            require(Objects.equals(memory().refuseStart(320 * MIB), refusal));
+            start(refusal, 320, 0);
+        }
+
+        void start(String refusal, long heap, double share) {
+            require(Objects.equals(memory().refuseStart(heap * MIB, share), refusal));
         }
 
         void load(String refusal) {
-            require(Objects.equals(memory().refuseLoad(64 * MIB), refusal));
+            load(refusal, 64, 0);
+        }
+
+        void load(String refusal, long maximumHeap, long residentHeap) {
+            require(Objects.equals(memory().refuseLoad(maximumHeap * MIB, residentHeap * MIB, 0), refusal));
         }
     }
 
+    /** The number for the user has a reserve. */
+    private static String missing(String kind, long mebibytes) {
+        return kind + (mebibytes + 16);
+    }
+
+    /** Starts without -Xmx below this limit. Java takes a share of it for the heap, but not less than 124 MiB. */
+    private static String startBelow(Path root, long limit, double share) throws IOException {
+        var process = new FakeProcess(root);
+        process.limit(process.service, limit, "max", 60, 0);
+        return process.memory().refuseStart(Math.max((long) (share * limit * MIB), 124 * MIB), share);
+    }
+
     private static void testMemory(Path root) throws IOException {
-        // A start needs 320 MiB of heap, 10 MiB for its tables and 448 MiB for the rest, and 48 MiB of that
-        // are in use. A load needs 64 MiB, 2 MiB and 256 MiB.
+        // A start needs 320 MiB of heap, 10 MiB for its tables and 464 MiB for the rest, and 48 MiB of that
+        // are in use. A load needs 64 MiB, 2 MiB and the same rest.
         for (long missing : new long[] {0, 5}) {
-            String refusal = missing == 0 ? null : "M" + missing;
+            String refusal = missing == 0 ? null : missing("M", missing);
             for (int level = 0; level < 3; level++) {
                 for (boolean high : new boolean[] {false, true}) {
                     var process = new FakeProcess(root);
@@ -402,27 +422,58 @@ public final class LauncherTest {
                     Object max = high ? 9999 : 1000;
                     Object other = high ? 1000 : "max";
                     // 20 MiB are files that the kernel can drop.
-                    process.limit(group, max, other, 1000 - 730 + 20 + missing, 20).start(refusal);
-                    process.limit(group, max, other, 1000 - 322 + 20 + missing, 20).load(refusal);
+                    process.limit(group, max, other, 1000 - 746 + 20 + missing, 20).start(refusal);
+                    process.limit(group, max, other, 1000 - 482 + 20 + missing, 20).load(refusal);
                 }
             }
             // The host needs room for 256 of the 320 MiB.
-            refusal = missing == 0 ? null : "H" + missing;
-            new FakeProcess(root).host(256 + 8 + 400 - missing).start(refusal);
-            new FakeProcess(root).host(322 - missing).load(refusal);
+            refusal = missing == 0 ? null : missing("H", missing);
+            new FakeProcess(root).host(256 + 8 + 416 - missing).start(refusal);
+            new FakeProcess(root).host(482 - missing).load(refusal);
         }
         // A part of a MiB counts as one, and the word has six digits at most.
-        new FakeProcess(root).write("cgroups/system.slice/memory.max", "1\n").load("M322");
+        new FakeProcess(root).write("cgroups/system.slice/memory.max", "1\n").load(missing("M", 482));
         new FakeProcess(root).write("cgroups/system.slice/memory.current", "9000000000000000\n")
                 .write("cgroups/system.slice/memory.max", "1\n").load("M999999");
-        // A process that already uses more than expected gets no agent without 256 MiB.
+        // A process that already uses more than expected needs 160 MiB for the agent, and 256 MiB after a load.
         var large = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  1048576 kB\nPss_Shmem:  0 kB\n");
-        large.limit(large.service, 2000, "max", 1745, 0).start("M1");
-        large.limit(large.service, 2000, "max", 1744, 0).start(null);
+        large.limit(large.service, 2000, "max", 1841, 0).start(missing("M", 1));
+        large.limit(large.service, 2000, "max", 1840, 0).start(null);
+        large.limit(large.service, 2000, "max", 1745, 0).load(missing("M", 1), 320, 320);
+        large.limit(large.service, 2000, "max", 1744, 0).load(null, 320, 320);
+        // An application that is still starting uses only 100 MiB outside its heap, so 364 are to come. The heap
+        // can grow by 256 MiB, and its tables by 8.
+        var young = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  167936 kB\nPss_Shmem:  0 kB\n");
+        young.limit(young.service, 1000, "max", 1000 - 628, 0).load(null, 320, 64);
+        young.limit(young.service, 1000, "max", 1000 - 627, 0).load(missing("M", 1), 320, 64);
         // Without its own memory, all of the need counts.
         var unknown = new FakeProcess(root).delete("7/smaps_rollup");
-        unknown.limit(unknown.service, 1000, "max", 1000 - 778, 0).start(null);
-        unknown.limit(unknown.service, 1000, "max", 1000 - 777, 0).start("M1");
+        unknown.limit(unknown.service, 1000, "max", 1000 - 794, 0).start(null);
+        unknown.limit(unknown.service, 1000, "max", 1000 - 793, 0).start(missing("M", 1));
+
+        // Without -Xmx, a higher limit also makes the heap larger. The number must be enough for that, too.
+        for (double share : new double[] {0.25, 0.5, 0.75, 0.9}) {
+            for (long limit : new long[] {200, 300, 450, 600, 900}) {
+                String refusal = startBelow(root, limit, share);
+                if (refusal == null) continue;
+                long enough = limit + Long.parseLong(refusal.substring(1)) - 16;
+                require(startBelow(root, enough, share) == null);
+                require(startBelow(root, enough - 2, share) != null);
+            }
+        }
+        // The heap takes all of a higher limit.
+        var greedy = new FakeProcess(root);
+        greedy.limit(greedy.service, 1000, "max", 60, 0).start("M999999", 1000, 1);
+        // It does not follow the limit of a group around it, or one that Java does not know.
+        greedy.limit(greedy.service, 4000, "max", 60, 0);
+        greedy.limit(greedy.service.getParent(), 1000, "max", 1000 - 746 + 5, 0).start(missing("M", 5), 320, 0.25);
+        var throttled = new FakeProcess(root);
+        throttled.limit(throttled.service, "max", 1000, 1000 - 746 + 5, 0).start(missing("M", 5), 320, 0.25);
+
+        require(Memory.heapShare(List.of("-Dx=y")) == 0.25);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=50", "-XX:MaxRAMPercentage=75.0")) == 0.75);
+        require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=75.0", "-Xmx1g")) == 0);
+        require(Memory.heapShare(List.of("-XX:MaxHeapSize=1g")) == 0);
 
         // A group without memory accounting has no limits.
         var plain = new FakeProcess(root);
@@ -456,7 +507,7 @@ public final class LauncherTest {
         require(limited.memory().visible() == 1000 * MIB);
         require(plain.memory().visible() == 2048 * MIB);
         // The files of a real host.
-        require(new Memory(Path.of("/proc"), "self", Path.of("/sys/fs/cgroup")).refuseLoad(0) == null);
+        require(new Memory(Path.of("/proc"), "self", Path.of("/sys/fs/cgroup")).refuseLoad(0, 0, 0) == null);
     }
 
     public static void main(String[] args) throws Exception {

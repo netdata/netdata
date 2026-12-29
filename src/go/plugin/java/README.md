@@ -201,19 +201,26 @@ whole service:
 An application with a memory limit must not be killed because of the agent. The
 [check](../../../collectors/java.plugin/launcher/org/netdata/start/Memory.java) runs in the launcher, and in the Attach
 client right before a load. It assumes that the heap grows to its maximum, and adds what a JVM with the agent needs
-besides. These amounts are above the highest values measured with Java 21, with many clients and many classes.
+besides. These amounts are above the highest values measured with Java 21, with many clients and many classes. An
+application that needs much more outside its heap, for example for direct buffers, is not covered.
 
 | When | Memory that must be free below every limit |
 | --- | --- |
-| The JVM starts | The maximum heap and 448 MiB, minus what the JVM uses already, but at least 256 MiB |
-| The JVM runs | What the heap can still grow, and 256 MiB |
+| The JVM starts | The maximum heap and 464 MiB, minus what the JVM uses already |
+| The JVM runs | What the heap can still grow, and 464 MiB minus what the JVM uses outside its heap, but at least 256 MiB |
+
+An application is often still starting when Netdata loads the agent, so a load has to count the same 464 MiB. The check
+before the launch option uses the rule of the launcher, and the memory of the running JVM counts as free. It asks for at
+least 160 MiB for the agent. This is more than the launcher asks for only when the JVM already uses more than about
+300 MiB outside its heap.
 
 - The limits are `memory.max` and `memory.high` of all enclosing groups. A group without them doesn't count. Inactive
   file pages count as free, because the kernel reclaims them. The tables of the garbage collector add 1/32 to the heap.
 - The host needs the same amount of available memory, but at most 256 MiB of the heap count there. Without `-Xmx`, Java
   takes a quarter of the memory as the maximum, whatever the application needs. Few hosts have that much left, and
   their applications run nevertheless. A limit, however, is meant for this application.
-- The table tells how much memory is missing, or which value cannot be read.
+- The table tells how much memory is missing, or which value cannot be read. The number has a reserve of 16 MiB. When
+  the maximum heap follows from the limit, the number includes the larger heap.
 - JVMs that start at the same moment below one limit see the same free memory. The check cannot add them up.
 
 When the launcher cannot read a value, the application runs without the agent. The check finds three reasons for that:

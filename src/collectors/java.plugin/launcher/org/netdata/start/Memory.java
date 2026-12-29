@@ -17,19 +17,26 @@ import java.nio.file.Path;
  */
 public final class Memory {
     /**
-     * What a running JVM can still need outside its heap after a load. Measured with Java 21: up to 188 MiB,
-     * with 150 clients or 20,000 more classes. This includes the first requests of an application that has
-     * just started.
+     * What a JVM with the agent needs outside its heap. Measured with Java 21, 150 clients or 20,000 more classes:
+     * up to 412 MiB when the agent starts with the JVM, and up to 450 MiB after a load.
+     */
+    private static final long OUTSIDE_HEAP = 464L << 20;
+    /**
+     * What a running JVM can still need outside its heap after a load, although it already uses much there.
+     * Measured in the same way: up to 188 MiB.
      */
     private static final long AFTER_LOAD = 256L << 20;
-    /** What a JVM with the agent needs outside its heap. Measured in the same way: up to 412 MiB. */
-    private static final long OUTSIDE_HEAP = 448L << 20;
+    /** The part of the agent in that. Measured: up to 155 MiB. */
+    private static final long AGENT = 160L << 20;
     /**
      * The host needs room for only this much of the heap. Without -Xmx, the maximum is a quarter of the host,
      * whatever the application needs, and the host has other programs, too. A limit is meant for the
      * application, so all of the heap must fit below it.
      */
     private static final long HEAP_ON_HOST = 256L << 20;
+
+    /** In MiB. A JVM uses a little more or less with every start. */
+    private static final long RESERVE = 16;
 
     // What cannot be read: the memory of the host, the cgroup of the process and the files of a cgroup.
     private static final String MEMINFO = "MEMINFO";
@@ -50,26 +57,44 @@ public final class Memory {
         this.cgroups = cgroups;
     }
 
-    /** Answers for a start of the process with this maximum heap. The process has just started or will end before. */
-    public String refuseStart(long maximumHeap) {
+    /**
+     * Answers for a start of the process with this maximum heap. The process has just started or will end before.
+     * The share is that of {@link #heapShare}.
+     */
+    public String refuseStart(long maximumHeap, double share) {
         long own = ownMemory();
         try {
             // A cgroup namespace of the application hides the limits above it.
             if (group().isEmpty()) return CGROUP;
-            return refuse(startNeed(maximumHeap, own), startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own));
+            return refuse(startNeed(maximumHeap, own), startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own),
+                    maximumHeap, share);
         } catch (IOException e) {
             return e.getMessage();
         }
     }
 
-    /** Answers for a load into the running process, whose heap can still grow by this much. */
-    public String refuseLoad(long heapGrowth) {
+    /** Answers for a load into the running process, which has this much of its heap in memory. */
+    public String refuseLoad(long maximumHeap, long residentHeap, double share) {
+        long growth = maximumHeap - residentHeap;
+        // An application that is still starting has most of its classes and threads before it.
+        long outside = Math.max(OUTSIDE_HEAP - Math.max(ownMemory() - residentHeap, 0), AFTER_LOAD);
         try {
-            return refuse(withTables(heapGrowth) + AFTER_LOAD,
-                    withTables(Math.min(heapGrowth, HEAP_ON_HOST)) + AFTER_LOAD);
+            return refuse(withTables(growth) + outside, withTables(Math.min(growth, HEAP_ON_HOST)) + outside,
+                    maximumHeap, share);
         } catch (IOException e) {
             return e.getMessage();
         }
+    }
+
+    /** Returns the share of the memory that Java takes for the heap, or 0 when an option sets the maximum. */
+    public static double heapShare(Iterable<String> options) {
+        String percentage = "-XX:MaxRAMPercentage=";
+        double share = 0.25;
+        for (String option : options) {
+            if (option.startsWith("-Xmx") || option.startsWith("-XX:MaxHeapSize=")) return 0;
+            if (option.startsWith(percentage)) share = Double.parseDouble(option.substring(percentage.length())) / 100;
+        }
+        return share;
     }
 
     /** Returns the memory from which a JVM derives its maximum heap. */
@@ -79,9 +104,12 @@ public final class Memory {
                 Files.exists(limit) ? number(limit, MAX) : Long.MAX_VALUE);
     }
 
-    /** A process that needs more outside its heap than usual will also need that after its next start. */
+    /**
+     * What the process has counts for this start, or is free before the next one. A process that already uses more
+     * than expected will do so after its next start, too, and then the agent comes on top.
+     */
     private static long startNeed(long heap, long own) {
-        return Math.max(withTables(heap) + OUTSIDE_HEAP - own, AFTER_LOAD);
+        return Math.max(withTables(heap) + OUTSIDE_HEAP - own, AGENT);
     }
 
     /** The garbage collector has tables about the heap. Their size grows with it. */
@@ -89,15 +117,38 @@ public final class Memory {
         return heap + heap / 32;
     }
 
-    private String refuse(long need, long needOnHost) throws IOException {
-        long missing = need - freeBelowLimits();
+    /** Compares the need with the room below every limit, and the other need with the room of the host. */
+    private String refuse(long need, long needOnHost, long maximumHeap, double share) throws IOException {
+        Path own = cgroups.resolve(group());
+        long missing = 0;
+        for (Path group = own; ; group = group.getParent()) {
+            long lacking = need - freeBelowLimit(group);
+            if (lacking > 0 && group.equals(own)) lacking = raise(lacking, maximumHeap, share, group);
+            missing = Math.max(missing, lacking);
+            if (group.equals(cgroups)) break;
+        }
         if (missing > 0) return "M" + mebibytes(missing);
         missing = needOnHost - (number(proc.resolve("meminfo"), "MemAvailable:", MEMINFO) << 10);
         return missing > 0 ? "H" + mebibytes(missing) : null;
     }
 
+    /**
+     * Returns by how much the limit must grow. Java derives the maximum heap from the limit of its own group, unless
+     * an option sets it. Then a part of a higher limit goes to a larger heap.
+     */
+    private static long raise(long lacking, long maximumHeap, double share, Path group) throws IOException {
+        long limit = number(group.resolve("memory.max"), MAX);
+        if (share == 0 || limit == Long.MAX_VALUE) return lacking;
+        double left = 1 - share * 33 / 32;
+        if (left <= 0) return Long.MAX_VALUE;
+        // Below a small limit, Java takes more than the share, so the heap does not grow at first.
+        long unused = withTables(Math.max(maximumHeap - (long) (share * limit), 0));
+        return Math.max(lacking, (long) ((lacking - unused) / left));
+    }
+
+    /** Adds a reserve, so that the number is enough for the next start, too. */
     private static long mebibytes(long bytes) {
-        return Math.min((bytes + (1 << 20) - 1) >> 20, 999_999);
+        return Math.min((bytes - 1 >> 20) + 1 + RESERVE, 999_999);
     }
 
     /** Returns the cgroup v2 path without the first slash. Supported hosts have no other hierarchy. */
@@ -105,15 +156,6 @@ public final class Memory {
         String path = read(process.resolve("cgroup"), CGROUP);
         if (!path.startsWith("0::/") || path.contains("/..") || path.contains("\n")) throw new IOException(CGROUP);
         return path.substring(4);
-    }
-
-    /** Checks every group around the process. */
-    private long freeBelowLimits() throws IOException {
-        long free = Long.MAX_VALUE;
-        for (Path group = cgroups.resolve(group()); ; group = group.getParent()) {
-            free = Math.min(free, freeBelowLimit(group));
-            if (group.equals(cgroups)) return free;
-        }
     }
 
     private static long freeBelowLimit(Path group) throws IOException {
