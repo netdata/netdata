@@ -16,6 +16,13 @@ TEMPLATES = {
     'collector': 'agent_prompt/collector.md',
     'flows': 'agent_prompt/collector.md',
     'device': 'agent_prompt/collector.md',
+    'exporter': 'agent_prompt/exporter.md',
+    'agent_notification': 'agent_prompt/agent_notification.md',
+    'cloud_notification': 'agent_prompt/cloud.md',
+    'authentication': 'agent_prompt/cloud.md',
+    'logs': 'agent_prompt/logs.md',
+    'secretstore': 'agent_prompt/secretstore.md',
+    'service_discovery': 'agent_prompt/service_discovery.md',
 }
 
 # Plugins that write the metadata's module_name in the `module` field of their charts, and those that write no module but

@@ -310,6 +310,96 @@ class CollectorPromptTest(unittest.TestCase):
                           'chart_plugin': None}, prompt_context({'meta': {'name': 'X'}}))
 
 
+class OtherTypesPromptTest(unittest.TestCase):
+    RESTART = ('\n5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, '
+               'or restart its container.\n\n## Verify\n')
+
+    def prompt(self, integration_type, sections, setup=None):
+        """The prompt of a minimal entry, which must have exactly ``sections`` before the Rules."""
+        text, problems = render_agent_prompt(get_jinja_env(), {
+            'integration_type': integration_type,
+            'meta': {'name': 'Example'},
+            'setup': setup if setup is not None else {
+                'prerequisites': {'list': [{'title': 'Create a token', 'description': 'Do it.'}]},
+                'configuration': {
+                    'file': {'name': 'example.conf'},
+                    'options': {'description': '', 'list': [
+                        {'name': 'target', 'description': 'Where to.', 'default_value': 'localhost', 'required': True},
+                    ]},
+                    'examples': {'list': [{'name': 'Basic', 'description': '', 'config': 'target: 0.0.0.0'}]},
+                },
+            },
+        })
+        self.assertEqual([], problems)
+        self.assertEqual([*sections, 'Rules'], re.findall(r'^## (.+)$', text, re.MULTILINE))
+        return text
+
+    def configured_prompt(self, integration_type):
+        text = self.prompt(integration_type, ['Goal', 'Before you start', 'Steps', 'Verify'])
+        self.assertIn('\n- Create a token\n\n## Steps\n', text)
+        self.assertEqual(['1', '2', '3', '4'], re.findall(r'^(\d)\. ', text, re.MULTILINE)[:4])
+        self.assertIn('\n   - `target`: Where to.\n4. Write the values to `example.conf`. Keep', text)
+        for unvetted in ('Do it.', 'localhost', '0.0.0.0'):
+            self.assertNotIn(unvetted, text)
+        self.assertNotIn('saved from the Netdata UI', text)
+        return text
+
+    def test_exporter(self):
+        text = self.configured_prompt('exporter')
+        self.assertIn('## Goal\n\nNetdata exports its metrics to Example.\n\n## Before', text)
+        self.assertIn('one connector section of the file, named `[<connector type>:<instance name>]`', text)
+        self.assertIn(self.RESTART, text)
+        self.assertRegex(text, r'## Verify\n\n.*Netdata log.*exporting.*error.*confirm that data arrives in Example\.')
+
+    def test_agent_notification(self):
+        text = self.configured_prompt('agent_notification')
+        self.assertIn('## Goal\n\nThe Netdata Agent on this machine sends alert notifications through Example.\n\n', text)
+        self.assertNotIn('restart Netdata', text)
+        verify = text.partition('## Verify')[2]
+        self.assertRegex(verify, r'real test messages will be sent.* ask me first\. Then.*as the `netdata` user.*'
+                                 r'`alarm-notify\.sh test`')
+        self.assertIn('`/usr/libexec/netdata/plugins.d/`', verify)
+        self.assertIn('`/opt/netdata/usr/libexec/netdata/plugins.d/`', verify)
+
+    def test_cloud_types_print_the_guide_for_a_person(self):
+        setup = {'description': '### Prerequisites\n\n- An account, see [docs](/docs/x.md)\n\n'
+                                '<details>\n<summary>More</summary>\n\nBody\n\n</details>\n\nGuide text.\n'}
+        for integration_type in ('cloud_notification', 'authentication'):
+            with self.subTest(integration_type):
+                text = self.prompt(integration_type, ['Goal', 'Steps', 'Verify'], setup)
+                self.assertIn('## Goal\n\nExample is ready to connect to Netdata Cloud, and I have every value Netdata '
+                              'Cloud asks for.\n\n## Steps\n', text)
+                self.assertRegex(text, r'(?s)1\. .*do not carry out its steps yourself.*\n2\. .*Example side.*\n3\. .*'
+                                       r'list of each value.*Do not ask me to paste a secret.*\n### Guide\n\n'
+                                       r'### Prerequisites\n.*Guide text\.\n\n## Verify\n')
+                self.assertIn('[docs](https://github.com/netdata/netdata/blob/master/docs/x.md)', text)
+                self.assertRegex(text, r'## Verify\n\n.*confirm that Netdata Cloud accepted the values')
+
+    def test_logs(self):
+        text = self.prompt('logs', ['Goal', 'Steps', 'Verify'], {'prerequisites': {'description': '- An account'}})
+        self.assertIn("## Goal\n\nI can explore Example in Netdata's Logs tab.\n\n## Steps\n\n"
+                      'There is nothing to configure.', text)
+        self.assertRegex(text, r'`sudo netdatacli aclk-state` shows `Claimed: Yes` and `Online: Yes`')
+        self.assertRegex(text, r'## Verify\n\n.*open the Logs tab')
+        self.assertNotIn('edit-config', text)
+
+    def test_secretstore(self):
+        text = self.configured_prompt('secretstore')
+        self.assertIn('## Goal\n\nNetdata can read secrets from Example.\n\n## Before', text)
+        self.assertIn('one entry under `jobs:` in the file. Ask me for its name.\n\n1. ', text)
+        self.assertIn(self.RESTART, text)
+        self.assertRegex(text, r'## Verify\n\n.*Netdata log.*error for this secretstore')
+
+    def test_service_discovery(self):
+        text = self.configured_prompt('service_discovery')
+        self.assertIn('## Goal\n\nNetdata discovers targets with Example and creates collector jobs for them.\n\n', text)
+        self.assertIn('The file has a `discoverer:` block and a `services:` block. Keep the stock `services:` rules unless '
+                      'I ask to change them.', text)
+        self.assertIn('`disabled: yes`', text)
+        self.assertIn(self.RESTART, text)
+        self.assertRegex(text, r'## Verify\n\n.*Netdata log.*no discovery error')
+
+
 class OverrideTest(unittest.TestCase):
     def setUp(self):
         self.warnings_before = len(_common.WARNINGS)
