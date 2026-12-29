@@ -2876,6 +2876,10 @@ static bool store_hosts_metadata(struct meta_config_s *config, METADATA_PASS pas
 // Returns false when the deadline has passed.
 static bool store_hosts_metadata_final(struct meta_config_s *config, usec_t deadline_ut)
 {
+    // the agent may run without a metadata database
+    if (!db_meta)
+        return true;
+
     // A commit that checkpoints the WAL may take long on a slow disk, and it cannot be interrupted.
     // The WAL is checkpointed when the database is closed, or replayed on the next start.
     (void)sqlite3_wal_autocheckpoint(db_meta, 0);

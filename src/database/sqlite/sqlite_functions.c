@@ -76,6 +76,8 @@ bool sqlite_databases_closed;
 // use-after-free". Set on every shutdown path that gives up waiting for a SQLite user
 // instead of proving it finished, and checked by every teardown entry point -
 // ml_fini(), sqlite_close_databases() and sqlite_library_shutdown().
+// Also set when the final metadata flush used all its time: nobody uses SQLite then, but
+// there is no time left to optimize and checkpoint the databases.
 //
 // When it is set we deliberately leak: the METADATA, CONTEXT and ML handles stay open,
 // statements stay unfinalized and the library stays initialized until the process exits and the
@@ -1000,7 +1002,7 @@ void sqlite_close_databases(void)
         nd_log_daemon(
             NDLP_WARNING,
             "SQL: skipping statement finalization and the METADATA/CONTEXT database closes - "
-            "SQLite teardown is not safe on this shutdown path");
+            "the SQLite teardown is suppressed on this shutdown path");
         return;
     }
 
