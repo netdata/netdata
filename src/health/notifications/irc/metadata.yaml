@@ -29,7 +29,7 @@
           title: 'Config Options'
           enabled: true
         list:
-          - name: 'nc path'
+          - name: 'nc'
             default_value: ''
             description: "Set the path for nc, otherwise Netdata will search for it in your system $PATH"
             required: true
@@ -51,7 +51,7 @@
             default_value: ''
             description: "Set `IRC_NETWORK` to the IRC network which your preferred channels belong to."
             required: true
-          - name: 'IRC_PORT '
+          - name: 'IRC_PORT'
             default_value: ''
             description: "Set `IRC_PORT` to the IRC port to which a connection will occur."
             required: false

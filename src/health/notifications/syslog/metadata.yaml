@@ -52,7 +52,7 @@
 
               You can define multiple recipients like this: daemon.notice@loghost:514/netdata daemon.notice@loghost2:514/netdata.
               All roles will default to this variable if left unconfigured.
-          - name: 'SEND_SYSLOG '
+          - name: 'SEND_SYSLOG'
             default_value: ''
             description: "Set SEND_SYSLOG to YES, make sure you have everything else configured before turning this on."
             required: true

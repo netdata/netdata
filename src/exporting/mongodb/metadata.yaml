@@ -56,6 +56,10 @@ setup:
             destination = [ffff:...:0001]:2003 10.11.12.1:2003
             ```
             When multiple servers are defined, Netdata will try the next one when the previous one fails.
+        - name: 'collection'
+          default_value: ''
+          description: 'The name of the MongoDB collection to write the metrics to.'
+          required: true
         - name: 'username'
           default_value: 'my_username'
           description: 'Username for HTTP authentication'
