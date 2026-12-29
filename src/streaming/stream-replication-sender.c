@@ -28,7 +28,12 @@
 #define WORKER_JOB_CUSTOM_METRIC_SENDER_FULL            17
 
 #define ITERATIONS_IDLE_WITHOUT_PENDING_TO_RUN_SENDER_VERIFICATION 30
-#define SECONDS_TO_RESET_POINT_IN_TIME 10
+
+// requests are served in the order they arrive, in slots of this duration
+#define REPLICATION_ARRIVAL_SLOT_SECONDS 30
+
+// requests without data go first, but after this many in a row, a request with data is served
+#define REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW 10
 
 static struct replication_query_statistics replication_queries = {
         .spinlock = SPINLOCK_INITIALIZER,
@@ -758,10 +763,11 @@ bool replication_response_execute_finalize_and_send(struct replication_query *q,
 struct replication_request {
     struct sender_state *sender;        // the sender we should put the reply at
     STRING *chart_id;                   // the chart of the request
-    time_t after;                       // the start time of the query (maybe zero) key for sorting (JudyL)
+    time_t after;                       // the start time of the query (maybe zero) - part of the sorting key
     time_t before;                      // the end time of the query (maybe zero)
 
     usec_t sender_circular_buffer_last_flush_ut;        // the timestamp of the sender, at the time we indexed this request
+    Word_t arrival_slot;                // when the request was received - it does not change while the request waits
     Word_t unique_id;                   // auto-increment, later requests have bigger
 
     bool start_streaming;               // true, when the parent wants to send the rest of the data (before is overwritten) and enable normal streaming
@@ -777,7 +783,9 @@ struct replication_request {
 };
 
 // replication sort entry in JudyL array
-// used for sorting all requests, across all nodes
+// used for sorting all requests, across all nodes, by arrival slot, then 'after', then unique id:
+//  - the arrival slot limits how long a request can be overtaken by the ones that come after it
+//  - 'after' keeps together the queries that are likely to load the same extents
 struct replication_sort_entry {
     struct replication_request *rq;
 
@@ -799,12 +807,12 @@ static struct replication_thread {
         size_t pending_no_room;         // number of requests skipped, because the sender has no room for responses
         size_t senders_full;             // number of times a sender reset our last position in the queue
         size_t sender_resets;           // number of times a sender reset our last position in the queue
-        time_t first_time_t;            // the minimum 'after' we encountered
 
         struct {
-            Word_t after;
-            Word_t unique_id;
-            Pvoid_t JudyL_array;
+            Pvoid_t with_data;          // arrival slot -> after -> unique id -> replication_sort_entry
+            Pvoid_t empty;              // the same, for requests with after = 0: there is no data to send, but
+                                        // the chart is not streamed until they are answered
+            size_t empty_in_a_row;      // number of empty requests served since the last one with data
         } queue;
 
     } unsafe;                           // protected from replication_recursive_lock()
@@ -817,7 +825,6 @@ static struct replication_thread {
         size_t error_not_found;         // the number of replication requests ignored because the chart was not found
         size_t error_duplicate;         // the number of replication requests found duplicate (same chart)
         size_t error_flushed;           // the number of replication requests deleted due to disconnections
-        size_t latest_first_time;       // the 'after' timestamp of the last request we executed
         int64_t memory;                 // the total memory allocated by replication
     } atomic;                           // access should be with atomic operations
 
@@ -846,18 +853,15 @@ static struct replication_thread {
                 .sender_resets = 0,
                 .senders_full = 0,
 
-                .first_time_t = 0,
-
                 .queue = {
-                        .after = 0,
-                        .unique_id = 0,
-                        .JudyL_array = NULL,
+                        .with_data = NULL,
+                        .empty = NULL,
+                        .empty_in_a_row = 0,
                 },
         },
         .atomic = {
                 .unique_id = 0,
                 .executed = 0,
-                .latest_first_time = 0,
                 .memory = 0,
         },
         .main_thread = {
@@ -870,9 +874,6 @@ static struct replication_thread {
 int64_t replication_sender_allocated_memory(void) {
     return __atomic_load_n(&replication_globals.atomic.memory, __ATOMIC_RELAXED);
 }
-
-#define replication_set_latest_first_time(t) __atomic_store_n(&replication_globals.atomic.latest_first_time, t, __ATOMIC_RELAXED)
-#define replication_get_latest_first_time() __atomic_load_n(&replication_globals.atomic.latest_first_time, __ATOMIC_RELAXED)
 
 static inline bool replication_recursive_lock_mode(char mode) {
     static __thread int recursions = 0;
@@ -909,13 +910,6 @@ static inline bool replication_recursive_lock_mode(char mode) {
         fatal("REPLICATION: reached %s, but replication is not locked by this thread.", __FUNCTION__); \
 } while(0)
 
-void replication_set_next_point_in_time(time_t after, size_t unique_id) {
-    replication_recursive_lock();
-    replication_globals.unsafe.queue.after = after;
-    replication_globals.unsafe.queue.unique_id = unique_id;
-    replication_recursive_unlock();
-}
-
 // ----------------------------------------------------------------------------
 // replication sort entry management
 
@@ -942,6 +936,24 @@ static void replication_sort_entry_destroy(struct replication_sort_entry *rse) {
     __atomic_sub_fetch(&replication_globals.atomic.memory, sizeof(struct replication_sort_entry), __ATOMIC_RELAXED);
 }
 
+// the position of an entry in the queue
+struct replication_queue_position {
+    Pvoid_t *slots;                     // the root: arrival slot -> afters
+    Pvoid_t *afters;                    // in slots: after -> ids
+    Pvoid_t *ids;                       // in afters: unique id -> replication_sort_entry
+};
+
+static inline Pvoid_t *replication_queue_of_request(struct replication_request *rq) {
+    return rq->after ? &replication_globals.unsafe.queue.with_data : &replication_globals.unsafe.queue.empty;
+}
+
+static inline Pvoid_t *replication_queue_insert_unsafe(Pvoid_t *judy, Word_t key) {
+    Pvoid_t *value = JudyLIns(judy, key, PJE0);
+    if(unlikely(!value || value == PJERR))
+        fatal("REPLICATION: corrupted queue judyL");
+    return value;
+}
+
 static void replication_sort_entry_add(struct replication_request *rq) {
     if(unlikely(stream_sender_replication_buffer_full_get(rq->sender))) {
         rq->indexed_in_judy = false;
@@ -963,48 +975,26 @@ static void replication_sort_entry_add(struct replication_request *rq) {
     if(decrement_no_room)
         replication_globals.unsafe.pending_no_room--;
 
-//    if(rq->after < (time_t)replication_globals.protected.queue.after &&
-//        rq->sender->buffer_used_percentage <= MAX_SENDER_BUFFER_PERCENTAGE_ALLOWED &&
-//       !replication_globals.protected.skipped_no_room_since_last_reset) {
-//
-//        // make it find this request first
-//        replication_set_next_point_in_time(rq->after, rq->unique_id);
-//    }
-
     replication_globals.unsafe.added++;
     replication_globals.unsafe.pending++;
 
-    Pvoid_t *inner_judy_ptr;
-
     JudyAllocThreadPulseReset();
 
-    // find the outer judy entry, using after as key
-    inner_judy_ptr = JudyLIns(&replication_globals.unsafe.queue.JudyL_array, (Word_t) rq->after, PJE0);
-    if(unlikely(!inner_judy_ptr || inner_judy_ptr == PJERR))
-        fatal("REPLICATION: corrupted outer judyL");
+    Pvoid_t *afters = replication_queue_insert_unsafe(replication_queue_of_request(rq), rq->arrival_slot);
+    Pvoid_t *ids = replication_queue_insert_unsafe(afters, (Word_t)rq->after);
+    *replication_queue_insert_unsafe(ids, rq->unique_id) = rse;
 
-    // add it to the inner judy, using unique_id as key
-    Pvoid_t *item = JudyLIns(inner_judy_ptr, rq->unique_id, PJE0);
-    if(unlikely(!item || item == PJERR))
-        fatal("REPLICATION: corrupted inner judyL");
-
-    *item = rse;
     rq->indexed_in_judy = true;
     rq->not_indexed_buffer_full = false;
     rq->not_indexed_preprocessing = false;
-
-    if(!replication_globals.unsafe.first_time_t || rq->after < replication_globals.unsafe.first_time_t)
-        replication_globals.unsafe.first_time_t = rq->after;
 
     replication_recursive_unlock();
 
     __atomic_add_fetch(&replication_globals.atomic.memory, JudyAllocThreadPulseGetAndReset(), __ATOMIC_RELAXED);
 }
 
-static bool replication_sort_entry_unlink_and_free_unsafe(struct replication_sort_entry *rse, Pvoid_t **inner_judy_ppptr, bool preprocessing) {
+static void replication_sort_entry_unlink_and_free_unsafe(struct replication_sort_entry *rse, struct replication_queue_position *pos, bool preprocessing) {
     fatal_when_replication_is_not_locked_for_me();
-
-    bool inner_judy_deleted = false;
 
     replication_globals.unsafe.removed++;
     replication_globals.unsafe.pending--;
@@ -1016,41 +1006,37 @@ static bool replication_sort_entry_unlink_and_free_unsafe(struct replication_sor
 
     JudyAllocThreadPulseReset();
 
-    // delete it from the inner judy
-    JudyLDel(*inner_judy_ppptr, rse->rq->unique_id, PJE0);
-
-    // if no items left, delete it from the outer judy
-    if(**inner_judy_ppptr == NULL) {
-        JudyLDel(&replication_globals.unsafe.queue.JudyL_array, rse->rq->after, PJE0);
-        inner_judy_deleted = true;
+    // delete it, together with the levels it leaves empty
+    JudyLDel(pos->ids, rse->rq->unique_id, PJE0);
+    if(!*pos->ids) {
+        JudyLDel(pos->afters, (Word_t)rse->rq->after, PJE0);
+        if(!*pos->afters)
+            JudyLDel(pos->slots, rse->rq->arrival_slot, PJE0);
     }
 
     // free memory
     replication_sort_entry_destroy(rse);
 
     __atomic_add_fetch(&replication_globals.atomic.memory, JudyAllocThreadPulseGetAndReset(), __ATOMIC_RELAXED);
-
-    return inner_judy_deleted;
 }
 
 static void replication_sort_entry_del(struct replication_request *rq, bool buffer_full) {
-    Pvoid_t *inner_judy_pptr;
     struct replication_sort_entry *rse_to_delete = NULL;
 
     replication_recursive_lock();
     if(rq->indexed_in_judy) {
 
-        inner_judy_pptr = JudyLGet(replication_globals.unsafe.queue.JudyL_array, rq->after, PJE0);
-        if (inner_judy_pptr) {
-            Pvoid_t *our_item_pptr = JudyLGet(*inner_judy_pptr, rq->unique_id, PJE0);
-            if (our_item_pptr) {
-                rse_to_delete = *our_item_pptr;
-                replication_sort_entry_unlink_and_free_unsafe(rse_to_delete, &inner_judy_pptr, false);
+        struct replication_queue_position pos = { .slots = replication_queue_of_request(rq) };
+        pos.afters = JudyLGet(*pos.slots, rq->arrival_slot, PJE0);
+        pos.ids = pos.afters ? JudyLGet(*pos.afters, (Word_t)rq->after, PJE0) : NULL;
+        Pvoid_t *our_item_pptr = pos.ids ? JudyLGet(*pos.ids, rq->unique_id, PJE0) : NULL;
+        if (our_item_pptr) {
+            rse_to_delete = *our_item_pptr;
+            replication_sort_entry_unlink_and_free_unsafe(rse_to_delete, &pos, false);
 
-                if(buffer_full) {
-                    replication_globals.unsafe.pending_no_room++;
-                    rq->not_indexed_buffer_full = true;
-                }
+            if(buffer_full) {
+                replication_globals.unsafe.pending_no_room++;
+                rq->not_indexed_buffer_full = true;
             }
         }
 
@@ -1063,62 +1049,41 @@ static void replication_sort_entry_del(struct replication_request *rq, bool buff
     replication_recursive_unlock();
 }
 
+// the queue to serve next: requests without data go first, but not without a limit
+static inline Pvoid_t *replication_queue_next_unsafe(void) {
+    Pvoid_t *with_data = &replication_globals.unsafe.queue.with_data;
+    Pvoid_t *empty = &replication_globals.unsafe.queue.empty;
+
+    if(*empty && (!*with_data ||
+        replication_globals.unsafe.queue.empty_in_a_row < REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW)) {
+        replication_globals.unsafe.queue.empty_in_a_row++;
+        return empty;
+    }
+
+    replication_globals.unsafe.queue.empty_in_a_row = 0;
+    return with_data;
+}
+
 ALWAYS_INLINE_HOT
 static struct replication_request replication_request_get_first_available() {
-    Pvoid_t *inner_judy_pptr;
+    struct replication_request rq_to_return = (struct replication_request){ .found = false };
 
     replication_recursive_lock();
 
-    struct replication_request rq_to_return = (struct replication_request){ .found = false };
+    struct replication_queue_position pos = { .slots = replication_queue_next_unsafe() };
+    if(*pos.slots) {
+        // levels that become empty are deleted, so the first entry of each level always leads to a request
+        Word_t slot = 0, after = 0, unique_id = 0;
+        pos.afters = JudyLFirst(*pos.slots, &slot, PJE0);
+        pos.ids = JudyLFirst(*pos.afters, &after, PJE0);
+        struct replication_sort_entry *rse = *JudyLFirst(*pos.ids, &unique_id, PJE0);
 
-    if(unlikely(!replication_globals.unsafe.queue.after || !replication_globals.unsafe.queue.unique_id)) {
-        replication_globals.unsafe.queue.after = 0;
-        replication_globals.unsafe.queue.unique_id = 0;
-    }
+        // copy the request to return it
+        rq_to_return = *rse->rq;
+        rq_to_return.chart_id = string_dup(rq_to_return.chart_id);
+        rq_to_return.found = true;
 
-    Word_t started_after = replication_globals.unsafe.queue.after;
-
-    size_t round = 0;
-    while(!rq_to_return.found) {
-        round++;
-
-        if(round > 2)
-            break;
-
-        if(round == 2) {
-            if(started_after == 0)
-                break;
-
-            replication_globals.unsafe.queue.after = 0;
-            replication_globals.unsafe.queue.unique_id = 0;
-        }
-
-        bool find_same_after = true;
-        while (!rq_to_return.found && (inner_judy_pptr = JudyLFirstThenNext(replication_globals.unsafe.queue.JudyL_array, &replication_globals.unsafe.queue.after, &find_same_after))) {
-            Pvoid_t *our_item_pptr;
-
-            if(unlikely(round == 2 && replication_globals.unsafe.queue.after > started_after))
-                break;
-
-            while (!rq_to_return.found && (our_item_pptr = JudyLNext(*inner_judy_pptr, &replication_globals.unsafe.queue.unique_id, PJE0))) {
-                struct replication_sort_entry *rse = *our_item_pptr;
-                struct replication_request *rq = rse->rq;
-
-                // copy the request to return it
-                rq_to_return = *rq;
-                rq_to_return.chart_id = string_dup(rq_to_return.chart_id);
-
-                // set the return result to found
-                rq_to_return.found = true;
-
-                if (replication_sort_entry_unlink_and_free_unsafe(rse, &inner_judy_pptr, true))
-                    // we removed the item from the outer JudyL
-                    break;
-            }
-
-            // prepare for the next iteration on the outer loop
-            replication_globals.unsafe.queue.unique_id = 0;
-        }
+        replication_sort_entry_unlink_and_free_unsafe(rse, &pos, true);
     }
 
     replication_recursive_unlock();
@@ -1166,6 +1131,7 @@ static bool replication_request_conflict_callback(const DICTIONARY_ITEM *item __
                 (unsigned long long)rq->after, (unsigned long long)rq->before, rq->start_streaming ? "true" : "false",
                 (unsigned long long)rq_new->after, (unsigned long long)rq_new->before, rq_new->start_streaming ? "true" : "false");
 
+        // it keeps its arrival slot, so that duplicates do not make it wait more
         rq->after = rq_new->after;
         rq->before = rq_new->before;
         rq->start_streaming = rq_new->start_streaming;
@@ -1301,7 +1267,7 @@ cleanup:
 // ----------------------------------------------------------------------------
 // public API
 
-void replication_sender_request_add(struct sender_state *sender, const char *chart_id, time_t after, time_t before, bool start_streaming) {
+static void replication_sender_request_add_to_slot(struct sender_state *sender, const char *chart_id, time_t after, time_t before, bool start_streaming, Word_t arrival_slot) {
     struct replication_request rq = {
             .sender = sender,
             .chart_id = string_strdupz(chart_id),
@@ -1309,6 +1275,7 @@ void replication_sender_request_add(struct sender_state *sender, const char *cha
             .before = before,
             .start_streaming = start_streaming,
             .sender_circular_buffer_last_flush_ut = stream_circular_buffer_last_flush_ut(sender->scb),
+            .arrival_slot = arrival_slot,
             .indexed_in_judy = false,
             .not_indexed_buffer_full = false,
             .not_indexed_preprocessing = false,
@@ -1319,6 +1286,11 @@ void replication_sender_request_add(struct sender_state *sender, const char *cha
 
     dictionary_set(sender->replication.requests, chart_id, &rq, sizeof(struct replication_request));
     __atomic_add_fetch(&replication_globals.atomic.received, 1, __ATOMIC_RELAXED);
+}
+
+void replication_sender_request_add(struct sender_state *sender, const char *chart_id, time_t after, time_t before, bool start_streaming) {
+    Word_t arrival_slot = (Word_t)(now_monotonic_sec() / REPLICATION_ARRIVAL_SLOT_SECONDS);
+    replication_sender_request_add_to_slot(sender, chart_id, after, before, start_streaming, arrival_slot);
 }
 
 void replication_sender_delete_pending_requests(struct sender_state *sender) {
@@ -1378,7 +1350,6 @@ void replication_sender_recalculate_buffer_used_ratio_unsafe(struct sender_state
         replication_recursive_lock();
         replication_globals.unsafe.senders_full--;
         replication_globals.unsafe.sender_resets++;
-        // replication_set_next_point_in_time(0, 0);
         replication_recursive_unlock();
     }
 }
@@ -1697,8 +1668,6 @@ static int replication_pipeline_execute_next(void) {
         return REQUEST_QUEUE_EMPTY;
     }
 
-    replication_set_latest_first_time(rq->after);
-
     bool chart_found = replication_execute_request(rq, true);
     replication_pipeline_slot_release(rq);
 
@@ -1804,9 +1773,9 @@ void *replication_thread_main(void *ptr) {
     long run_verification_countdown = LONG_MAX; // LONG_MAX to prevent an initial verification when no replication ever took place
     bool slow = true; // control the time we sleep - it has to start with true!
     usec_t last_now_mono_ut = now_monotonic_usec();
-    time_t replication_reset_next_point_in_time_countdown = SECONDS_TO_RESET_POINT_IN_TIME; // restart from the beginning every 10 seconds
 
     size_t last_executed = 0;
+    size_t executed_when_idle = 0; // the requests executed before the current replication started
     size_t last_sender_resets = 0;
 
     while(service_running(SERVICE_REPLICATION)) {
@@ -1833,18 +1802,10 @@ void *replication_thread_main(void *ptr) {
                 slow = false;
             }
 
-            if(replication_reset_next_point_in_time_countdown-- == 0) {
-                // once per second, make it scan all the pending requests next time
-                replication_set_next_point_in_time(0, 0);
-//                replication_globals.protected.skipped_no_room_since_last_reset = 0;
-                replication_reset_next_point_in_time_countdown = SECONDS_TO_RESET_POINT_IN_TIME;
-            }
-
             if(--run_verification_countdown == 0) {
                 if (!replication_globals.unsafe.pending && !replication_globals.unsafe.pending_no_room) {
                     // reset the statistics about completion percentage
-                    replication_globals.unsafe.first_time_t = 0;
-                    replication_set_latest_first_time(0);
+                    executed_when_idle = current_executed;
 
                     verify_all_hosts_charts_are_streaming_now();
 
@@ -1855,25 +1816,11 @@ void *replication_thread_main(void *ptr) {
                     run_verification_countdown = ITERATIONS_IDLE_WITHOUT_PENDING_TO_RUN_SENDER_VERIFICATION;
             }
 
-            time_t current_s = replication_get_latest_first_time();
-            if(current_s && replication_globals.unsafe.pending) {
-                // completion percentage statistics
-                time_t now_s = now_realtime_sec();
-                if(current_s > now_s)
-                    current_s = now_s;
-
-                time_t started_s = replication_globals.unsafe.first_time_t;
-                if(current_s < started_s)
-                    replication_globals.unsafe.first_time_t = started_s = current_s;
-
-                time_t total = now_s - started_s;
-                time_t done = current_s - started_s;
-
-                worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, total == 0 ? 0.0 :
-                                  (NETDATA_DOUBLE) done * 100.0 / (NETDATA_DOUBLE) total);
-            }
-            else
-                worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, 100.0);
+            // completion percentage statistics
+            size_t done = current_executed - executed_when_idle;
+            size_t waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room;
+            worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, waiting ?
+                              (NETDATA_DOUBLE)done * 100.0 / (NETDATA_DOUBLE)(done + waiting) : 100.0);
 
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_PENDING_REQUESTS, (NETDATA_DOUBLE)replication_globals.unsafe.pending);
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_ADDED, (NETDATA_DOUBLE)replication_globals.unsafe.added);
@@ -1924,11 +1871,6 @@ void *replication_thread_main(void *ptr) {
 
             worker_is_idle();
             sleep_usec(timeout);
-
-            // make it scan all the pending requests next time
-            replication_set_next_point_in_time(0, 0);
-            replication_reset_next_point_in_time_countdown = SECONDS_TO_RESET_POINT_IN_TIME;
-
             continue;
         }
     }
@@ -2008,6 +1950,146 @@ static int replication_unittest_check(struct sender_state *s, const char *name, 
     return errors;
 }
 
+// ----------------------------------------------------------------------------
+// unittest: the order requests are served
+
+static void replication_unittest_queue_add(struct sender_state *s, const char *chart_id, time_t after, Word_t arrival_slot) {
+    replication_sender_request_add_to_slot(s, chart_id, after, after + 1, true, arrival_slot);
+}
+
+// take the next request from the queue, as a worker does, and check it is the expected one
+static int replication_unittest_queue_expect(struct sender_state *s, const char *name, const char *expected) {
+    struct replication_request rq = replication_request_get_first_available();
+    const char *got = rq.found ? string2str(rq.chart_id) : "nothing";
+
+    int errors = strcmp(got, expected) != 0;
+    if(errors)
+        fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, expected %s, got %s\n", name, expected, got);
+
+    if(rq.found) {
+        dictionary_del(s->replication.requests, string2str(rq.chart_id));
+        string_freez(rq.chart_id);
+    }
+
+    return errors;
+}
+
+// add a new request before each pick, and check the waiting one is served after exactly 'overtaken' others
+static int replication_unittest_queue_overtaken(struct sender_state *s, const char *name, time_t after, size_t overtaken) {
+    for(size_t i = 0; i < 1000; i++) {
+        char chart_id[64];
+        snprintfz(chart_id, sizeof(chart_id), "newer.%zu", i);
+        replication_unittest_queue_add(s, chart_id, after, 2 + i / 100);
+
+        struct replication_request rq = replication_request_get_first_available();
+        if(!rq.found) {
+            fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, no request found\n", name);
+            return 1;
+        }
+
+        bool is_waiting = strcmp(string2str(rq.chart_id), "waiting") == 0;
+        dictionary_del(s->replication.requests, string2str(rq.chart_id));
+        string_freez(rq.chart_id);
+
+        if(is_waiting) {
+            if(i == overtaken)
+                return 0;
+
+            fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, served after %zu newer requests, expected %zu\n",
+                    name, i, overtaken);
+            return 1;
+        }
+    }
+
+    fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, the request starves\n", name);
+    return 1;
+}
+
+// fill or drain the sender buffer, to park or release its requests
+static void replication_unittest_sender_buffer(struct sender_state *s, bool fill) {
+    if(fill) {
+        size_t size = stream_circular_buffer_get_max_size(s->scb) * 6 / 10;
+        char *data = callocz(1, size);
+        stream_circular_buffer_add_unsafe(s->scb, data, size, size, STREAM_TRAFFIC_TYPE_REPLICATION, true);
+        freez(data);
+    }
+    else {
+        char *chunk;
+        size_t bytes;
+        while((bytes = stream_circular_buffer_get_unsafe(s->scb, &chunk)))
+            stream_circular_buffer_del_unsafe(s->scb, bytes, now_monotonic_usec());
+    }
+
+    replication_sender_recalculate_buffer_used_ratio_unsafe(s);
+}
+
+static int replication_unittest_queue_order(struct sender_state *s) {
+    int errors = 0;
+    const char *name;
+
+    name = "order in a slot";
+    replication_unittest_queue_add(s, "c", 300, 1);
+    replication_unittest_queue_add(s, "a", 100, 1);
+    replication_unittest_queue_add(s, "b1", 200, 1);
+    replication_unittest_queue_add(s, "b2", 200, 1);
+    errors += replication_unittest_queue_expect(s, name, "a");
+    errors += replication_unittest_queue_expect(s, name, "b1");
+    errors += replication_unittest_queue_expect(s, name, "b2");
+    errors += replication_unittest_queue_expect(s, name, "c");
+    errors += replication_unittest_queue_expect(s, name, "nothing");
+
+    // the newest 'after', while requests for older data keep coming in later slots
+    replication_unittest_queue_add(s, "waiting", 1000000, 1);
+    errors += replication_unittest_queue_overtaken(s, "older data requested later", 100, 0);
+    replication_sender_delete_pending_requests(s);
+
+    // empty requests go first, but not forever
+    replication_globals.unsafe.queue.empty_in_a_row = 0;
+    replication_unittest_queue_add(s, "waiting", 1000000, 1);
+    errors += replication_unittest_queue_overtaken(s, "empty requests", 0, REPLICATION_MAX_EMPTY_REQUESTS_IN_A_ROW);
+    replication_sender_delete_pending_requests(s);
+
+    // each answer makes the parent ask for the next part of the chart: this is a new request
+    name = "next request of the same chart";
+    replication_unittest_queue_add(s, "x", 100, 1);
+    replication_unittest_queue_add(s, "y", 500, 2);
+    errors += replication_unittest_queue_expect(s, name, "x");
+    replication_unittest_queue_add(s, "x", 200, 3);
+    errors += replication_unittest_queue_expect(s, name, "y");
+    errors += replication_unittest_queue_expect(s, name, "x");
+
+    // parked requests keep their slot, even when a duplicate changes them
+    name = "full sender buffer";
+    replication_globals.unsafe.queue.empty_in_a_row = 0;
+    replication_unittest_queue_add(s, "same", 900, 1);
+    replication_unittest_queue_add(s, "to-empty", 800, 1);
+    replication_unittest_queue_add(s, "to-data", 0, 1);
+    replication_unittest_sender_buffer(s, true);
+    errors += replication_unittest_queue_expect(s, name, "nothing");
+    replication_unittest_queue_add(s, "to-empty", 0, 5);
+    replication_unittest_queue_add(s, "to-data", 700, 5);
+    replication_unittest_queue_add(s, "later", 100, 2);
+    replication_unittest_queue_add(s, "later-empty", 0, 2);
+    replication_unittest_sender_buffer(s, false);
+    errors += replication_unittest_queue_expect(s, name, "to-empty");
+    errors += replication_unittest_queue_expect(s, name, "later-empty");
+    errors += replication_unittest_queue_expect(s, name, "to-data");
+    errors += replication_unittest_queue_expect(s, name, "same");
+    errors += replication_unittest_queue_expect(s, name, "later");
+    errors += replication_unittest_queue_expect(s, name, "nothing");
+
+    if(replication_globals.unsafe.pending || replication_globals.unsafe.pending_no_room ||
+        replication_globals.unsafe.queue.with_data || replication_globals.unsafe.queue.empty) {
+        fprintf(stderr, "REPLICATION UNITTEST: queue order: FAILED, the queue is not empty at the end\n");
+        errors++;
+    }
+
+    if(!errors)
+        fprintf(stderr, "REPLICATION UNITTEST: queue order: OK\n");
+
+    return errors;
+}
+
 int replication_sender_unittest(void) {
     int errors = 0;
 
@@ -2019,6 +2101,8 @@ int replication_sender_unittest(void) {
 
     struct sender_state *s = callocz(1, sizeof(*s));
     s->scb = stream_circular_buffer_create();
+    s->host = callocz(1, sizeof(*s->host)); // only its hostname is used, for logging
+    s->host->hostname = string_strdupz("replication-unittest");
     replication_sender_init(s);
 
     size_t baseline, removed;
@@ -2069,8 +2153,12 @@ int replication_sender_unittest(void) {
     replication_pipeline_cancel_and_cleanup();
     errors += replication_unittest_check(s, "discard on worker exit", baseline, removed);
 
+    errors += replication_unittest_queue_order(s);
+
     replication_sender_cleanup(s);
     stream_circular_buffer_destroy(s->scb);
+    string_freez(s->host->hostname);
+    freez(s->host);
     freez(s);
 
     stream_send.replication.prefetch = old_prefetch;
