@@ -10,8 +10,7 @@ import (
 
 func TestLaunchInstructions(t *testing.T) {
 	const directory = "/usr/share/netdata/java"
-	const script = "if [ -r " + directory + "/netdata-java-start.jar ]; " +
-		"then export JDK_JAVA_OPTIONS=-javaagent:" + directory + "/netdata-java-start.jar; fi"
+	const option = "$(f=" + directory + "/netdata-java-start.jar; [ -r $f ] && echo -javaagent:$f) "
 	for unit, want := range map[string]string{
 		"orders.service":       "Run systemctl edit orders.service, add ",
 		"orders@.service":      "Run systemctl edit orders@.service, add ",
@@ -25,9 +24,11 @@ func TestLaunchInstructions(t *testing.T) {
 	}
 	for unit, shared := range map[string]bool{"": false, "supervisor.service": true} {
 		got := launchInstructions(unit, shared)
-		assert.Contains(t, got, script)
-		assert.Contains(t, got, "If the application does not start then, remove the line.")
+		assert.Contains(t, got, "in front of -jar, and restart it: "+option)
+		assert.Contains(t, got, "This works only in a shell script.")
+		assert.Contains(t, got, "If the application does not start then, remove the option.")
 		assert.NotContains(t, got, "systemctl")
+		assert.NotContains(t, got, "JDK_JAVA_OPTIONS", "other programs would inherit a variable")
 		if shared {
 			assert.Contains(t, got, unit+" also runs other Java programs")
 		}

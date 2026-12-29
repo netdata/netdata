@@ -301,6 +301,7 @@ func TestStateOfAJVM(t *testing.T) {
 func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 	const other = fakeproc.PID + 1
 	replica := fakeproc.JVM(other, fakehost.Account, fakehost.JAR)
+	third := fakeproc.JVM(other+1, fakehost.Account, fakehost.JAR)
 	outcome := func(status string) func(*fakehost.Host, *Registration) {
 		return func(_ *fakehost.Host, reg *Registration) { reg.tried[replica.ID] = protocol.Result{Status: status} }
 	}
@@ -330,14 +331,30 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 		},
 		"replica before its check": {
 			other:  replica,
-			status: statusChecking, detail: detailCheckingOthers,
+			status: statusChecking, detail: otherUnchecked(other),
 		},
 		"replica that has just started": {
 			other: replica,
 			change: func(f *fakehost.Host, _ *Registration) {
 				f.Proc.WriteOf(other, "stat", fakeproc.Stat("java", "S", replica.StartTime+1))
 			},
-			status: statusChecking, detail: detailCheckingOthers,
+			status: statusChecking, detail: otherUnchecked(other),
+		},
+		"replica before its check and refused replica": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				f.Proc.Add(third)
+				reg.tried[third.ID] = protocol.Result{Status: protocol.Blocked}
+			},
+			status: protocol.Blocked, detail: otherRefused(third.PID),
+		},
+		"refused replica and replica before its check": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				f.Proc.Add(third)
+				outcome(protocol.Blocked)(f, reg)
+			},
+			status: protocol.Blocked, detail: otherRefused(other),
 		},
 		"unsupported replica": {
 			other: replica,
@@ -371,6 +388,15 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 		},
 		"other application in the unit": {
 			other: neighbor, change: sameUnit,
+			status: statusRestart, detail: launchInstructions("checkout.service", true),
+		},
+		"refused replica and other application in the unit": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				outcome(protocol.Blocked)(f, reg)
+				f.Proc.Add(fakeproc.JVM(third.PID, neighbor.UID, neighbor.JAR))
+				f.Proc.WriteOf(third.PID, "cgroup", "0::/system.slice/checkout.service\n")
+			},
 			status: statusRestart, detail: launchInstructions("checkout.service", true),
 		},
 		"program without -jar in the unit": {
@@ -411,20 +437,24 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 		})
 	}
 
-	// Without a unit, only the application counts.
-	t.Run("two applications outside services", func(t *testing.T) {
-		f, h := newHost(t)
-		f.Proc.AddAccount(fakehost.Account, "shop")
-		f.Proc.AddAccount(neighbor.UID, "shop2")
-		f.Proc.Add(neighbor)
-		f.Proc.WriteOf(f.JVM.PID, "cgroup", noService)
-		f.Proc.WriteOf(other, "cgroup", noService)
-		app := checkout
-		app.Service, app.Account = "", "shop"
-		enroll(h, app, LoadStartup).tried[f.JVM.ID] = protocol.Result{Status: protocol.Ready}
-		h.refresh(t.Context())
-		require.Equal(t, launchInstructions("", false), applications(t, h)[0].Detail)
-	})
+	// The option in one java command reaches no other JVM.
+	for name, second := range map[string]jvm.Process{"refused script": replica, "other application": neighbor} {
+		t.Run("outside services, "+name, func(t *testing.T) {
+			f, h := newHost(t)
+			f.Proc.AddAccount(fakehost.Account, "shop")
+			f.Proc.AddAccount(neighbor.UID, "shop2")
+			f.Proc.Add(second)
+			f.Proc.WriteOf(f.JVM.PID, "cgroup", noService)
+			f.Proc.WriteOf(other, "cgroup", noService)
+			app := checkout
+			app.Service, app.Account = "", "shop"
+			reg := enroll(h, app, LoadStartup)
+			reg.tried[f.JVM.ID] = protocol.Result{Status: protocol.Ready}
+			reg.tried[replica.ID] = protocol.Result{Status: protocol.Blocked}
+			h.refresh(t.Context())
+			require.Equal(t, launchInstructions("", false), applications(t, h)[0].Detail)
+		})
+	}
 }
 
 // A JVM exports before the helper answers, and also while the list misses it.

@@ -11,22 +11,20 @@ import (
 )
 
 // launchInstructions tells how to add the launch option. Netdata never does that
-// itself. The unit is empty outside a systemd service. The option reaches every java
-// command of a unit, so a unit that also runs other applications does not get it.
+// itself. The unit is empty outside a systemd service. The lines for a unit reach
+// every java command of it, so a unit that also runs other applications gets none.
 func launchInstructions(unit string, shared bool) string {
 	const intro = "The application can load the agent when it starts. "
 	switch {
 	case unit == "":
-		return intro + "Add this line to the script that starts it, in front of the java command, and restart it: " +
-			scriptLine() + " " + wayBack("application", "line")
+		return intro + commandInstructions()
 	case shared:
 		return intro + fmt.Sprintf("But %s also runs other Java programs, which might not start with the launch option, "+
-			"so do not add it to the service. Add this line to a script that starts only this application, "+
-			"in front of the java command, and restart it: %s %s", unit, scriptLine(), wayBack("application", "line"))
+			"so do not add it to the service. ", unit) + commandInstructions()
 	default:
 		return intro + fmt.Sprintf("Run systemctl edit %s, add the two lines [Service] and EnvironmentFile=-%s, "+
 			"and restart the service. The lines reach every java command of the service, "+
-			"also those that do not run now, such as in ExecStartPre=. %s "+
+			"even those that are not running now, such as in ExecStartPre=. %s "+
 			"If this text comes again after the restart, the lines do not reach the application, "+
 			"for example because sudo starts it. Then add the option to its java command, "+
 			"as the documentation of java.plugin describes.",
@@ -34,9 +32,14 @@ func launchInstructions(unit string, shared bool) string {
 	}
 }
 
-// scriptLine sets the option only while the launcher exists.
-func scriptLine() string {
-	return fmt.Sprintf("if [ -r %[1]s ]; then export JDK_JAVA_OPTIONS=-javaagent:%[1]s; fi", jvm.BundledLauncher())
+// commandInstructions puts the option into one java command. Every program that the
+// script or the application starts would inherit a variable. The option is there only
+// while the launcher exists.
+func commandInstructions() string {
+	return fmt.Sprintf("In the script that starts it, add this to the java command in front of -jar, and restart it: "+
+		"$(f=%s; [ -r $f ] && echo -javaagent:$f) "+
+		"This works only in a shell script. If another program starts java directly, such as supervisord, "+
+		"let it start a script instead. %s", jvm.BundledLauncher(), wayBack("application", "option"))
 }
 
 // wayBack tells when to remove the option. Netdata cannot see every reason.
@@ -50,6 +53,12 @@ func wayBack(what, lines string) string {
 func otherRefused(pid int) string {
 	return fmt.Sprintf("This JVM could start with the launch option, but the process %d of the same application might not, "+
 		"and the option can reach both. The details of that process tell what to change first.", pid)
+}
+
+func otherUnchecked(pid int) string {
+	return fmt.Sprintf("This JVM could start with the launch option. Netdata also has to check the process %d of the same "+
+		"application, because the option would reach both. It does so when a JVM has been running for 10 seconds. "+
+		"If this text stays, find out why the application keeps starting new processes.", pid)
 }
 
 func otherLoaded(pid int) string {
