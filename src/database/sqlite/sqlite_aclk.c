@@ -26,13 +26,27 @@ static void create_node_instance_result_job(const char *machine_guid, const char
         return;
     }
 
+    // Pin the host for the whole job (see metadata_lifetime_lock): schedule_node_state_update() queues its pointer, and
+    // a removal waits only for what was queued before it.
+    rrd_rdlock();
     RRDHOST *host = rrdhost_find_by_guid(machine_guid);
+    bool pinned = host && rrdhost_pin_try(host);
+    rrd_rdunlock();
+
     if (unlikely(!host)) {
         netdata_log_error("Cannot find machine_guid provided by CreateNodeInstanceResult");
         return;
     }
-    sql_update_node_id(&host_uuid, &node_uuid);
+
+    // Being removed: the removal clears the node_id in the database, so it MUST NOT be stored after that.
+    if (unlikely(!pinned)) {
+        nd_log_daemon(NDLP_INFO, "Ignoring CreateNodeInstanceResult for %s: the node is being removed", machine_guid);
+        return;
+    }
+
+    sql_update_node_id(host, &node_uuid);
     schedule_node_state_update(host, 1000);
+    rrdhost_pin_release(host);
 }
 
 // Lifecycle of the ACLK sync event loop, as seen by a thread that is NOT the loop.
@@ -1735,4 +1749,141 @@ void aclk_arm_node_manifest_all_hosts(void)
         aclk_arm_node_manifest(host);
     }
     dfe_done(host);
+}
+
+// ----------------------------------------------------------------------------
+// unit test: the node a CreateNodeInstanceResult is for stays allocated until the result is applied
+//
+// The jobs run on the real event loop and its batch worker. Holding the mutex of the database connection parks a job
+// at its SQL, after it updated the node and before it queues the node state update.
+
+#define NODE_ID_TEST_GUID   "a11ce000-0000-4000-8000-0000000000a1"
+#define NODE_ID_TEST_MARKER "a11ce000-0000-4000-8000-0000000000a2"
+#define NODE_ID_TEST_TIMEOUT_UT (20 * USEC_PER_SEC)
+
+static int node_id_test_failures = 0;
+#define NODE_ID_TEST_CHECK(cond, msg) do {                                                                             \
+    if (!(cond)) { fprintf(stderr, "  FAILED: %s (line %d)\n", msg, __LINE__); node_id_test_failures++; }              \
+} while (0)
+
+#define NODE_ID_TEST_WAIT(cond) ({                                                                                     \
+    usec_t _deadline_ut = now_monotonic_usec() + NODE_ID_TEST_TIMEOUT_UT;                                              \
+    bool _ok;                                                                                                          \
+    while (!(_ok = (cond)) && now_monotonic_usec() < _deadline_ut)                                                     \
+        sleep_usec(USEC_PER_MS);                                                                                       \
+    _ok;                                                                                                               \
+})
+
+static RRDHOST *node_id_test_host(const char *guid)
+{
+    RRDHOST *host = rrdhost_find_or_create(
+        guid, guid, guid, "linux", "UTC", "UTC", 0, "unittest", "0", 1, 60, RRD_DB_MODE_ALLOC,
+        false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
+    if (!host)
+        fatal("NODE ID unittest: cannot create host '%s'", guid);
+    rrdhost_pin_release(host);
+
+    // the database is in memory: metadata sync, which stores new hosts, does not run in unit tests
+    char sql[256], hex[UUID_COMPACT_STR_LEN];
+    uuid_unparse_lower_compact(host->host_id.uuid, hex);
+    snprintfz(sql, sizeof(sql), "INSERT OR REPLACE INTO node_instance (host_id) VALUES (X'%s')", hex);
+    NODE_ID_TEST_CHECK(db_execute(db_meta, sql, NULL) == 0, "cannot store the node instance");
+    return host;
+}
+
+static void node_id_test_send(const char *machine_guid, const char *node_id)
+{
+    aclk_query_t *query = aclk_query_new(CREATE_NODE_INSTANCE);
+    query->machine_guid = strdupz(machine_guid);
+    query->data.node_id = strdupz(node_id);
+    aclk_add_job(query);
+}
+
+// the last thing the in-memory update does is to request a manifest
+static bool node_id_test_updated(RRDHOST *host)
+{
+    struct aclk_sync_cfg_t *cfg = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
+    return cfg && aclk_send_timestamp_get(&cfg->node_manifest_send_time) != 0;
+}
+
+static bool node_id_test_scheduled(RRDHOST *host)
+{
+    struct aclk_sync_cfg_t *cfg = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
+    return cfg && __atomic_load_n(&cfg->timer_initialized, __ATOMIC_ACQUIRE);
+}
+
+static bool node_id_test_stored(nd_uuid_t *host_id)
+{
+    sqlite3_stmt *res = NULL;
+    if (!PREPARE_STATEMENT(db_meta, "SELECT 1 FROM node_instance WHERE host_id = @host_id AND node_id IS NOT NULL", &res))
+        return false;
+
+    (void)sqlite3_bind_blob(res, 1, host_id, sizeof(*host_id), SQLITE_STATIC);
+    bool stored = sqlite3_step_monitored(res) == SQLITE_ROW;
+    SQLITE_FINALIZE(res);
+    return stored;
+}
+
+static void node_id_test_remove(RRDHOST *host)
+{
+    if (!NODE_ID_TEST_WAIT(rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock)))
+        fatal("NODE ID unittest: host '%s' is still pinned", rrdhost_hostname(host));
+    rrdhost_free___consume_metadata_lifetime_writelock(host);
+}
+
+// Jobs and the commands they queue run in order. The last thing a job does is to queue a node state update, which
+// starts the timer of its node, so when that happens for a new node every earlier job has finished.
+static void node_id_test_wait_for_jobs(void)
+{
+    RRDHOST *marker = node_id_test_host(NODE_ID_TEST_MARKER);
+    node_id_test_send(NODE_ID_TEST_MARKER, "b0b00000-0000-4000-8000-000000000001");
+    NODE_ID_TEST_CHECK(NODE_ID_TEST_WAIT(node_id_test_scheduled(marker)), "the jobs did not finish");
+    node_id_test_remove(marker);
+}
+
+int aclk_node_id_unittest(void)
+{
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+    node_id_test_failures = 0;
+
+    aclk_initialize_event_loop();
+    RRDHOST *host = node_id_test_host(NODE_ID_TEST_GUID);
+    nd_uuid_t host_id;
+    uuid_copy(host_id, host->host_id.uuid);
+
+    // a removal owns the node: the result is dropped, in memory and in the database
+    if (!rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock))
+        fatal("NODE ID unittest: an idle host is pinned");
+    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000002");
+    node_id_test_wait_for_jobs();
+    NODE_ID_TEST_CHECK(UUIDiszero(host->node_id), "a node being removed got a node id");
+    NODE_ID_TEST_CHECK(!node_id_test_stored(&host_id), "the node id of a node being removed was stored");
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+
+    // the removal gave up, and the result comes again: the node cannot be removed until it is applied
+    struct aclk_sync_cfg_t *cfg = __atomic_load_n(&host->aclk_host_config, __ATOMIC_ACQUIRE);
+    if (cfg)
+        aclk_send_timestamp_set(&cfg->node_manifest_send_time, 0);
+
+    sqlite3_mutex *db_mutex = sqlite3_db_mutex(db_meta);
+    sqlite3_mutex_enter(db_mutex);
+    node_id_test_send(NODE_ID_TEST_GUID, "b0b00000-0000-4000-8000-000000000003");
+    NODE_ID_TEST_CHECK(NODE_ID_TEST_WAIT(node_id_test_updated(host)), "the node was not updated");
+    bool removed = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
+    NODE_ID_TEST_CHECK(!removed, "the node can be removed while its node id is updated");
+    if (removed)
+        rrdhost_free___consume_metadata_lifetime_writelock(host);
+    sqlite3_mutex_leave(db_mutex);
+
+    // the job finishes, and the loop uses the node it queued; the node can be removed after that
+    node_id_test_wait_for_jobs();
+    NODE_ID_TEST_CHECK(node_id_test_stored(&host_id), "the node id was not stored");
+    if (!removed)
+        node_id_test_remove(host);
+
+    aclk_synchronization_shutdown();
+    (void)db_execute(db_meta, "DELETE FROM node_instance", NULL);
+
+    fprintf(stderr, "%s() %s\n", __FUNCTION__, node_id_test_failures ? "FAILED" : "passed");
+    return node_id_test_failures ? 1 : 0;
 }
