@@ -545,7 +545,7 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertIn('`disabled: yes`', text)
         self.assertIn(self.RESTART, text)
         self.assertIn('## Verify\n\nWait a minute, then read the recent Netdata log lines about service discovery. There must '
-                      'be no discovery error or warning. If there is one, show it to me and stop. Otherwise, ask me to '
+                      'be no discovery error. If there is one, show it to me and stop. Otherwise, ask me to '
                       'confirm that the jobs I expect appear.\n\n## Rules', text)
 
 
@@ -597,7 +597,7 @@ class TemplateSafetyTest(unittest.TestCase):
                         'stop.'),
         'service_discovery': (*BEFORE, *CONFIG_STEPS, *RESTART,
                               'Keep the stock `services:` rules unless I ask to change them.',
-                              'There must be no discovery error or warning. If there is one, show it to me and stop. '
+                              'There must be no discovery error. If there is one, show it to me and stop. '
                               'Otherwise, ask me to confirm that the jobs I expect appear.'),
         'cloud_notification': CLOUD,
         'authentication': CLOUD,

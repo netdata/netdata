@@ -13,5 +13,5 @@ The file has a `discoverer:` block and a `services:` block. Keep the stock `serv
 
 ## Verify
 
-Wait a minute, then read the recent Netdata log lines about service discovery. There must be no discovery error or warning. If there is one, show it to me and stop. Otherwise, ask me to confirm that the jobs I expect appear.
+Wait a minute, then read the recent Netdata log lines about service discovery. There must be no discovery error. If there is one, show it to me and stop. Otherwise, ask me to confirm that the jobs I expect appear.
 [% endif %]
