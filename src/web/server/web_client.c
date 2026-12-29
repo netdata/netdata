@@ -222,6 +222,7 @@ static void web_client_reset_allocations(struct web_client *w, bool free_all) {
                              WEB_CLIENT_FLAG_ACCEPT_SSE |
                              WEB_CLIENT_FLAG_ACCEPT_TEXT);
     web_client_reset_path_flags(w);
+    w->host_selections = 0;
 }
 
 void web_client_log_completed_request(struct web_client *w, bool update_web_stats) {
@@ -1231,11 +1232,13 @@ static inline const struct web_client_url_hashes *web_client_url_hashes_get(void
 }
 
 static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, char *url, bool nodeid, int (*func)(RRDHOST *, struct web_client *, char *)) {
-    if(host != localhost) {
+    // localhost can also be selected by name, so comparing the host alone does not limit the nesting
+    if(host != localhost || w->host_selections >= WEB_CLIENT_MAX_HOST_SELECTIONS) {
         buffer_flush(w->response.data);
         buffer_strcat(w->response.data, "Nesting of hosts is not allowed.");
         return HTTP_RESP_BAD_REQUEST;
     }
+    w->host_selections++;
 
     char *tok = strsep_skip_consecutive_separators(&url, "/");
     if(tok && *tok) {
@@ -1563,6 +1566,7 @@ void web_client_process_request_from_web_server(struct web_client *w) {
                     }
 
                     web_client_reset_path_flags(w);
+                    w->host_selections = 0;
 
                     // find if the URL path has a filename extension
                     char path[FILENAME_MAX + 1];
