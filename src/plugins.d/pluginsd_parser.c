@@ -1282,12 +1282,17 @@ static ALWAYS_INLINE PARSER_RC pluginsd_set_v2(char **words, size_t num_words, P
 
     st->pluginsd.set = true;
 
-    if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE))) {
-        if(!spinlock_trylock(&rd->destroy_lock))
-            fatal("PLUGINSD: dimension '%s' of chart '%s' is being collected while is being destroyed.", rrddim_id(rd), rrdset_id(st));
+    if(unlikely(rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE)) &&
+       unlikely(!rrddim_revive_obsolete___safe_from_collector_thread(st, rd))) {
+        nd_log(NDLS_DAEMON, NDLP_ERR,
+               "PLUGINSD: 'host:%s/chart:%s/dim:%s' is being deleted while %s collects it.",
+               rrdhost_hostname(host), rrdset_id(st), rrddim_id(rd), PLUGINSD_KEYWORD_SET_V2);
 
-        rrddim_isnot_obsolete___safe_from_collector_thread(st, rd);
-        spinlock_unlock(&rd->destroy_lock);
+        // End the scope and release its cached dimensions: this one can be freed only after that. The connection
+        // restarts and the dimension is defined again.
+        parser->user.cleanup_slots = true;
+        pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_SET_V2, NULL);
+        return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
     }
 
     timing_step(TIMING_STEP_SET2_LOOKUP_DIMENSION);
