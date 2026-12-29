@@ -352,6 +352,14 @@ static int unittest_run_with_rrd(int (*test_fn)(void)) {
     return rc;
 }
 
+#ifdef ENABLE_ML
+// -1 for all the cases, or the number of one
+static int ml_node_removal_case = -1;
+static int ml_node_removal_unittest_run(void) {
+    return ml_node_removal_unittest(ml_node_removal_case);
+}
+#endif
+
 static int health_config_unittest_with_dyncfg(void) {
     nrpc_inflight_calls_create();
     dyncfg_init(false);
@@ -511,6 +519,18 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
 
+#ifdef ENABLE_ML
+                        if(strcmp(optarg, "mllifecycletest") == 0)
+                            return unittest_run_with_rrd(ml_lifecycle_unittest);
+
+                        // not part of -W unittest yet: it needs ML to pin the node it works on
+                        if(strncmp(optarg, "mlnoderemovaltest", 17) == 0) {
+                            if(optarg[17] == '=')
+                                ml_node_removal_case = str2i(&optarg[18]);
+                            return unittest_run_with_rrd(ml_node_removal_unittest_run);
+                        }
+#endif
+
                         if(strcmp(optarg, "mltest") == 0) {
 #ifdef ENABLE_ML
                             unittest_running = true;
@@ -628,6 +648,9 @@ int netdata_main(int argc, char **argv) {
                             if (nrpc_registry_unittest()) return 1;
                             if (pluginsd_functions_unittest()) return 1;
                             if (pluginsd_vnodes_unittest()) return 1;
+#ifdef ENABLE_ML
+                            if (ml_lifecycle_unittest()) return 1;
+#endif
                             if (pluginsd_sample_times_unittest()) return 1;
                             if (pluginsd_obsolete_dimension_unittest()) return 1;
                             if (pluginsd_ipmi_unittest()) return 1;
