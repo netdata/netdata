@@ -1531,8 +1531,9 @@ static __thread struct replication_thread_pipeline {
 // end the life of a pipeline slot: cancel its query (if any) and release what
 // replication_request_get_first_available() took: the chart_id reference and the in-flight count
 static void replication_pipeline_slot_release(struct replication_request *rq) {
+    // release, so that whoever sees the request finished, sees its reply counted too
     if(rq->found)
-        __atomic_sub_fetch(&replication_globals.atomic.in_flight, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&replication_globals.atomic.in_flight, 1, __ATOMIC_RELEASE);
 
     replication_response_cancel_and_finalize(rq->q);
     rq->q = NULL;
@@ -1542,6 +1543,25 @@ static void replication_pipeline_slot_release(struct replication_request *rq) {
 
     rq->executed = true;
     rq->found = false;
+}
+
+// the percentage of the known requests that have been replied, since nothing was waiting for the last time
+static NETDATA_DOUBLE replication_completion_unsafe(size_t *replied_when_idle, size_t *waiting) {
+    fatal_when_replication_is_not_locked_for_me();
+
+    // in_flight has to be read before replied: a request that finishes between the two is then counted twice for a
+    // moment, instead of being missed by the baseline
+    *waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room +
+               __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_ACQUIRE);
+    size_t replied = __atomic_load_n(&replication_globals.atomic.replied, __ATOMIC_RELAXED);
+
+    if(!*waiting) {
+        *replied_when_idle = replied;
+        return 100.0;
+    }
+
+    size_t done = replied - *replied_when_idle;
+    return (NETDATA_DOUBLE)done * 100.0 / (NETDATA_DOUBLE)(done + *waiting);
 }
 
 static void replication_pipeline_cancel_and_cleanup(void) {
@@ -1781,7 +1801,7 @@ void *replication_thread_main(void *ptr) {
     usec_t last_now_mono_ut = now_monotonic_usec();
 
     size_t last_executed = 0;
-    size_t executed_when_idle = 0; // the requests executed when nothing was waiting for the last time
+    size_t replied_when_idle = 0; // the requests replied when nothing was waiting for the last time
     size_t last_sender_resets = 0;
 
     while(service_running(SERVICE_REPLICATION)) {
@@ -1808,12 +1828,8 @@ void *replication_thread_main(void *ptr) {
                 slow = false;
             }
 
-            size_t waiting = replication_globals.unsafe.pending + replication_globals.unsafe.pending_no_room +
-                             __atomic_load_n(&replication_globals.atomic.in_flight, __ATOMIC_RELAXED);
-
-            // reset the statistics about completion percentage
-            if(!waiting)
-                executed_when_idle = current_executed;
+            size_t waiting;
+            NETDATA_DOUBLE completion = replication_completion_unsafe(&replied_when_idle, &waiting);
 
             if(--run_verification_countdown == 0) {
                 if (!waiting) {
@@ -1826,11 +1842,7 @@ void *replication_thread_main(void *ptr) {
                     run_verification_countdown = ITERATIONS_IDLE_WITHOUT_PENDING_TO_RUN_SENDER_VERIFICATION;
             }
 
-            // completion percentage statistics
-            size_t done = current_executed - executed_when_idle;
-            worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, waiting ?
-                              (NETDATA_DOUBLE)done * 100.0 / (NETDATA_DOUBLE)(done + waiting) : 100.0);
-
+            worker_set_metric(WORKER_JOB_CUSTOM_METRIC_COMPLETION, completion);
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_PENDING_REQUESTS, (NETDATA_DOUBLE)replication_globals.unsafe.pending);
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_ADDED, (NETDATA_DOUBLE)replication_globals.unsafe.added);
             worker_set_metric(WORKER_JOB_CUSTOM_METRIC_DONE, (NETDATA_DOUBLE)__atomic_load_n(&replication_globals.atomic.executed, __ATOMIC_RELAXED));
@@ -2144,6 +2156,70 @@ static int replication_unittest_queue_order(struct sender_state *s) {
     return errors;
 }
 
+// ----------------------------------------------------------------------------
+// unittest: requests for charts that do not exist are replied, so they count as completed
+
+static int replication_unittest_completion_expect(const char *when, size_t *replied_when_idle, size_t waiting, NETDATA_DOUBLE completion) {
+    replication_recursive_lock();
+    size_t got_waiting;
+    NETDATA_DOUBLE got = replication_completion_unsafe(replied_when_idle, &got_waiting);
+    replication_recursive_unlock();
+
+    if(got_waiting == waiting && fabsndd(got - completion) < 0.01)
+        return 0;
+
+    fprintf(stderr, "REPLICATION UNITTEST: completion: FAILED, %s: got %.2f%% with %zu waiting, expected %.2f%% with %zu\n",
+            when, (double)got, got_waiting, (double)completion, waiting);
+    return 1;
+}
+
+static int replication_unittest_completion(struct sender_state *s) {
+    int errors = 0;
+    size_t replied_when_idle = 0;
+
+    // a live session without a stream thread, so that the replies are queued
+    s->thread.msg.session = 1;
+
+    errors += replication_unittest_completion_expect("idle", &replied_when_idle, 0, 100.0);
+
+    replication_unittest_queue_add(s, "missing1", 100, 1);
+    replication_unittest_queue_add(s, "missing2", 200, 1);
+    errors += replication_unittest_completion_expect("queued", &replied_when_idle, 2, 0.0);
+
+    for(size_t i = 0; i < 2; i++) {
+        struct replication_request rq = replication_request_get_first_available();
+        if(!rq.found) {
+            fprintf(stderr, "REPLICATION UNITTEST: completion: FAILED, no request found\n");
+            return errors + 1;
+        }
+        errors += replication_unittest_completion_expect("picked", &replied_when_idle, 2 - i, i ? 50.0 : 0.0);
+
+        dictionary_del(s->replication.requests, string2str(rq.chart_id));
+        if(!replication_execute_request(&rq, false)) {
+            fprintf(stderr, "REPLICATION UNITTEST: completion: FAILED, no reply for a missing chart\n");
+            errors++;
+        }
+        replication_pipeline_slot_release(&rq);
+        errors += replication_unittest_completion_expect("replied", &replied_when_idle, 1 - i, i ? 100.0 : 50.0);
+    }
+
+    // the replies of the previous backlog do not count for the next one
+    replication_unittest_queue_add(s, "missing3", 100, 1);
+    errors += replication_unittest_completion_expect("next backlog", &replied_when_idle, 1, 0.0);
+    replication_sender_delete_pending_requests(s);
+
+    if(!stream_circular_buffer_stats_unsafe(s->scb)->bytes_outstanding) {
+        fprintf(stderr, "REPLICATION UNITTEST: completion: FAILED, the replies are not in the sender buffer\n");
+        errors++;
+    }
+    s->thread.msg.session = 0;
+
+    if(!errors)
+        fprintf(stderr, "REPLICATION UNITTEST: completion: OK\n");
+
+    return errors;
+}
+
 int replication_sender_unittest(void) {
     int errors = 0;
 
@@ -2155,7 +2231,10 @@ int replication_sender_unittest(void) {
 
     struct sender_state *s = callocz(1, sizeof(*s));
     s->scb = stream_circular_buffer_create();
-    s->host = callocz(1, sizeof(*s->host)); // only its hostname is used, for logging
+    s->host = callocz(1, sizeof(*s->host)); // it has no charts
+    s->host->sender = s;
+    spinlock_init(&s->spinlock);
+    waitq_init(&s->waitq);
     s->host->hostname = string_strdupz("replication-unittest");
     replication_sender_init(s);
 
@@ -2214,8 +2293,11 @@ int replication_sender_unittest(void) {
     errors += replication_unittest_check(s, "discard on worker exit", baseline, removed);
 
     errors += replication_unittest_queue_order(s);
+    errors += replication_unittest_completion(s);
 
     replication_sender_cleanup(s);
+    sender_thread_buffer_free();
+    waitq_destroy(&s->waitq);
     stream_circular_buffer_destroy(s->scb);
     string_freez(s->host->hostname);
     freez(s->host);
