@@ -15,6 +15,9 @@
       "keywords": {
         "$ref": "./shared.json#/$defs/keywords"
       },
+      "agent_prompt": {
+        "$ref": "./shared.json#/$defs/agent_prompt"
+      },
       "install_description": {
         "type": "string",
         "description": "Describes basic information about how to deploy on this platform."
@@ -28,6 +31,9 @@
             "method": {
               "type": "string",
               "description": "The name of the installation method."
+            },
+            "agent_prompt": {
+              "$ref": "./shared.json#/$defs/agent_prompt"
             },
             "commands": {
               "type": "array",

@@ -21,6 +21,7 @@ from _common import (
     make_validator,
     warn,
 )
+from agent_prompts import render_agent_prompt
 from context_owners import context_owners, context_subject
 from descriptions import build_description_index
 from markdoc_dialect import escape_attribute, html_to_markers, markdown_table_cell, table_code_cell
@@ -751,7 +752,15 @@ def render_sections(item, clean_item, keys, variables_owner, **context):
 
     Section text is rendered once more as a template with `variables` when variables_owner has them. In the rich
     variant, raw <details> blocks from metadata field text become Markdoc details markers.
+
+    Both variants get the same agent_prompt, built before the loop replaces the source fields with rendered text.
     """
+    prompt, problems = render_agent_prompt(get_jinja_env(), item, variables_owner.get('variables'))
+    for problem in problems:
+        warn(f'agent_prompt: {problem}', item['_src_path'])
+
+    item['agent_prompt'] = clean_item['agent_prompt'] = prompt
+
     for key in keys:
         if key not in item:
             item[key] = clean_item[key] = ''

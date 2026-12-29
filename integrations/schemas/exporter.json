@@ -26,6 +26,9 @@
         "keywords": {
           "$ref": "./shared.json#/$defs/keywords"
         },
+        "agent_prompt": {
+          "$ref": "./shared.json#/$defs/agent_prompt"
+        },
         "overview": {
           "type": "object",
           "description": "General information about the exporter.",

@@ -27,6 +27,9 @@
         "keywords": {
           "$ref": "./shared.json#/$defs/keywords"
         },
+        "agent_prompt": {
+          "$ref": "./shared.json#/$defs/agent_prompt"
+        },
         "global_setup": {
           "type": "object",
           "description": "Flags that show which global setup sections are relevant for this notification method.",
