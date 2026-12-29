@@ -382,7 +382,7 @@ modules:
         list: []
       configuration:
         file:
-          name: "Config options"
+          name: "netdata.conf"
           section_name: "[plugin:freebsd]"
           description: "The netdata main configuration file"
         options:

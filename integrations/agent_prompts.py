@@ -12,7 +12,16 @@ from _common import AGENT_REPO
 INSTALL_COMMAND = '{% install_command %}'
 
 # Integration type to template path, relative to the templates directory.
-TEMPLATES = {}
+TEMPLATES = {
+    'collector': 'agent_prompt/collector.md',
+    'flows': 'agent_prompt/collector.md',
+    'device': 'agent_prompt/collector.md',
+}
+
+# Plugins that write the metadata's module_name in the `module` field of their charts, and those that write no module but
+# the metadata's plugin_name in the `plugin` field. A plugin belongs here only once its source shows that it does.
+_CHART_MODULE_PLUGINS = {'go.d.plugin', 'ebpf-go.plugin', 'python.d.plugin'}
+_CHART_PLUGIN_PLUGINS = {'netflow-plugin', 'netdata'}
 
 _RULES_TEMPLATE = 'agent_prompt/rules.md'
 _RULES_HEADING_RE = re.compile(r'^##[ \t]+Rules(?:[ \t]+#+)?[ \t]*$', re.IGNORECASE | re.MULTILINE)
@@ -48,15 +57,63 @@ _RELATIVE_LINK_RE = re.compile(
 def render_agent_prompt(env, item, variables=None):
     """The finished prompt of ``item`` and its problems, as ``finish_prompt`` returns them."""
     body = item.get('agent_prompt')
+    problems = []
 
     if body is None:
-        template = TEMPLATES.get(item['integration_type'])
-        body = env.get_template(template).render(entry=item) if template else ''
+        body, problems = _render_template(env, item)
 
     if variables is not None:
         body = env.from_string(body).render(variables=variables)
 
-    return finish_prompt(env, body)
+    text, finish_problems = finish_prompt(env, body)
+
+    return text, problems + finish_problems
+
+
+def _render_template(env, item):
+    template = TEMPLATES.get(item['integration_type'])
+
+    if template is None:
+        return '', []
+
+    marked = len(_vetted_examples(item))
+    problems = [f'{marked} examples are marked, at most one can be'] if marked > 1 else []
+
+    return env.get_template(template).render(entry=item, **prompt_context(item)), problems
+
+
+def prompt_context(item):
+    """The template variables of ``item``. Only content its author marked with ``agent_prompt: true`` is vetted for a
+    prompt; an option's default never is."""
+    meta = item['meta']
+    plugin_name = meta.get('plugin_name')
+    setup = item.get('setup') or {}
+    configuration = setup.get('configuration') or {}
+    file = configuration.get('file') or {}
+    options = configuration.get('options') or {}
+    required_options = [option for option in options.get('list') or [] if option.get('required')]
+    scopes = (item.get('metrics') or {}).get('scopes') or []
+    contexts = dict.fromkeys(metric['name'] for scope in scopes for metric in scope.get('metrics') or [])
+
+    return {
+        'name': (meta.get('monitored_instance') or {}).get('name') or meta['name'],
+        'prerequisites': [prerequisite for prerequisite in (setup.get('prerequisites') or {}).get('list') or []
+                          if prerequisite['title'].strip()],
+        'file': file if (file.get('name') or '').strip() else {},
+        'required_options': required_options,
+        'notes': '' if required_options else (options.get('description') or '').strip(),
+        'example': next(iter(_vetted_examples(item)), None),
+        'contexts': list(contexts)[:3],
+        'chart_module': meta['module_name'] if plugin_name in _CHART_MODULE_PLUGINS else None,
+        'chart_plugin': plugin_name if plugin_name in _CHART_PLUGIN_PLUGINS else None,
+    }
+
+
+def _vetted_examples(item):
+    configuration = (item.get('setup') or {}).get('configuration') or {}
+    examples = (configuration.get('examples') or {}).get('list') or []
+
+    return [example for example in examples if example.get('agent_prompt')]
 
 
 def finish_prompt(env, body):

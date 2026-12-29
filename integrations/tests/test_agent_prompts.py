@@ -5,6 +5,7 @@ the source entry or rendered from a template, always ending with the shared Rule
 import contextlib
 import copy
 import io
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ REPO_ROOT = INTEGRATIONS_DIR.parent
 sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 import _common  # noqa: E402
-from agent_prompts import finish_prompt  # noqa: E402
+from agent_prompts import finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
 from gen_integrations import get_jinja_env, render_sections  # noqa: E402
 
 RULES = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8').strip()
@@ -111,6 +112,169 @@ class FinishPromptTest(unittest.TestCase):
         self.assertNotRegex(text, r'</?(details|summary)')
         self.assertIn('More', text)
         self.assertIn('Body', text)
+
+
+class CollectorPromptTest(unittest.TestCase):
+    @staticmethod
+    def collector_item(plugin_name='go.d.plugin', contexts=('example.requests',), **setup_overrides):
+        """A complete minimal go.d entry. Keyword arguments replace whole keys of ``setup``, or, for ``file``,
+        ``options`` and ``examples``, of ``setup.configuration``."""
+        configuration = {
+            'file': {'name': 'go.d/example.conf'},
+            'options': {'description': 'Global: update_every.', 'list': [
+                {'name': 'url', 'description': 'Server\nURL.', 'default_value': 'http://127.0.0.1/x', 'required': True},
+                {'name': 'timeout', 'description': 'Request timeout.', 'default_value': 1, 'required': False},
+            ]},
+            'examples': {'folding': {'enabled': True, 'title': ''}, 'list': []},
+        }
+        for key in configuration:
+            if key in setup_overrides:
+                configuration[key] = setup_overrides.pop(key)
+
+        return {
+            'integration_type': 'collector',
+            '_src_path': Path('src/go/plugin/go.d/collector/example/metadata.yaml'),
+            'meta': {'plugin_name': plugin_name, 'module_name': 'example', 'monitored_instance': {'name': 'Example'}},
+            'setup': {
+                'prerequisites': {'list': [{'title': 'Enable the status page', 'description': 'Do it.'}]},
+                'configuration': configuration,
+                **setup_overrides,
+            },
+            'metrics': {'scopes': [{'name': 'global', 'metrics': [{'name': name} for name in contexts]}]},
+        }
+
+    def prompt(self, **kwargs):
+        text, problems = render_agent_prompt(get_jinja_env(), self.collector_item(**kwargs))
+        self.assertEqual([], problems)
+        return text
+
+    @staticmethod
+    def example(**fields):
+        return {'name': 'Basic', 'description': 'D.', 'config': 'jobs:\n  - name: local\n    address: 0.0.0.0\n', **fields}
+
+    @staticmethod
+    def options(description):
+        return {'description': description, 'list': []}
+
+    def test_sections_in_order(self):
+        for integration_type in ('collector', 'flows', 'device'):
+            with self.subTest(integration_type):
+                item = {**self.collector_item(), 'integration_type': integration_type}
+                text, problems = render_agent_prompt(get_jinja_env(), item)
+                self.assertEqual([], problems)
+                self.assertEqual(['Goal', 'Before you start', 'Steps', 'Verify', 'Rules'],
+                                 re.findall(r'^## (.+)$', text, re.MULTILINE))
+                self.assertIn('## Goal\n\nNetdata on this machine collects Example data.\n\n## Before', text)
+
+    def test_steps_are_numbered_without_gaps(self):
+        for options in ({}, {'options': self.options('Notes.')}, {'examples': {'list': [self.example(agent_prompt=True)]}}):
+            with self.subTest(options):
+                self.assertEqual(list('12345'), re.findall(r'^(\d)\. ', self.prompt(**options), re.MULTILINE))
+
+    def test_required_options_are_asked_for_without_defaults(self):
+        text = self.prompt()
+        self.assertIn('\n   - `url`: Server URL.\n4. Write the values', text)
+        self.assertNotIn('http://127.0.0.1/x', text)
+        self.assertNotIn('timeout', text)
+        self.assertNotIn('update_every', text)
+
+    def test_notes_replace_the_list_when_nothing_is_required(self):
+        text = self.prompt(options=self.options('Two sections:\n\n- `[a]`\n\n```ini\n[a]\n  x = y|z\n```\n'))
+        self.assertIn('\n3. Two sections:\n\n   - `[a]`\n\n   ```ini\n   [a]\n     x = y|z\n   ```\n\n'
+                      '   Ask me for the values this needs, and leave every other setting at its default.\n4. Write', text)
+
+    def test_one_paragraph_of_notes_and_the_question_share_a_line(self):
+        text = self.prompt(options=self.options('Configure the\nhostname.\n'))
+        self.assertIn('\n3. Configure the\n   hostname. Ask me for the values this needs, and leave every other setting '
+                      'at its default.\n4. Write', text)
+        self.assertNotIn('which settings I want to change', text)
+
+    def test_blank_notes_leave_no_trailing_space(self):
+        self.assertIn('\n3. Ask me which settings I want to change, and leave every other setting at its default.\n4. Write',
+                      self.prompt(options=self.options('')))
+
+    def test_edit_config_does_not_promise_a_stock_file(self):
+        self.assertIn('If it does not, create it from that directory with `./edit-config --editor true '
+                      'go.d/example.conf`, which creates it from the stock file when there is one, without opening an '
+                      'editor.\n3. ', self.prompt())
+
+    def test_unmarked_example_never_appears(self):
+        text = self.prompt(examples={'list': [self.example(), self.example(agent_prompt=False)]})
+        self.assertIn('## Steps', text)
+        self.assertNotIn('address: 0.0.0.0', text)
+        self.assertNotIn('```yaml', text)
+
+    def test_marked_example_appears(self):
+        text = self.prompt(examples={'list': [self.example(config='unmarked: 1'), self.example(agent_prompt=True)]})
+        self.assertIn('\n\n```yaml\njobs:\n  - name: local\n    address: 0.0.0.0\n```\n\n5. Ask me', text)
+        self.assertNotIn('unmarked', text)
+
+    def test_two_marked_examples_are_a_problem(self):
+        item = self.collector_item(examples={'list': [self.example(agent_prompt=True)] * 2})
+        _, problems = render_agent_prompt(get_jinja_env(), item)
+        self.assertEqual(1, len(problems))
+        self.assertIn('2 examples', problems[0])
+
+    def test_unmarked_prerequisite_is_a_title_only(self):
+        text = self.prompt(prerequisites={'list': [
+            {'title': 'Allow connections', 'description': 'Run systemctl restart beanstalkd.'}]})
+        self.assertIn('\n- Allow connections\n\n## Steps', text)
+        self.assertNotIn('systemctl restart beanstalkd', text)
+
+    def test_marked_prerequisite_brings_its_text(self):
+        text = self.prompt(prerequisites={'list': [
+            {'title': 'First', 'description': 'One.\n\n```sh\nid\n```\n', 'agent_prompt': True},
+            {'title': 'Second', 'description': 'Two.'}]})
+        self.assertIn('\n- First\n  One.\n\n  ```sh\n  id\n  ```\n- Second\n\n## Steps', text)
+
+    def test_blank_prerequisite_titles_leave_no_section(self):
+        text = self.prompt(prerequisites={'list': [{'title': '', 'description': ''}, {'title': ' ', 'description': ''}]})
+        self.assertIn('Example data.\n\n## Steps', text)
+        self.assertNotIn('## Before you start', text)
+
+    def test_no_configuration_file(self):
+        text = self.prompt(plugin_name='proc.plugin', file={'name': '', 'description': ''})
+        self.assertIn('## Steps\n\nThere is nothing to configure. Check that Netdata is running on this machine.\n\n'
+                      '## Verify\n', text)
+        self.assertNotIn('edit-config', text)
+
+    def test_section_name_is_named(self):
+        text = self.prompt(plugin_name='freebsd.plugin',
+                           file={'name': 'netdata.conf', 'section_name': '[plugin:freebsd]'})
+        self.assertIn('4. Write the values to `netdata.conf`, in the `[plugin:freebsd]` section. Keep', text)
+        self.assertIn('4. Write the values to `go.d/example.conf`. Keep', self.prompt())
+
+    def test_ui_job_check_only_for_go_d_jobs(self):
+        check = 'saved from the Netdata UI'
+        self.assertIn(check, self.prompt())
+        self.assertNotIn(check, self.prompt(single_job=True))
+        self.assertNotIn(check, self.prompt(plugin_name='ibm.d.plugin'))
+
+    def test_verify_names_up_to_three_contexts(self):
+        self.assertIn('look for the contexts `a.1`, `a.2`, `a.3`. If', self.prompt(contexts=('a.1', 'a.2', 'a.3', 'a.4')))
+
+    def test_verify_names_a_single_context_in_the_singular(self):
+        self.assertIn('look for the context `a.1`. If', self.prompt(contexts=('a.1',)))
+        self.assertIn('look for the context `a.1`. If', self.prompt(contexts=('a.1', 'a.1')))
+
+    def test_verify_without_contexts_names_what_the_plugin_writes_on_its_charts(self):
+        cases = {
+            'go.d.plugin': 'charts whose `module` is `example`',
+            'ebpf-go.plugin': 'charts whose `module` is `example`',
+            'python.d.plugin': 'charts whose `module` is `example`',
+            'netflow-plugin': 'charts whose `plugin` is `netflow-plugin`',
+            'netdata': 'charts whose `plugin` is `netdata`',
+            'otel.plugin': 'charts for Example',
+            'network-viewer.plugin': 'charts for Example',
+        }
+        for plugin_name, expected in cases.items():
+            with self.subTest(plugin_name):
+                self.assertIn(f'look for {expected}. If', self.prompt(plugin_name=plugin_name, contexts=()))
+
+    def test_context_tolerates_a_missing_setup(self):
+        self.assertEqual({'name': 'X', 'prerequisites': [], 'file': {}, 'required_options': [], 'notes': '',
+                          'example': None, 'contexts': [], 'chart_module': None, 'chart_plugin': None},
+                         prompt_context({'meta': {'name': 'X'}}))
 
 
 class OverrideTest(unittest.TestCase):
