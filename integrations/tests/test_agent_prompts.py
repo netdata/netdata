@@ -17,7 +17,9 @@ sys.path.insert(0, str(INTEGRATIONS_DIR))
 
 import _common  # noqa: E402
 from agent_prompts import INSTALL_COMMAND, finish_prompt, prompt_context, render_agent_prompt  # noqa: E402
-from gen_integrations import DEPLOY_VALIDATOR, get_jinja_env, render_deploy, render_sections  # noqa: E402
+from gen_integrations import (  # noqa: E402
+    DEPLOY_VALIDATOR, DISTROS_FILE, get_jinja_env, load_deploy, render_deploy, render_sections,
+)
 
 RULES = (INTEGRATIONS_DIR / 'templates/agent_prompt/rules.md').read_text(encoding='utf-8').strip()
 
@@ -620,6 +622,95 @@ class DeployPromptTest(WarningsTestCase):
         [item], [clean] = self.render(self.entry(copy.deepcopy(source)))
         self.assertEqual(source[0]['commands'], item['methods'][0]['commands'])
         self.assertEqual(['n', 'run \\\n  -x\n'], [command['command'] for command in clean['methods'][0]['commands']])
+
+
+class DeployCatalogueTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = {item['id']: item for item in load_deploy()}
+        warnings_before = len(_common.WARNINGS)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rich, clean, _ = render_deploy(_common.load_yaml(DISTROS_FILE), [], load_deploy(), {})
+        cls.warnings = _common.WARNINGS[warnings_before:]
+        cls.rich = {item['id']: item for item in rich}
+        cls.clean = {item['id']: item for item in clean}
+
+    @staticmethod
+    def prompts(items):
+        for item in items.values():
+            yield item['id'], item['agent_prompt']
+            for method in item['methods']:
+                if 'agent_prompt' in method:
+                    yield f'{item["id"]}, {method["method"]}', method['agent_prompt']
+
+    def test_every_entry_is_hand_written(self):
+        self.assertEqual(20, len(self.source))
+        self.assertEqual([], [name for name, item in self.source.items() if not item.get('agent_prompt')])
+        self.assertEqual([], self.warnings)
+
+    def test_linux_entries_share_one_prompt(self):
+        others = {'deploy-macos', 'deploy-freebsd', 'deploy-windows', 'deploy-docker', 'deploy-kubernetes'}
+        linux = [item.get('agent_prompt') for name, item in self.source.items() if name not in others]
+        self.assertEqual(15, len(linux))
+        self.assertEqual(1, len(set(linux)))
+        self.assertIn('on this Linux machine', linux[0] or '')
+
+    def test_kickstart_runs_without_questions(self):
+        kickstart = [name for name, item in self.source.items()
+                     if 'kickstart.sh' in item['methods'][0]['commands'][0]['command']]
+        self.assertEqual(17, len(kickstart))
+        for name in kickstart:
+            with self.subTest(name):
+                self.assertIn('--non-interactive', self.rich[name]['agent_prompt'])
+                for method in self.source[name]['methods']:
+                    for command in method['commands']:
+                        self.assertNotIn('--non-interactive', command['command'])
+
+    def test_sudo_password_is_left_to_a_run_that_can_ask(self):
+        prompts = [item['agent_prompt'] for item in self.rich.values() if '--non-interactive' in item['agent_prompt']]
+        self.assertEqual(17, len(prompts))
+        for prompt in set(prompts):
+            self.assertIn('myself in a terminal, without ` --non-interactive`, and wait', prompt)
+
+    def test_a_missing_claim_token_is_asked_for_before_use(self):
+        wording = {
+            'deploy-docker, Docker Compose': ('file shows', 'save it'),
+            'deploy-docker, Docker Swarm': ('file shows', 'save it'),
+            'deploy-kubernetes, Existing Cluster': ('values show', 'save them'),
+        }
+        prompts = dict(self.prompts(self.rich))
+        self.assertEqual(23, len(prompts))
+        for name, prompt in prompts.items():
+            with self.subTest(name):
+                subject, use = wording.get(name, ('command shows', 'run the command'))
+                self.assertEqual(1, prompt.count(
+                    f'. If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token and put '
+                    f'it in that place before you {use}.\n'))
+
+    def test_methods_that_are_files_have_their_own_prompt(self):
+        expected = ['Docker Compose', 'Docker Swarm', 'Existing Cluster']
+        for items in (self.source, self.rich, self.clean):
+            self.assertEqual(expected, sorted(method['method'] for item in items.values() for method in item['methods']
+                                              if 'agent_prompt' in method))
+
+    def test_clean_prompts_have_no_tags(self):
+        prompts = dict(self.prompts(self.clean))
+        self.assertEqual(23, len(prompts))
+        for name, prompt in prompts.items():
+            with self.subTest(name):
+                self.assertNotIn('{%', prompt)
+
+    def test_kubernetes_is_verified_in_the_cluster(self):
+        for name, prompt in self.prompts(self.rich):
+            if name.startswith('deploy-kubernetes'):
+                with self.subTest(name):
+                    self.assertNotIn('localhost', prompt)
+                    self.assertIn('kubectl get pods', prompt)
+
+    def test_freebsd_installs_the_documented_packages(self):
+        item = self.source['deploy-freebsd']
+        packages = re.search(r'pkg install ([^`]+)```', item['install_description'])[1]
+        self.assertIn(f'`pkg install -y {packages}`', self.rich['deploy-freebsd']['agent_prompt'])
 
 
 class SchemaTest(unittest.TestCase):
