@@ -46,7 +46,8 @@ static void mrg_stress(void *ptr) {
         step = -1;
     }
 
-    while(!__atomic_load_n(&t->stop, __ATOMIC_RELAXED) && !nd_thread_signaled_to_cancel()) {
+    // stop is checked last: a thread that starts late still does one round
+    do {
         for (ssize_t i = start; i != end; i += step) {
             struct mrg_stress_entry *e = &t->array[i];
 
@@ -58,7 +59,7 @@ static void mrg_stress(void *ptr) {
 
             __atomic_add_fetch(&t->updates, 1, __ATOMIC_RELAXED);
         }
-    }
+    } while(!__atomic_load_n(&t->stop, __ATOMIC_RELAXED) && !nd_thread_signaled_to_cancel());
 }
 
 static int mrg_unittest_expect_counter_sub(

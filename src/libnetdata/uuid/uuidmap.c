@@ -648,7 +648,8 @@ static void concurrent_test_thread(void *arg) {
         0x9a, 0xbc, 0xde, 0xf0
     };
 
-    while(!__atomic_load_n(&stop_flag, __ATOMIC_RELAXED)) {
+    // stop is checked last: a thread that starts late still does one round
+    do {
         // 1. Create UUID (refcount 1)
         UUIDMAP_ID id = uuidmap_create(test_uuid);
         if(!id) {
@@ -694,7 +695,7 @@ static void concurrent_test_thread(void *arg) {
         stats->frees++;
 
         stats->cycles++;
-    }
+    } while(!__atomic_load_n(&stop_flag, __ATOMIC_RELAXED));
 }
 
 static int uuidmap_concurrent_unittest(unsigned stress_ms) {

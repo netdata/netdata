@@ -684,10 +684,8 @@ struct thread_unittest {
 
 static void unittest_dict_thread(void *arg) {
     struct thread_unittest *tu = arg;
-    for(; 1 ;) {
-        if(__atomic_load_n(&tu->join, __ATOMIC_RELAXED))
-            break;
-
+    // stop is checked last: a thread that starts late still does one round
+    do {
         DICT_ITEM_CONST DICTIONARY_ITEM *item =
             dictionary_set_and_acquire_item_advanced(tu->dict, "dict thread checking 1234567890",
                                                      -1, NULL, 0, NULL);
@@ -769,7 +767,7 @@ static void unittest_dict_thread(void *arg) {
                 }
             }
         }
-    }
+    } while(!__atomic_load_n(&tu->join, __ATOMIC_RELAXED));
 }
 
 static int dictionary_unittest_threads(unsigned stress_ms) {

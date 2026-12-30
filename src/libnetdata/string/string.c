@@ -513,10 +513,8 @@ struct thread_unittest {
 static void string_thread(void *arg) {
     struct thread_unittest *tu = arg;
 
-    for(; 1 ;) {
-        if(__atomic_load_n(&tu->join, __ATOMIC_RELAXED))
-            break;
-
+    // stop is checked last: a thread that starts late still does one round
+    do {
         STRING *s = string_strdupz(STRING_UNITTEST_THREADS_TEXT);
 
         for(int i = 0; i < tu->dups ; i++)
@@ -530,7 +528,7 @@ static void string_thread(void *arg) {
 
         string_freez(s);
         __atomic_add_fetch(&tu->loops, 1, __ATOMIC_RELAXED);
-    }
+    } while(!__atomic_load_n(&tu->join, __ATOMIC_RELAXED));
 }
 
 static char **string_unittest_generate_names(size_t entries) {

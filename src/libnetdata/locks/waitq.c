@@ -215,7 +215,8 @@ static void stress_thread(void *arg) {
     bool with_sleep = args->with_sleep;
     bool *stop_flag = args->stop_flag;
 
-    while(!__atomic_load_n(stop_flag, __ATOMIC_ACQUIRE)) {
+    // stop is checked last: a thread that starts late still does one round
+    do {
         usec_t waiting_since_ut = now_monotonic_usec();
         waitq_acquire(wq, stats->priority);
         usec_t wait_time = now_monotonic_usec() - waiting_since_ut;
@@ -232,7 +233,7 @@ static void stress_thread(void *arg) {
 
         __atomic_sub_fetch(args->holders, 1, __ATOMIC_RELAXED);
         waitq_release(wq);
-    }
+    } while(!__atomic_load_n(stop_flag, __ATOMIC_ACQUIRE));
 }
 
 static void print_thread_stats(THREAD_STATS *stats, size_t count, usec_t duration) {
