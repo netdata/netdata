@@ -3103,17 +3103,24 @@ extern "C" int ml_node_removal_unittest(int which)
     ml_life_failures = 0;
 
     // commands run only when the command server is up: give it a pipe of its own, never the one of an installed agent
+    char pipename[FILENAME_MAX + 1];
+#if defined(OS_WINDOWS)
+    // a named pipe is not a file: it needs no directory and goes away with the server
+    snprintfz(pipename, sizeof(pipename), "\\\\.\\pipe\\netdata-ml-unittest-%d", (int)getpid());
+#else
     char pipedir[] = "/tmp/netdata-ml-unittest-XXXXXX";
     if (!mkdtemp(pipedir)) {
         fprintf(stderr, " >>> ML node removal: FAIL: cannot create a directory for the command pipe\n");
         return 1;
     }
-    char pipename[FILENAME_MAX + 1];
     snprintfz(pipename, sizeof(pipename), "%s/netdata.pipe", pipedir);
-    setenv("NETDATA_PIPENAME", pipename, 1);
+#endif
+    nd_setenv("NETDATA_PIPENAME", pipename, 1);
     if (strcmp(daemon_pipename(), pipename) != 0) {
         fprintf(stderr, " >>> ML node removal: FAIL: the command pipe is already set to '%s'\n", daemon_pipename());
+#if !defined(OS_WINDOWS)
         rmdir(pipedir);
+#endif
         return 1;
     }
     commands_init();    // starts the server
@@ -3139,8 +3146,10 @@ extern "C" int ml_node_removal_unittest(int which)
     rrdhost_cleanup_orphan_to_archive_time_s = saved_orphan;
     rrdhost_free_ephemeral_time_s = saved_ephemeral;
     commands_exit();
+#if !defined(OS_WINDOWS)
     unlink(pipename);
     rmdir(pipedir);
+#endif
     return ml_life_result("node removal");
 }
 
