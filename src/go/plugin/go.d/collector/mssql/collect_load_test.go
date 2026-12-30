@@ -11,30 +11,31 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCollector_ActiveSessions(t *testing.T) {
+func TestCollector_SessionActivity(t *testing.T) {
 	type testCase struct {
-		rows *sqlmock.Rows
+		rows *sessionActivity
 		want map[string]float64
 	}
 	tests := map[string]testCase{
 		"nothing runs": {
-			rows: activeSessionRows(),
+			rows: sessionActivityRows(),
 			want: map[string]float64{},
 		},
 		"one wait each": {
-			rows: activeSessionRows().
-				AddRow(51, true, "").
-				AddRow(52, true, "SOS_SCHEDULER_YIELD").
-				AddRow(53, true, "PAGEIOLATCH_SH").
-				AddRow(54, true, "WRITELOG").
-				AddRow(55, true, "HADR_SYNC_COMMIT").
-				AddRow(56, true, "RESOURCE_SEMAPHORE_QUERY_COMPILE").
-				AddRow(57, true, "MISCELLANEOUS"),
+			rows: sessionActivityRows().
+				request(51, "").
+				request(52, "SOS_SCHEDULER_YIELD").
+				request(53, "PAGEIOLATCH_SH").
+				request(54, "WRITELOG").
+				request(55, "HADR_SYNC_COMMIT").
+				request(56, "RESOURCE_SEMAPHORE_QUERY_COMPILE").
+				request(57, "MISCELLANEOUS"),
 			want: map[string]float64{
 				"cpu":         2,
 				"buffer_io":   1,
@@ -44,58 +45,58 @@ func TestCollector_ActiveSessions(t *testing.T) {
 			},
 		},
 		"idle sessions": {
-			rows: activeSessionRows().
-				AddRow(51, true, "WAITFOR").
-				AddRow(52, true, "BROKER_RECEIVE_WAITFOR").
-				AddRow(53, true, "SP_SERVER_DIAGNOSTICS_SLEEP").
-				AddRow(54, true, "XE_LIVE_TARGET_TVF").
-				AddRow(55, true, "TRACEWRITE").
-				AddRow(56, true, "SLEEP_TASK"),
+			rows: sessionActivityRows().
+				request(51, "WAITFOR").
+				request(52, "BROKER_RECEIVE_WAITFOR").
+				request(53, "SP_SERVER_DIAGNOSTICS_SLEEP").
+				request(54, "XE_LIVE_TARGET_TVF").
+				request(55, "TRACEWRITE").
+				request(56, "SLEEP_TASK"),
 			want: map[string]float64{},
 		},
 		"idle exceptions leave active waits in the same categories": {
-			rows: activeSessionRows().
-				AddRow(51, true, "SQLTRACE_LOCK").
-				AddRow(52, true, "SLEEP_BPOOL_STEAL").
-				AddRow(53, true, "SLEEP_BUFFERPOOL_HELPLW"),
+			rows: sessionActivityRows().
+				request(51, "SQLTRACE_LOCK").
+				request(52, "SLEEP_BPOOL_STEAL").
+				request(53, "SLEEP_BUFFERPOOL_HELPLW"),
 			want: map[string]float64{"other": 1, "memory": 2},
 		},
 		"parallel query with a running worker": {
-			rows: activeSessionRows().
-				AddRow(51, true, "CXPACKET").
-				AddRow(51, false, "PAGEIOLATCH_SH").
-				AddRow(51, false, ""),
+			rows: sessionActivityRows().
+				request(51, "CXPACKET").
+				worker(51, 0, "PAGEIOLATCH_SH").
+				worker(51, 0, ""),
 			want: map[string]float64{
 				"cpu": 1,
 			},
 		},
 		"parallel query whose workers wait for a lock": {
-			rows: activeSessionRows().
-				AddRow(51, false, "LCK_M_S").
-				AddRow(51, false, "CXCONSUMER").
-				AddRow(51, true, "CXPACKET"),
+			rows: sessionActivityRows().
+				worker(51, 0, "LCK_M_S").
+				worker(51, 0, "CXCONSUMER").
+				request(51, "CXPACKET"),
 			want: map[string]float64{
 				"lock": 1,
 			},
 		},
 		"parallel query whose workers wait for each other": {
-			rows: activeSessionRows().
-				AddRow(51, true, "CXPACKET").
-				AddRow(51, false, "CXCONSUMER"),
+			rows: sessionActivityRows().
+				request(51, "CXPACKET").
+				worker(51, 0, "CXCONSUMER"),
 			want: map[string]float64{
 				"parallelism": 1,
 			},
 		},
 		"session with two requests": {
-			rows: activeSessionRows().
-				AddRow(51, true, "WAITFOR").
-				AddRow(51, true, "ASYNC_NETWORK_IO"),
+			rows: sessionActivityRows().
+				request(51, "WAITFOR").
+				request(51, "ASYNC_NETWORK_IO"),
 			want: map[string]float64{
 				"network_io": 1,
 			},
 		},
 		"workers of a system session": {
-			rows: activeSessionRows().AddRow(9, false, "LCK_M_X"),
+			rows: sessionActivityRows().request(9, "CXPACKET").worker(9, 0, "LCK_M_X"),
 			want: map[string]float64{},
 		},
 	}
@@ -121,9 +122,9 @@ func TestCollector_ActiveSessions(t *testing.T) {
 	for i, higher := range order[:len(order)-1] {
 		lower := order[i+1].wait
 		tests["priority of "+higher.dimension] = testCase{
-			rows: activeSessionRows().
-				AddRow(51, true, lower).AddRow(51, false, lower).AddRow(51, false, higher.wait).
-				AddRow(52, false, higher.wait).AddRow(52, false, lower).AddRow(52, true, lower),
+			rows: sessionActivityRows().
+				request(51, lower).worker(51, 0, lower).worker(51, 0, higher.wait).
+				worker(52, 0, higher.wait).worker(52, 0, lower).request(52, lower),
 			want: map[string]float64{higher.dimension: 2},
 		}
 	}
@@ -131,23 +132,94 @@ func TestCollector_ActiveSessions(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			m.ExpectQuery(queryActiveSessions).WillReturnRows(test.rows)
-			require.NoError(t, runParts(t, c, "active sessions"))
+			expectSessionActivity(m, test.rows)
+			require.NoError(t, runParts(t, c, "session activity"))
 
 			got := make(map[string]float64)
 			dimensions := 0
 			c.MetricStore().
 				Read(metrix.ReadFlatten()).
 				ForEachSeries(func(metric string, _ metrix.LabelView, value float64) {
+					dimension, ok := strings.CutPrefix(metric, "active_sessions_")
+					if !ok {
+						return
+					}
 					dimensions++
 					if value != 0 {
-						got[strings.TrimPrefix(metric, "active_sessions_")] = value
+						got[dimension] = value
 					}
 				})
 			assert.Equal(t, test.want, got)
 			assert.Equal(t, len(activityDimensions), dimensions, "every dimension has a value")
 		})
 	}
+}
+
+func TestCollector_BlockedSessions(t *testing.T) {
+	type want struct{ blocked, longest float64 }
+	switched := sessionActivityRows().request(51, "CXPACKET").worker(51, 100, "CXCONSUMER")
+	switched.workers.AddRow([]byte{1, 1}, []byte{2, 99}, 5000, "LCK_M_S") // the worker has another task meanwhile
+	tests := map[string]struct {
+		rows *sessionActivity
+		want want
+	}{
+		"nothing runs": {rows: sessionActivityRows()},
+		"no blocker": {
+			rows: sessionActivityRows().
+				blocked(51, 0, 5000, "ASYNC_NETWORK_IO").
+				blocked(52, -5, 6000, "PAGEIOLATCH_SH"). // a latch without a known owner
+				blocked(53, 53, 7000, "CXPACKET"),       // its own workers
+		},
+		"blockers without a session": {
+			rows: sessionActivityRows().
+				blocked(51, -2, 1000, "LCK_M_S").
+				blocked(52, -3, 3000, "LCK_M_S").
+				blocked(53, -4, 2000, "PAGELATCH_EX"),
+			want: want{blocked: 3, longest: 3},
+		},
+		"system session": {
+			rows: sessionActivityRows().blocked(9, 51, 1500, "LCK_M_SCH_M"),
+			want: want{blocked: 1, longest: 1.5},
+		},
+		"two requests of a session": {
+			rows: sessionActivityRows().blocked(51, 60, 1000, "LCK_M_S").blocked(51, 61, 2000, "LCK_M_S"),
+			want: want{blocked: 1, longest: 2},
+		},
+		"workers of parallel queries": {
+			rows: sessionActivityRows().
+				request(51, "CXPACKET").
+				worker(51, 4000, "LCK_M_S").worker(51, 5000, "LCK_M_IS").worker(51, 9000, "CXCONSUMER").
+				request(52, "CXPACKET").worker(52, 9000, "PAGEIOLATCH_SH").worker(52, 9000, "").
+				blocked(53, 51, 3000, "LCK_M_S"),
+			want: want{blocked: 2, longest: 5},
+		},
+		"worker with another task": {rows: switched},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			expectSessionActivity(m, test.rows)
+			require.NoError(t, runParts(t, c, "session activity"))
+
+			reader := c.MetricStore().Read()
+			blocked, ok := reader.MeasureSet("blocked", nil)
+			require.True(t, ok)
+			longest, ok := reader.MeasureSet("longest_block", nil)
+			require.True(t, ok)
+			assert.Equal(t, test.want, want{blocked: blocked.Values[0], longest: longest.Values[0]})
+		})
+	}
+}
+
+func TestCollector_OldestTransaction(t *testing.T) {
+	c, m := mockCollector(t)
+	// Without an open transaction of a session the batch does not read the ages.
+	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).WillReturnRows(
+		sqlmock.NewRows([]string{"session"}).AddRow(9), sqlmock.NewRows([]string{"session", "transaction"}))
+	require.NoError(t, runParts(t, c, "oldest transaction"))
+	age, ok := c.MetricStore().Read().MeasureSet("oldest_transaction", nil)
+	require.True(t, ok)
+	assert.Equal(t, []float64{0}, age.Values)
 }
 
 func TestCollector_WorkerUtilization(t *testing.T) {
@@ -197,7 +269,7 @@ func TestCollector_CPUAcrossServerRuns(t *testing.T) {
 	} {
 		// A reconnect can happen after the sessions query, which still reports serverStart.
 		expectRequired(m)
-		m.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows())
+		expectSessionActivity(m, sessionActivityRows())
 		if sample.started.IsZero() {
 			m.ExpectQuery(querySchedulers).WillReturnError(errors.New("connection reset"))
 		} else {
@@ -271,9 +343,9 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 			expectOptional(m)
 		} else {
 			if i == 3 {
-				m.ExpectQuery(queryActiveSessions).WillReturnRows(activeSessionRows())
+				expectSessionActivity(m, sessionActivityRows())
 			} else {
-				m.ExpectQuery(queryActiveSessions).WillReturnError(errors.New("absent"))
+				m.ExpectQuery(mssqlfunc.QuerySessionActivity).WillReturnError(errors.New("absent"))
 			}
 			for _, q := range []string{querySchedulers, queryTempdbSpace, queryBackupAccess} {
 				m.ExpectQuery(q).WillReturnError(errors.New("absent"))

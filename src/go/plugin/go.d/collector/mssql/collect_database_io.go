@@ -46,33 +46,53 @@ func (c *Collector) collectDatabaseIO(ctx context.Context) error {
 	return nil
 }
 
+// databaseFile identifies a file. SQL Server uses the IDs again for other databases and files.
+type databaseFile struct{ database, file int64 }
+
 // A database can keep its name while files are replaced or removed. Summing lifetime
 // counters in SQL would hide resets behind activity on other files.
 func (c *Collector) readDatabaseIO(ctx context.Context) (map[string]*databaseIO, error) {
-	current := make(map[string]*databaseIO)
-	err := c.queryRows(ctx, queryDatabaseIO, "database IO", func(rows *sql.Rows) error {
-		var id, sampleMS, fileID int64
-		var name string
+	files := make(map[databaseFile]fileIO) // without the I/O
+	err := c.queryRows(ctx, queryDatabaseFiles, "database files", func(rows *sql.Rows) error {
+		var id databaseFile
 		var f fileIO
-		err := rows.Scan(&id, &name, &sampleMS, &fileID, &f.guid, &f.handle, &f.kind,
-			&f.read.operations, &f.read.stallMS, &f.write.operations, &f.write.stallMS)
+		if err := rows.Scan(&id.database, &id.file, &f.guid, &f.kind); err != nil {
+			return err
+		}
+		files[id] = f
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	current := make(map[string]*databaseIO)
+	err = c.queryRows(ctx, queryDatabaseIO, "database IO", func(rows *sql.Rows) error {
+		var id databaseFile
+		var name string
+		var sampleMS int64
+		var io fileIO
+		err := rows.Scan(&id.database, &name, &sampleMS, &id.file, &io.handle,
+			&io.read.operations, &io.read.stallMS, &io.write.operations, &io.write.stallMS)
 		if err != nil {
 			return err
 		}
-		if !isWorkloadDatabase(name) {
+		f, ok := files[id]
+		if !ok || !isWorkloadDatabase(name) { // the file can be newer than the list
 			return nil
 		}
+		f.handle, f.read, f.write = io.handle, io.read, io.write
 		db := current[name]
 		if db == nil {
 			db = &databaseIO{
-				id:       id,
+				id:       id.database,
 				sampleMS: sampleMS,
 				files:    make(map[int64]fileIO),
 			}
 			current[name] = db
 		}
 		db.sampleMS = max(db.sampleMS, sampleMS)
-		db.files[fileID] = f
+		db.files[id.file] = f
 		return nil
 	})
 	return current, err

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,8 +61,8 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		lab.run(t, "DBCC FREESYSTEMCACHE('ALL') WITH NO_INFOMSGS")
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 		defer cancel()
-		var seconds int64
-		assert.NoError(t, lab.admin.QueryRowContext(ctx, QueryOldestTransaction).Scan(&seconds))
+		_, err := ReadOldestTransaction(ctx, lab.admin)
+		assert.NoError(t, err)
 	})
 
 	t.Run("a running query without a transaction", func(t *testing.T) {
@@ -77,31 +78,52 @@ func TestIntegration_SessionTotals(t *testing.T) {
 		permission := lab.info.serverStatePermission()
 		granted, refused := lab.newLogin(t), lab.newLogin(t)
 		lab.exec(t, fmt.Sprintf("USE master; GRANT %s TO [%s]", permission, granted.name))
-		for name, query := range map[string]string{
-			"blocked sessions":   QueryBlockedSessions,
-			"oldest transaction": QueryOldestTransaction,
-		} {
-			_, err := granted.db.ExecContext(t.Context(), query)
-			assert.NoError(t, err, name)
-			_, err = refused.db.ExecContext(t.Context(), query)
-			assert.ErrorContains(t, err, permission+" permission was denied", name)
-		}
+		_, err := ReadSessionActivity(t.Context(), granted.db)
+		assert.NoError(t, err)
+		_, err = ReadOldestTransaction(t.Context(), granted.db)
+		assert.NoError(t, err)
+		_, err = ReadSessionActivity(t.Context(), refused.db)
+		assert.ErrorContains(t, err, permission+" permission was denied")
+		_, err = ReadOldestTransaction(t.Context(), refused.db)
+		assert.ErrorContains(t, err, permission+" permission was denied")
+	})
+
+	t.Run("active sessions", func(t *testing.T) {
+		lab.requireNothingOpen(t)
+		holder, waiter := lab.open(t, "holder"), lab.open(t, "waiter")
+		holder.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
+		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, waiter)
+		activity, err := ReadSessionActivity(t.Context(), lab.admin)
+		require.NoError(t, err)
+		assert.Equal(t, waitcategory.ActivityLock, activity.Requests[waiter.id])
+		assert.NotContains(t, activity.Requests, holder.id, "it runs nothing")
+		var own, system int
+		require.NoError(t, lab.admin.QueryRowContext(
+			t.Context(),
+			"SELECT @@SPID, (SELECT MIN(session_id) FROM sys.dm_exec_requests AS r WHERE r.session_id < 50)",
+		).Scan(&own, &system))
+		assert.NotContains(t, activity.Requests, own)
+		assert.NotContains(t, activity.Requests, system)
+		holder.exec("ROLLBACK")
 	})
 
 	// The blocker IDs that a test cannot cause go through the statement as rows of the view.
 	t.Run("blocker IDs", func(t *testing.T) {
 		const session, view = 51, "sys.dm_exec_requests AS r"
-		require.Equal(t, 1, strings.Count(QueryBlockedSessions, view))
+		require.Equal(t, 1, strings.Count(QuerySessionActivity, view))
 		for blocker, blocks := range map[string]bool{
 			"60": true, "-2": true, "-3": true, "-4": true,
 			"-5": false, "51": false, "0": false, "NULL": false,
 		} {
-			var blockedBy, waitMs int
 			var id sql.NullInt64
-			query := strings.Replace(QueryBlockedSessions, view, fmt.Sprintf(
-				"(VALUES (%d, %s, 1500)) AS r(session_id, blocking_session_id, wait_time)", session, blocker,
-			), 1)
-			require.NoError(t, lab.admin.QueryRowContext(t.Context(), query).Scan(&blockedBy, &waitMs))
+			activity, err := ReadSessionActivity(t.Context(), replacingQueryer{
+				Queryer: lab.admin,
+				old:     view,
+				new: fmt.Sprintf("(VALUES (%d, %s, 1500, N'LCK_M_S')) "+
+					"AS r(session_id, blocking_session_id, wait_time, wait_type)", session, blocker),
+			})
+			require.NoError(t, err)
 			require.NoError(t, lab.admin.QueryRowContext(t.Context(), "SELECT CAST("+blocker+" AS int)").Scan(&id))
 			reported := observedBlocker{
 				sessionBlocker: sessionBlocker{
@@ -109,11 +131,21 @@ func TestIntegration_SessionTotals(t *testing.T) {
 				},
 			}
 			listed := len(orderBlockers(session, reported, nil, nil)) > 0
-			assert.Equal(t, blocks, blockedBy == 1, "the total with blocker %s", blocker)
-			assert.Equal(t, blocks, waitMs == 1500, "the wait with blocker %s", blocker)
+			assert.Equal(t, blocks, activity.Blocked == 1, "the total with blocker %s", blocker)
+			assert.Equal(t, blocks, activity.LongestWait == 1500*time.Millisecond, "the wait with blocker %s", blocker)
 			assert.Equal(t, blocks, listed, "running queries with blocker %s", blocker)
 		}
 	})
+}
+
+// replacingQueryer changes a statement before it sends it.
+type replacingQueryer struct {
+	Queryer
+	old, new string
+}
+
+func (q replacingQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return q.Queryer.QueryContext(ctx, strings.Replace(query, q.old, q.new, 1), args...)
 }
 
 // requireNothingOpen waits for the transactions of earlier tests to end.
@@ -127,17 +159,16 @@ func (l *sessionLab) requireNothingOpen(t *testing.T) {
 
 func (l *sessionLab) blockedSessions(t *testing.T, db Queryer) (int, time.Duration) {
 	t.Helper()
-	var blocked int
-	var waitMs int64
-	require.NoError(t, db.QueryRowContext(t.Context(), QueryBlockedSessions).Scan(&blocked, &waitMs))
-	return blocked, milliseconds(waitMs)
+	activity, err := ReadSessionActivity(t.Context(), db)
+	require.NoError(t, err)
+	return activity.Blocked, activity.LongestWait
 }
 
 func (l *sessionLab) oldestTransaction(t *testing.T) time.Duration {
 	t.Helper()
-	var seconds int64
-	require.NoError(t, l.admin.QueryRowContext(t.Context(), QueryOldestTransaction).Scan(&seconds))
-	return time.Duration(seconds) * time.Second
+	age, err := ReadOldestTransaction(t.Context(), l.admin)
+	require.NoError(t, err)
+	return age
 }
 
 // requireSameBlockedSessions compares the total with the rows that name a blocker, and returns

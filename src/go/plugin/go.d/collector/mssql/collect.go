@@ -24,8 +24,9 @@ type part struct {
 	gap func()
 }
 
-// newParts returns the parts in the order of the first cycle. The queries that need no memory grant come first,
-// because the others wait when SQL Server is short of memory. Locks and backups can take the longest.
+// newParts returns the parts in the order of the first cycle. Only the executions of jobs, replication, availability
+// groups, backups and locks have queries that need a memory grant. They come last, because they wait when SQL Server is
+// short of memory. Locks and backups can take the longest.
 func (c *Collector) newParts() []part {
 	m := &c.metrics.instance
 	return []part{
@@ -37,8 +38,11 @@ func (c *Collector) newParts() []part {
 		{name: "OS memory", read: c.collectOSMemory, gap: gaps(m.osMemory, m.osPagefile)},
 		{name: "schedulers", read: c.collectSchedulers, gap: gaps(m.tasksWaiting, m.workers)},
 		{name: "tempdb space", read: c.collectTempdb, gap: gaps(m.tempdbSpace)},
-		{name: "blocked processes", read: c.collectBlockedProcesses, gap: gaps(m.blocked, m.longestBlock)},
-		{name: "active sessions", read: c.collectActiveSessions, gap: gaps(m.activeSessions)},
+		{
+			name: "session activity",
+			read: c.collectSessionActivity,
+			gap:  gaps(m.blocked, m.longestBlock, m.activeSessions),
+		},
 		{name: "oldest transaction", read: c.collectOldestTransaction, gap: gaps(m.oldestTransaction)},
 		{name: "database IO", read: c.collectDatabaseIO},
 		{name: "wait stats", read: c.collectWaits},

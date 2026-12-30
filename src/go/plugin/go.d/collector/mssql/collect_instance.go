@@ -43,29 +43,16 @@ func (c *Collector) forgetOtherServer(start time.Time) {
 	c.userDatabases, c.onlineDatabases = nil, nil
 }
 
-func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
-	var blocked, longestWaitMs int64
-	err := c.queryRow(ctx, mssqlfunc.QueryBlockedSessions, "blocked processes", &blocked, &longestWaitMs)
-	if err != nil {
-		return err
-	}
-
-	m := &c.metrics.instance
-	m.blocked.ObserveOptional(map[string]float64{"processes": float64(blocked)})
-	// A wait can start after the server read its clock for this statement.
-	m.longestBlock.ObserveOptional(map[string]float64{"duration": float64(max(0, longestWaitMs)) / 1000})
-	return nil
-}
-
 func (c *Collector) collectOldestTransaction(ctx context.Context) error {
-	var age int64
-	err := c.queryRow(ctx, mssqlfunc.QueryOldestTransaction, "oldest transaction", &age)
+	var age time.Duration
+	err := c.query(ctx, "oldest transaction", func(ctx context.Context) (err error) {
+		age, err = mssqlfunc.ReadOldestTransaction(ctx, c.conn)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-
-	// The start of a transaction is rounded and can be slightly ahead.
-	c.metrics.instance.oldestTransaction.ObserveOptional(map[string]float64{"age": float64(max(0, age))})
+	c.metrics.instance.oldestTransaction.ObserveOptional(map[string]float64{"age": age.Seconds()})
 	return nil
 }
 

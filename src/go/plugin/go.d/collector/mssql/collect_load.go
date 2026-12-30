@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
 
 // activityDimensions has the dimensions of the active sessions chart. Idle sessions have none.
@@ -28,43 +29,30 @@ var activityDimensions = [...]string{
 	waitcategory.ActivityParallelism:      "parallelism",
 }
 
-func (c *Collector) collectActiveSessions(ctx context.Context) error {
-	type session struct {
-		user     bool
-		activity waitcategory.Activity
-	}
-	sessions := make(map[int64]session)
-	err := c.queryRows(ctx, queryActiveSessions, "active sessions", func(rows *sql.Rows) error {
-		var id int64
-		var user bool
-		var waitType string
-		if err := rows.Scan(&id, &user, &waitType); err != nil {
-			return err
-		}
-
-		s, ok := sessions[id]
-		if !ok {
-			s.activity = waitcategory.ActivityIdle
-		}
-		s.user = s.user || user
-		s.activity = min(s.activity, waitcategory.ActivityOf(waitType))
-		sessions[id] = s
-		return nil
+// collectSessionActivity writes the blocked and the active sessions.
+func (c *Collector) collectSessionActivity(ctx context.Context) error {
+	var sessions mssqlfunc.SessionActivity
+	err := c.query(ctx, "session activity", func(ctx context.Context) (err error) {
+		sessions, err = mssqlfunc.ReadSessionActivity(ctx, c.conn)
+		return err
 	})
 	if err != nil {
 		return err
 	}
 
+	m := &c.metrics.instance
+	m.blocked.ObserveOptional(map[string]float64{"processes": float64(sessions.Blocked)})
+	m.longestBlock.ObserveOptional(map[string]float64{"duration": sessions.LongestWait.Seconds()})
 	counts := make(map[string]float64, len(activityDimensions))
 	for _, dimension := range activityDimensions {
 		counts[dimension] = 0
 	}
-	for _, s := range sessions {
-		if s.user && s.activity != waitcategory.ActivityIdle {
-			counts[activityDimensions[s.activity]]++
+	for _, activity := range sessions.Requests {
+		if activity != waitcategory.ActivityIdle {
+			counts[activityDimensions[activity]]++
 		}
 	}
-	c.metrics.instance.activeSessions.ObserveOptional(counts)
+	m.activeSessions.ObserveOptional(counts)
 	return nil
 }
 
