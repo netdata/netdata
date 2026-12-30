@@ -17,9 +17,10 @@ import (
 const maxLabelText = 64
 
 // labelJVMs gives each JVM the value that tells its charts from those of all others. It
-// stays the same as long as the JVM and the plugin run. The only JVM of its application in a running service gets the value
-// of this service, so its charts continue those of the JVM before it. Any other JVM gets
-// a value of its own, because nothing tells which one it replaces.
+// stays the same as long as the JVM and the plugin run. The only JVM of its application
+// in a running service gets the value of this service, so its charts continue those of
+// the JVM before it. Any other JVM gets a value of its own, because nothing tells which
+// one it replaces.
 func labelJVMs(targets []*target, known map[procfs.ID]*target) {
 	type place struct {
 		application jvm.Application
