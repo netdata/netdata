@@ -72,7 +72,7 @@ require (
 	github.com/oschwald/maxminddb-golang v1.13.1
 	github.com/prometheus-community/pro-bing v0.9.1
 	github.com/prometheus/client_model v0.6.3
-	github.com/prometheus/common v0.74.0
+	github.com/prometheus/common v0.75.0
 	github.com/prometheus/prometheus v2.55.1+incompatible
 	github.com/r4sd/go-wsman v0.0.0-20261017002530-e63b50890f9c
 	github.com/redis/go-redis/v9 v9.24.1
