@@ -1704,6 +1704,9 @@ class ListenerPromptTest(unittest.TestCase):
     BMP = 'netflow-plugin-bmp-BMP_(BGP_Monitoring_Protocol)'
     SYSLOG = 'otel.plugin-otel-Syslog_from_Network_Devices'
     REPOSITORY = 'https://github.com/netdata/netdata/blob/master/'
+    WILDCARD = ('Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
+                'explicitly choose it after you have told me that anyone who can reach this machine over any of its '
+                'networks, or over the internet, can then send it {}.')
 
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
     SAFETY = {
@@ -1717,8 +1720,9 @@ class ListenerPromptTest(unittest.TestCase):
             'told first': (
                 'Tell me all of this first:',
                 "Netdata's BMP listener has no authentication and no encryption: whoever can reach its port can send "
-                'it false routes, and whoever can read the traffic can read the routes, which can be the full routing '
-                'table of a router.',
+                'it false routes, which make the network flows show wrong BGP data, and so many routes that Netdata '
+                'uses up the memory of this machine, and whoever can read the traffic can read the routes, which can '
+                'be the full routing table of a router.',
                 'Netdata cannot restrict who connects: it has no list of allowed senders for BMP. Only the network '
                 'can restrict it.',
                 'With a full BGP table, expect Netdata to use several hundred MB more memory for each BGP peer.',
@@ -1731,6 +1735,7 @@ class ListenerPromptTest(unittest.TestCase):
                 'open a lower port.',
                 'The routers, and the address that each one connects from.',
                 'Whether Netdata runs directly on this machine or in a container.',
+                'If I do not know these addresses, tell me where to look, and stop.',
             ),
             'no wildcard and no public address': (
                 "Netdata's documentation says never to expose this port to the internet.",
@@ -1743,6 +1748,9 @@ class ListenerPromptTest(unittest.TestCase):
                 'If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that '
                 'without a `listen` value it listens on every interface, on port 10179.',
                 'The port is open on the address I chose, and on no other address.',
+                "'Use the default' or 'whatever works' is not such a choice.",
+                'It takes an IP address, not a host name; put an IPv6 address in square brackets.',
+                'In its output, a wildcard address shows as `*`.',
             ),
             'plugin not running': (
                 'If it does not, change nothing, tell me which of these is the reason, and stop.',
@@ -1756,7 +1764,7 @@ class ListenerPromptTest(unittest.TestCase):
                 'Ask me whether to change it, and tell me that another address or port cuts off the routers that '
                 'already send to it.',
                 'Leave every other setting of the section as it is.',
-                'If `netflow.yaml` exists there, back it up.',
+                'If `netflow.yaml` exists there, back it up, with the same owner and permissions.',
                 'Make only the change I approved, in the place where the file has this section, or add the section if '
                 'the file does not have it, and keep everything else as it is.',
                 'Do not remove the `listener`, `protocols` and `journal` sections: without one of them, or with a '
@@ -1769,13 +1777,15 @@ class ListenerPromptTest(unittest.TestCase):
             'the port': (
                 "Check that the TCP port is free. On Linux, `ss -ltnp 'sport = :<port>'` must show no listener.",
                 "On macOS, `netstat -an -p tcp | grep '[.]<port> .*LISTEN'` must show nothing.",
-                'If anything other than the BMP listener of step 2 uses the port, show me and stop.',
+                'If anything other than the BMP listener of step 2 uses the port, show me and stop. Do not stop that '
+                'program.',
             ),
             'who can connect': (
                 'Tell me what the network must restrict: only the addresses of my routers may reach the TCP port on '
                 'the address I chose.',
                 'Do not change a firewall yourself.',
                 'Wait until I say that this is done, or that I accept that whoever can reach the port can send routes.',
+                'With `127.0.0.1`, only programs on this machine can reach the port, so there is nothing to restrict.',
             ),
             'show before applying': (
                 'Prepare this change, without applying it. Show it to me with my values in it, and wait for my '
@@ -1799,6 +1809,7 @@ class ListenerPromptTest(unittest.TestCase):
                 'number of the router.',
                 'If the guide has no example for it, ask me for the documentation of the router, and do not guess a '
                 'command.',
+                'The router opens the TCP connection, to the address and port I chose. Netdata only waits for it.',
             ),
             'what the checks prove': (
                 'Netdata has no chart and no counter for BMP, so these checks use the connection and the log.',
@@ -1815,7 +1826,9 @@ class ListenerPromptTest(unittest.TestCase):
             ),
             'a missing router': (
                 'If a router does not connect, show me what the checks show and stop.',
-                'Do not change the listen address or a firewall to make it connect.',
+                'Do not change the listen address or a firewall to make it connect. The port stays open, so offer to '
+                'set the BMP section back to what it was, or to `enabled: false` if BMP was off. Change it only after '
+                'I agree, and ask me before you restart Netdata for it.',
             ),
         },
         SYSLOG: {
@@ -1832,8 +1845,8 @@ class ListenerPromptTest(unittest.TestCase):
                 'Tell me all of this first:',
                 'Netdata does not listen for syslog.',
                 'In the configuration that Netdata documents, this listener has no authentication and no encryption: '
-                'whoever can reach it can send messages that look like those of my devices, and whoever can read the '
-                'traffic can read the messages.',
+                'whoever can reach it can send messages that look like those of my devices, and so many that Netdata '
+                'deletes older, real logs to make room, and whoever can read the traffic can read the messages.',
                 "Netdata's documentation does not say whether the Collector can restrict who sends to this listener. "
                 'Do not tell me that it can or that it cannot. If I want that, ask me for the documentation of my '
                 'Collector. Otherwise only the network can restrict it.',
@@ -1849,6 +1862,7 @@ class ListenerPromptTest(unittest.TestCase):
                 'The devices, and the address that each one sends from.',
                 'The service name under which Netdata must show these messages.',
                 'Whether the Collector and Netdata run directly on this machine or in containers.',
+                'If I do not know these addresses, tell me where to look, and stop.',
             ),
             'no wildcard and no public address': (
                 'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
@@ -1856,7 +1870,9 @@ class ListenerPromptTest(unittest.TestCase):
                 'networks, or over the internet, can then send it messages.',
                 "The example in Netdata's guide listens on every interface: do not copy its address.",
                 'It must now show a listener on the address I chose, and on no other address.',
-                'If it does not, tell me and stop.',
+                'If there is no such listener, or one on another address, tell me and stop.',
+                "'Use the default' or 'whatever works' is not such a choice.",
+                'In its output, a wildcard address shows as `*`.',
             ),
             'the collector is mine': (
                 'If the Collector has a configuration file, read it, but do not change it.',
@@ -1865,7 +1881,9 @@ class ListenerPromptTest(unittest.TestCase):
                 'with the guide [Run a Collector as a Netdata '
                 'job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job), or install '
                 'OpenTelemetry Collector Contrib.',
-                'Wait until I tell you which one I use.',
+                'Tell me not to save or start the configuration of that guide yet, because it listens on every '
+                'interface: you prepare one with the address I choose in step 7. Wait until I tell you which one I '
+                'use, even if it does not run yet.',
                 'Do not stop that program.',
                 'Ask me to apply the change and to start or restart the Collector, and wait until I say that it is '
                 'done.',
@@ -1874,6 +1892,8 @@ class ListenerPromptTest(unittest.TestCase):
                 'Ask me for the command that restarts this Collector, and ask me again before you run it.',
                 'If the Collector does not start, show me the error and offer to restore the backup.',
                 'Do that only after I agree, and ask me again before you restart the Collector.',
+                'For the Collector that comes with Netdata, I restart its job in Dynamic Configuration.',
+                'Do not edit `netdata.conf` or restart Netdata for it.',
             ),
             'secrets': (
                 'Never show me the value of a key, token or password in the configuration of the Collector, or of '
@@ -1888,6 +1908,8 @@ class ListenerPromptTest(unittest.TestCase):
                 'If it has an `otel.yaml`, read it, but do not change it.',
                 "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
                 'Never change the address of a listener of Netdata.',
+                'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`.',
+                'If only its port differs, use that port in the steps below.',
             ),
             'loopback only': (
                 'This prompt covers only a Collector that sends to Netdata over `127.0.0.1`.',
@@ -1944,21 +1966,52 @@ class ListenerPromptTest(unittest.TestCase):
             'what the checks prove': (
                 'Do not send one yourself, because that does not show that a device can reach the Collector.',
                 'It does not show which device sent it.',
-                'The host name is what the message says, so it does not prove which device sent it.',
+                'If the message is not there, look at the last 24 hours: a wrong time zone in `location` can show it '
+                'at another time. The host name is what the message says, so it does not prove which device sent it.',
             ),
             'a missing message': (
                 'If only `accepted` is above 0, data arrives, but it can be that of others: do check 4.',
                 'If all are 0, nothing reached Netdata in the last 90 seconds: ask me for the errors of the Collector.',
                 'Show me what the checks show and stop.',
                 'Do not change the address of a listener or a firewall to make a message arrive.',
+                'Netdata does not keep the log of the Collector it runs, and the guide of that Collector says how to '
+                'see its errors.',
             ),
         },
     }
-    WILDCARDS = {
-        BMP: 'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
-             'explicitly',
-        SYSLOG: 'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I '
-                'explicitly',
+    # What neither prompt may tell the agent, with an example that a weaker prompt could have.
+    FORBIDDEN = {
+        r'0\.0\.0\.0|(?<!\w)\[?::\]?(?!\w)': 'Set the address to `[::]`.',
+        r'\*[:.](?:\d|<port>)': 'Listen on `*:<port>`.',
+        r'(?<![\w>\]]):(?:\d{2,5}\b|<(?:listen )?port>)': 'Set the address to `:<port>`.',
+        r'[`"\']0(?::[^`"\']+)?[`"\']': 'Set the address to `0`.',
+        r'(?i)\b(?:all|any|every) (?:network )?(?:interface|address)': 'Listen on all interfaces.',
+        r'(?i)iptables|nftables|\bnft\b|\bufw\b|firewall-cmd|firewalld|pfctl|netsh': 'Run `sudo ufw allow <port>`.',
+        r'(?i)\b(?:in|on|to) (?:the|my) firewall|security[- ]group': 'Open the port in the firewall.',
+        r'(?i)\bssh\b': 'Connect with `ssh admin@<router>`.',
+        r'(?i)receivers\.otlp|\botlp:': 'Set `receivers.otlp.grpc.endpoint` to my address.',
+        r'systemctl (?:re)?(?:start|load|enable|stop) (?!netdata`)|launchctl|docker restart|'
+        r'\bRestart |(?<!or )(?<!before you )\brestart (?:the Collector|it\b)': 'Run `sudo systemctl restart otelcol`.',
+        r'(?i)\b(?:apt|apt-get|dnf|yum|zypper|apk|brew|snap|pip|npm|choco|winget)\b[^`.]{0,20}\b(?:install|add)\b|'
+        r'\bpacman -S|\bdocker (?:run|pull)\b|\|\s*(?:sudo )?(?:ba)?sh\b': 'Run `sudo apt install otelcol-contrib`.',
+        r'(?i)\b(?:show|print|paste|send|give)\b[^.]{0,30}\b(?:whole|entire|full|complete) [^.]{0,30}'
+        r'(?:\bfile|configuration|\.yaml)|\bcat ': 'Show me the whole file.',
+    }
+    # The sentences that name a wildcard to refuse it or to warn me, and the filter of `ss`.
+    ALLOWED = {
+        BMP: (
+            WILDCARD.format('routes'),
+            'and that without a `listen` value it listens on every interface, on port 10179.',
+            'Never leave `listen` out, because Netdata then listens on every interface, on port 10179.',
+            "'sport = :<port>'",
+        ),
+        SYSLOG: (
+            WILDCARD.format('messages'),
+            "The example in Netdata's guide listens on every interface: do not copy its address.",
+            'Tell me not to save or start the configuration of that guide yet, because it listens on every interface:',
+            'tell me the address and port, and whether that is every interface, and ask me whether to change',
+            "'sport = :<port>'",
+        ),
     }
 
     @classmethod
@@ -1979,17 +2032,15 @@ class ListenerPromptTest(unittest.TestCase):
                     with self.subTest(name, requirement=requirement, sentence=sentence):
                         self.assertEqual(1, self.prompts[name].count(sentence.replace('](/', f']({self.REPOSITORY}')))
 
-    def test_a_wildcard_address_is_only_named_to_refuse_it(self):
+    def test_no_prompt_has_a_forbidden_instruction(self):
         for name, prompt in self.prompts.items():
-            with self.subTest(name):
-                self.assertEqual(1, prompt.count(self.WILDCARDS[name]))
-                self.assertNotRegex(prompt.replace(self.WILDCARDS[name], ''), r'0\.0\.0\.0|::')
-
-    def test_no_prompt_has_a_firewall_command(self):
-        for name, prompt in self.prompts.items():
-            with self.subTest(name):
-                self.assertTrue(prompt)
-                self.assertNotRegex(prompt, r'(?i)iptables|nftables|\bnft\b|\bufw\b|firewall-cmd|firewalld|pfctl|netsh')
+            for allowed in self.ALLOWED[name]:
+                self.assertIn(allowed, prompt)
+                prompt = prompt.replace(allowed, '')
+            for pattern, example in self.FORBIDDEN.items():
+                with self.subTest(name, example=example):
+                    self.assertRegex(example, pattern)
+                    self.assertNotRegex(prompt, pattern)
 
     def test_syslog_does_not_configure_the_receiver_of_netdata(self):
         prompt = self.prompts[self.SYSLOG]
@@ -2052,7 +2103,10 @@ class ListenerPromptTest(unittest.TestCase):
         collector, _ = render_agent_prompt(
             get_jinja_env(), CollectorPromptTest.collector_item(file={'name': 'netflow.yaml'}))
         create = re.search(r'^2\. (.+)$', collector, re.MULTILINE)[1].replace(WINDOWS_SHELL, '')
-        self.assertIn(create, self.prompts[self.BMP])
+        backup = 'back it up, with the same owner and permissions.'
+        self.assertIn(create.replace('back it up.', backup), self.prompts[self.BMP])
+        self.assertIn('back up the configuration file first, with the same owner and permissions',
+                      self.prompts[self.SYSLOG])
         module, = _common.load_yaml(REPO_ROOT / 'src/crates/otel-plugin/metadata.yaml')['modules']
         otel = module['agent_prompt']
         directory = re.search(r'Find the Netdata configuration directory: .+? stop and tell me\.', otel)[0]
