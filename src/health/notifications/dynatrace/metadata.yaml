@@ -69,7 +69,7 @@
               You can read more [here](https://docs.dynatrace.com/docs/dynatrace-api/environment-api/events-v2/post-event#openapi-parameter-body-objects-openapienv2).
           - name: 'DEFAULT_RECIPIENT_DYNATRACE'
             default_value: ''
-            description: "Set `DEFAULT_RECIPIENT_DYNATRACE` to any text except `disabled`. Netdata sends Dynatrace notifications only when it is set; the text itself is not used."
+            description: "Set `DEFAULT_RECIPIENT_DYNATRACE` to any text except `disabled`. Netdata sends Dynatrace notifications for a role only if that role has a recipient (this one, or `role_recipients_dynatrace[...]`). The text is not sent anywhere."
             required: true
       examples:
         folding:
@@ -91,6 +91,7 @@
               DYNATRACE_TAG_VALUE="SERVERTAG"
               DYNATRACE_ANNOTATION_TYPE="Netdata Alert"
               DYNATRACE_EVENT="AVAILABILITY_EVENT"
+              DEFAULT_RECIPIENT_DYNATRACE="netdata"
   troubleshooting:
     problems:
       list: []

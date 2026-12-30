@@ -41,7 +41,7 @@
             required: true
           - name: 'ALERTA_API_KEY'
             default_value: ''
-            description: "Set `ALERTA_API_KEY` to your API key."
+            description: "Set `ALERTA_API_KEY` to your API key. It is needed when authentication is enabled in Alerta."
             required: true
             detailed_description: |
               You will need an API key to send messages from any source, if Alerta is configured to use authentication (recommended). To create a new API key:
@@ -52,7 +52,7 @@
             description: "Set `DEFAULT_RECIPIENT_ALERTA` to the default recipient environment you want the alert notifications to be sent to. All roles will default to this variable if left unconfigured."
             required: true
             detailed_description: |
-              The `DEFAULT_RECIPIENT_ALERTA` can be edited in the following entries at the bottom of the same file:
+              You can set a different environment per role with these entries at the bottom of the same file:
 
               ```text
               role_recipients_alerta[sysadmin]="Systems"

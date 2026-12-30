@@ -100,7 +100,7 @@ setup:
           detailed_description: |
             If the server fails to receive the data after that many failures, data loss on the connector instance is expected (Netdata will also log it).
         - name: 'timeout ms'
-          default_value: 'update_every * 1000 - 500'
+          default_value: '[exporting:global].update every * 1000 - 500'
           description: 'The timeout in milliseconds to wait for the external database server to process the data.'
           required: false
         - name: 'send hosts matching'
@@ -150,8 +150,8 @@ setup:
           folding:
             enabled: false
           description: |
-            The default socket timeout depends on the exporting connector update interval.
-            The timeout is 500 ms shorter than the interval (but not less than 1000 ms). You can alter the timeout using the sockettimeoutms MongoDB URI option.
+            The default socket timeout is 500 ms shorter than the `update every` interval of the `[exporting:global]` section.
+            It is 1000 ms if the connector's own `update every` is less than 2 seconds. You can alter the timeout using the sockettimeoutms MongoDB URI option.
           config: |
             [mongodb:my_instance]
                 enabled = yes
