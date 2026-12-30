@@ -387,8 +387,8 @@ func TestQueryWaits_ChartAndTableAgree(t *testing.T) {
 				// The chart shows the first rows of the table, and the others together.
 				wantSeries := make(map[string][]int)
 				for i, id := range ranked {
-					if i >= queryWaitsSeries {
-						id = otherWaitsID
+					if i >= chartSeries {
+						id = otherRowID
 					}
 					if wantSeries[id] == nil {
 						wantSeries[id] = make([]int, bars)
@@ -459,39 +459,9 @@ func TestQueryWaits_TimeWithoutSamples(t *testing.T) {
 	})
 }
 
-func TestNewWaitBars(t *testing.T) {
-	day := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
-	tests := map[string]struct {
-		after, length time.Duration
-		start, width  time.Duration
-		count         int
-	}{
-		"no time":             {after: 30 * time.Second, width: time.Minute, count: 1},
-		"seconds":             {after: 30 * time.Second, length: 10 * time.Second, width: time.Minute, count: 1},
-		"an hour":             {length: time.Hour, width: time.Minute, count: 60},
-		"an hour, not at :00": {after: 30 * time.Second, length: time.Hour, width: time.Minute, count: 61},
-		"6 hours": {
-			after:  time.Hour + 7*time.Minute,
-			length: 6 * time.Hour,
-			start:  time.Hour + 6*time.Minute,
-			width:  6 * time.Minute,
-			count:  61,
-		},
-		"a day": {length: 24 * time.Hour, width: 24 * time.Minute, count: 60},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			bars := newWaitBars(day.Add(test.after), day.Add(test.after+test.length))
-			assert.Equal(t, test.width, bars.width)
-			assert.Equal(t, test.start, bars.start.Sub(day))
-			assert.Equal(t, test.count, bars.count)
-		})
-	}
-}
-
 func TestQueryWaits_RowLimit(t *testing.T) {
 	h := newWaitsHistory(t)
-	const queries = queryWaitsRows + 50
+	const queries = groupRows + 50
 	for at := 10; at <= 60; at += 10 {
 		var sessions []sessionhistory.Session
 		for i := range queries {
@@ -508,9 +478,9 @@ func TestQueryWaits_RowLimit(t *testing.T) {
 	}
 
 	rows := rowsByColumn(t, h.call(0, 60, nil))
-	require.Len(t, rows, queryWaitsRows+1)
+	require.Len(t, rows, groupRows+1)
 	assert.Equal(t, "SELECT 0x0000", rows[0]["Query"])
-	other := rows[queryWaitsRows]
+	other := rows[groupRows]
 	assert.Equal(t, "[other]", other["Query"])
 	assert.Equal(t, int64(50*10*1000), other["Total Time"])
 	assert.Equal(t, int64(50*10*1000), other["CPU"])
@@ -530,7 +500,7 @@ func TestWaitTimes_GroupLimit(t *testing.T) {
 		parts[i].From = start.Add(time.Duration(i) * interval)
 		parts[i].To = parts[i].From.Add(interval)
 	}
-	bars := newWaitBars(start, parts[samples-1].To)
+	bars := newTimeBars(start, parts[samples-1].To)
 	times := newWaitTimes(queryWaitsViews[0], queryWaitsFilter{}, bars, parts)
 	request := func(sample int, hash, application string) {
 		times.add(&sessionhistory.ActiveRequest{
@@ -559,7 +529,7 @@ func TestWaitTimes_GroupLimit(t *testing.T) {
 	report := newQueryWaitsReport(times, queryWaitsRequest{
 		view: queryWaitsViews[0],
 	})
-	require.Len(t, report.listed, queryWaitsRows)
+	require.Len(t, report.listed, groupRows)
 	assert.Equal(t, "always", report.listed[0].group.query.Hash)
 	assert.Equal(t, samples*interval, report.listed[0].total)
 	assert.Equal(t, "late", report.listed[1].group.query.Hash, "a query that starts late still ranks")
@@ -616,7 +586,7 @@ func TestTally_MainKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var tallied tally[string]
 			for i, e := range test.entries {
-				tallied.add(e.key, e.duration, i, queryWaitsDetailLimit, strings.Compare)
+				tallied.add(e.key, e.duration, i, mainValueLimit, strings.Compare)
 			}
 			assert.Equal(t, test.want, tallied.ranked(strings.Compare)[0])
 		})
@@ -643,8 +613,8 @@ func TestTally_Bound(t *testing.T) {
 				key, duration = 500+k, 1+random.IntN(3)
 			}
 			d := time.Duration(duration) * time.Second
-			tallied.add(key, d, i, queryWaitsDetailLimit, cmp.Compare)
-			require.LessOrEqual(t, len(tallied.times), queryWaitsDetailLimit)
+			tallied.add(key, d, i, mainValueLimit, cmp.Compare)
+			require.LessOrEqual(t, len(tallied.times), mainValueLimit)
 			full[key] += d
 			total += d
 		}
@@ -824,7 +794,8 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 	}, waits)
 
 	for label, response := range follow("Blockers in This Timeframe", map[string]string{}) {
-		assert.Equal(t, 200, response.Status, label)
+		require.Equal(t, 200, response.Status, label)
+		assert.Contains(t, response.Columns, "Blocking Application", label)
 	}
 }
 

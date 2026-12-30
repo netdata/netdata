@@ -26,8 +26,9 @@ const (
 type Window struct {
 	// Committed contains the IDs of all sample markers in the selection, including idle samples.
 	Committed map[string]bool
-	// Samples is the number of samples that stand for time in the selection.
-	Samples int
+	// Samples are in order of time, without those that stand for no time in the selection. Their parts of the selection do
+	// not overlap.
+	Samples []SampledPart
 	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
@@ -82,7 +83,12 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
 		if counted > 0 {
-			w.Samples++
+			w.Samples = append(w.Samples, SampledPart{
+				From:     sample.Time.Add(-counted),
+				To:       sample.Time,
+				Sessions: sample.Sessions,
+				id:       sample.ID,
+			})
 		}
 		// Logs includes the left endpoint and tied timestamps. A marker
 		// with no time to credit still needs its heads verified.

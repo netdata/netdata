@@ -33,7 +33,8 @@ type SampledTime struct {
 type SampledPart struct {
 	From, To time.Time
 	Sessions int // before applying the row limit
-	// Found is the number of its rows that ReadRequests found. The others are over the row limit or no longer stored.
+	// Found is the number of its rows that ReadRequests found. The others are over the row limit or no longer stored. It is
+	// zero in a Window.
 	Found int
 	id    string
 }

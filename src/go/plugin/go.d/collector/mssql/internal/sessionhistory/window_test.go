@@ -376,7 +376,9 @@ func TestWindow_CheckHeads_VisitsSamplesWithTime(t *testing.T) {
 		got[row.Session.ID] = duration
 	}))
 	assert.Equal(t, map[int]time.Duration{54: 5 * time.Second}, got)
-	assert.Equal(t, 1, w.Samples)
+	require.Len(t, w.Samples, 1)
+	assert.Equal(t, from.Add(5*time.Second), w.Samples[0].To)
+	assert.Equal(t, 5*time.Second, w.Samples[0].To.Sub(w.Samples[0].From))
 	assert.Equal(t, map[string]bool{"52": true, "54": true}, w.Committed)
 }
 

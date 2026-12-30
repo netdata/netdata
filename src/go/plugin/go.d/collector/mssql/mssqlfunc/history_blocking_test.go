@@ -798,8 +798,7 @@ func TestBlockingHistory_MultipleRequestsInUnnamedGroup(t *testing.T) {
 				ID: "mars", Source: sessionhistory.SourceAgent, Time: at, ServerTime: at,
 				Interval: 10 * time.Second, Sessions: len(rows), Heads: heads, BlockedSessions: countBlockedSessions(test.rows),
 			}, rows))
-			lines, err := readBlockerLines(ctx, &rec.Stream, at.Add(-10*time.Second), at)
-			require.NoError(t, err)
+			lines := readBlockerLines(t, &rec.Stream, at.Add(-10*time.Second), at)
 			require.Len(t, lines, 1)
 			assert.Equal(t, test.want, lines[0].blockedSessions)
 			assert.Equal(t, time.Duration(test.want)*10*time.Second, lines[0].blockedTime)
@@ -1014,6 +1013,16 @@ func TestBlockingHistory_Limits(t *testing.T) {
 	assert.Equal(t, blockingHistoryLimit+5, ranked[0].blockedSessions)
 }
 
+// readBlockerLines returns the rows of the view by blocker.
+func readBlockerLines(t *testing.T, stream *sessionhistory.Stream, after, before time.Time) []*blockerLine {
+	t.Helper()
+	result, err := readBlockingHistory(t.Context(), stream, blockingRequest{
+		view: blockersViews[0],
+	}, after, before)
+	require.NoError(t, err)
+	return result.lines
+}
+
 func callBlockingHistory(t *testing.T, store *sessionhistory.Store, payload map[string]any) *funcapi.FunctionResponse {
 	t.Helper()
 	body, err := json.Marshal(payload)
@@ -1055,13 +1064,7 @@ func TestBlockingHistory_ReportWindow(t *testing.T) {
 					require.NoError(t, rec.AddSample(t.Context(), s.Sample, s.Sessions))
 				}
 				require.NoError(t, rec.AddGap(t.Context(), fill.Gap))
-				lines, err := readBlockerLines(
-					t.Context(),
-					&rec.Stream,
-					start.Add(-501*time.Second),
-					start.Add(-499*time.Second),
-				)
-				require.NoError(t, err)
+				lines := readBlockerLines(t, &rec.Stream, start.Add(-501*time.Second), start.Add(-499*time.Second))
 				require.Len(t, lines, min(test.roots, 200)+1)
 				if test.limited {
 					assert.Contains(t, lines[0].note, "row limit")

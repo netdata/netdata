@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -29,13 +28,11 @@ const (
 		"a query that few samples contain can have had much more or less time. " +
 		"A request without a wait counts as CPU: it runs, or waits for a CPU. Idle sessions and WAITFOR do not count. " +
 		"A parallel query counts once, with what its workers do. In samples of earlier versions it mostly says Parallelism. " +
-		"Blocking History has rows only for blockers that a sample found, and can count less for a blocker in a single sample, so its rows can add up to much less. " +
+		"Blocking History counts less for a blocker in a single sample, so its rows can add up to much less. By application, host or login it counts as here. " +
 		"Query Store leaves out the time that a commit waits for the transaction log. " +
 		"A step of a SQL Server Agent job can appear as two applications, one with the ID of the job and one with its name. " +
 		queryTextWarning
 
-	queryWaitsRows         = 200
-	queryWaitsSeries       = 10
 	queryWaitsDefaultRange = time.Hour
 	queryWaitsTimeout      = 30 * time.Second
 
@@ -43,13 +40,6 @@ const (
 	// paramQueryWaitsQuery is not named "query": dashboards send the text of a search under that name.
 	paramQueryWaitsQuery       = paramStatement
 	paramQueryWaitsApplication = "application"
-
-	queryWaitsAll = "all" // the choice of a filter that selects everything
-	// queryWaitsNoQuery selects nothing. The dashboard offers a link on every row, and one without a query would open
-	// all of them.
-	queryWaitsNoQuery = "none"
-	// queryWaitsFilterChoices is the number of queries and of applications that the filters offer.
-	queryWaitsFilterChoices = 50
 )
 
 // IDs of the views.
@@ -167,7 +157,7 @@ func queryWaitsParams(queries, applications []funcapi.ParamOption) []funcapi.Par
 	}
 	all := func(name string) funcapi.ParamOption {
 		return funcapi.ParamOption{
-			ID:      queryWaitsAll,
+			ID:      filterAll,
 			Name:    name,
 			Default: true,
 		}
@@ -184,7 +174,7 @@ func queryWaitsParams(queries, applications []funcapi.ParamOption) []funcapi.Par
 			ID:   paramQueryWaitsQuery,
 			Name: "Query",
 			Help: fmt.Sprintf("Show a single query. The list has the %d queries with the most time in the timeframe.",
-				queryWaitsFilterChoices),
+				filterChoices),
 			Options:         append([]funcapi.ParamOption{all("All queries")}, queries...),
 			UniqueView:      true,
 			DependsOn:       []string{paramServer},
@@ -194,7 +184,7 @@ func queryWaitsParams(queries, applications []funcapi.ParamOption) []funcapi.Par
 			ID:   paramQueryWaitsApplication,
 			Name: "Application",
 			Help: fmt.Sprintf("Show a single application. The list has the %d applications with the most time in the "+
-				"timeframe.", queryWaitsFilterChoices),
+				"timeframe.", filterChoices),
 			Options:         append([]funcapi.ParamOption{all("All applications")}, applications...),
 			UniqueView:      true,
 			DependsOn:       []string{paramServer},
@@ -204,7 +194,7 @@ func queryWaitsParams(queries, applications []funcapi.ParamOption) []funcapi.Par
 }
 
 // queryOptionID and valueOptionID are the IDs of queries and values in selectors, charts and rows. They never look like
-// the names with a meaning of their own, such as queryWaitsAll: applications can have any name.
+// the names with a meaning of their own, such as filterAll: applications can have any name.
 func queryOptionID(q sessionhistory.QueryID) string {
 	id, _ := json.Marshal([]string{q.Database, q.Hash, q.Command}) // cannot fail for strings
 	return base64.RawURLEncoding.EncodeToString(id)
@@ -255,8 +245,8 @@ func parseQueryWaitsRequest(params funcapi.RawParams) (queryWaitsRequest, error)
 		return request, err
 	}
 	switch query {
-	case "", queryWaitsAll:
-	case queryWaitsNoQuery:
+	case "", filterAll:
+	case filterNone:
 		request.nothing = true
 	default:
 		id, err := parseQueryOptionID(query)
@@ -270,7 +260,7 @@ func parseQueryWaitsRequest(params funcapi.RawParams) (queryWaitsRequest, error)
 	if err != nil {
 		return request, err
 	}
-	if application != "" && application != queryWaitsAll {
+	if application != "" && application != filterAll {
 		name, ok := strings.CutPrefix(application, "=")
 		if !ok {
 			return request, errors.New("application must be all, or = and the name of the application")
@@ -342,7 +332,7 @@ func readQueryWaits(
 	if err != nil {
 		return nil, err
 	}
-	times := newWaitTimes(request.view, request.filter, newWaitBars(after, before), sampled.Samples)
+	times := newWaitTimes(request.view, request.filter, newTimeBars(after, before), sampled.Samples)
 	if !request.nothing {
 		if err := sampled.ReadRequests(ctx, times.add); err != nil {
 			return nil, err
@@ -385,14 +375,14 @@ func newQueryWaitsReport(times *waitTimes, request queryWaitsRequest) *queryWait
 		other:     times.dropped,
 		notStored: times.notStored(),
 	}
-	if len(r.listed) > queryWaitsRows {
+	if len(r.listed) > groupRows {
 		if r.other == nil {
 			r.other = newWaitLine(waitGroup{}, times.bars.count)
 		}
-		for _, line := range r.listed[queryWaitsRows:] {
+		for _, line := range r.listed[groupRows:] {
 			r.other.merge(line)
 		}
-		r.listed = r.listed[:queryWaitsRows]
+		r.listed = r.listed[:groupRows]
 	}
 	for _, line := range r.listed {
 		r.total += line.total
@@ -414,7 +404,7 @@ func (r *queryWaitsReport) filtered() bool { return r.request.nothing || r.filte
 
 // firstChoices returns the first keys, and the selected one also when it is not among them.
 func firstChoices[K comparable](keys []K, selected *K) []K {
-	keys = keys[:min(len(keys), queryWaitsFilterChoices)]
+	keys = keys[:min(len(keys), filterChoices)]
 	if selected != nil && !slices.Contains(keys, *selected) {
 		keys = append(keys, *selected)
 	}
@@ -444,10 +434,8 @@ func (r *queryWaitsReport) queriesToName() map[sessionhistory.QueryID]int {
 	return queries
 }
 
-const unknownWaitValue = "[not known]"
-
 func (r *queryWaitsReport) queryText(query sessionhistory.QueryID) string {
-	return cmp.Or(r.texts[query], query.Hash, query.Command, unknownWaitValue)
+	return cmp.Or(r.texts[query], query.Hash, query.Command, unknownValue)
 }
 
 func (r *queryWaitsReport) queryLabel(query sessionhistory.QueryID) string {
@@ -468,7 +456,7 @@ func (r *queryWaitsReport) queryOptions() []funcapi.ParamOption {
 	}
 	if r.request.nothing {
 		options = append(options, funcapi.ParamOption{
-			ID:   queryWaitsNoQuery,
+			ID:   filterNone,
 			Name: "No query",
 		})
 	}
@@ -480,16 +468,14 @@ func (r *queryWaitsReport) applicationOptions() []funcapi.ParamOption {
 	for _, application := range r.applicationChoices {
 		options = append(options, funcapi.ParamOption{
 			ID:   valueOptionID(application),
-			Name: cmp.Or(application, unknownWaitValue),
+			Name: cmp.Or(application, unknownValue),
 		})
 	}
 	return options
 }
 
-// Names of the time that has no row or series of its own.
+// The time of sessions that are not in the history.
 const (
-	otherWaitsID       = "other"
-	otherWaitsName     = "[other]"
 	notStoredWaitsID   = "not_stored"
 	notStoredWaitsName = "[not stored]"
 )
@@ -501,53 +487,36 @@ func (r *queryWaitsReport) groupID(group waitGroup) string {
 	return valueOptionID(group.value)
 }
 
-// chart has the average number of sessions in each bar: their time in the bar, divided by the time of the bar that has
-// samples. A bar without samples has no value.
+// chart has the average number of sessions that ran or waited in each bar.
 func (r *queryWaitsReport) chart() *funcapi.TimeChart {
-	chart := &funcapi.TimeChart{
-		ID:       r.view.id,
-		Name:     r.view.name,
-		Title:    "Average number of sessions that ran or waited",
-		Units:    "sessions",
-		Start:    r.bars.start,
-		BarWidth: r.bars.width,
-		Bars:     r.bars.count,
-	}
-	add := func(id, name string, line *waitLine) {
-		values := make([]float64, r.bars.count)
-		for bar, recorded := range r.recorded {
-			values[bar] = math.NaN()
-			if recorded > 0 {
-				values[bar] = float64(line.byBar[bar]) / float64(recorded)
-			}
-		}
-		chart.Series = append(chart.Series, funcapi.TimeChartSeries{
-			ID:     id,
-			Name:   name,
-			Values: values,
-		})
-	}
-
-	shown := r.listed[:min(len(r.listed), queryWaitsSeries)]
-	for _, line := range shown {
-		name := cmp.Or(line.group.value, unknownWaitValue)
+	rows := make([]sessionTime, 0, len(r.listed)+1)
+	for _, line := range r.listed {
+		name := cmp.Or(line.group.value, unknownValue)
 		if r.view.id == queryWaitsByQuery {
 			name = r.queryLabel(line.group.query)
 		}
-		add(r.groupID(line.group), name, line)
-	}
-	rest := newWaitLine(waitGroup{}, r.bars.count)
-	for _, line := range r.listed[len(shown):] {
-		rest.merge(line)
+		rows = append(rows, sessionTime{
+			id:    r.groupID(line.group),
+			name:  name,
+			byBar: line.byBar,
+		})
 	}
 	if r.other != nil {
-		rest.merge(r.other)
+		rows = append(rows, sessionTime{
+			id:    otherRowID,
+			name:  otherRowName,
+			byBar: r.other.byBar,
+		})
 	}
-	if rest.total > 0 {
-		add(otherWaitsID, otherWaitsName, rest)
-	}
+	series := averageSessions(rows, r.recorded)
 	if !r.filtered() && r.notStored.total > 0 {
-		add(notStoredWaitsID, notStoredWaitsName, r.notStored)
+		series = append(series, averageSessions([]sessionTime{
+			{
+				id:    notStoredWaitsID,
+				name:  notStoredWaitsName,
+				byBar: r.notStored.byBar,
+			},
+		}, r.recorded)...)
 	}
-	return chart
+	return r.bars.chart(r.view.id, r.view.name, "Average number of sessions that ran or waited", series)
 }

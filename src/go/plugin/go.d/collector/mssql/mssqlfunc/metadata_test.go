@@ -46,7 +46,7 @@ func TestMetadata_DocumentsFunctions(t *testing.T) {
 		errorInfoMethodID:       pageColumns(t, errorInfoColumns, valueColumnMeta),
 		blockingHistoryMethodID: pageColumns(t, blockingHistoryColumns, valueColumnMeta),
 	}
-	// Deadlock Info and Query Waits have more than one table. The page lists a column of several once.
+	// These Functions have more than one table. The page lists a column of several once.
 	addTable := func(method string, table []collecttest.MetadataFunctionColumn) {
 		for _, column := range table {
 			listed := func(c collecttest.MetadataFunctionColumn) bool { return c.Name == column.Name }
@@ -58,6 +58,9 @@ func TestMetadata_DocumentsFunctions(t *testing.T) {
 	addTable(deadlockInfoMethodID, pageColumns(t, deadlockPatternColumns, valueColumnMeta))
 	for _, view := range queryWaitsViews {
 		addTable(queryWaitsMethodID, pageColumns(t, queryWaitsColumns(view), valueColumnMeta))
+	}
+	for _, view := range blockersViews[1:] {
+		addTable(blockingHistoryMethodID, pageColumns(t, blockerGroupColumns(view), valueColumnMeta))
 	}
 
 	check := func(methods []funcapi.FunctionConfig, jobSelectable bool) {
@@ -75,8 +78,11 @@ func TestMetadata_DocumentsFunctions(t *testing.T) {
 			if !jobSelectable {
 				function.AcceptedParams = append(slices.Clone(function.AcceptedParams), paramServer)
 			}
-			if method.ID == queryWaitsMethodID { // a response has them, after the server
+			switch method.ID { // a response has them, after the server
+			case queryWaitsMethodID:
 				function.Parameters = queryWaitsParams(nil, nil)
+			case blockingHistoryMethodID:
+				function.Parameters = blockingHistoryParams(nil)
 			}
 			for i, param := range function.Parameters {
 				if param.ID == paramSort && (method.ID == topQueriesMethodID || method.ID == queryHistoryMethodID) {

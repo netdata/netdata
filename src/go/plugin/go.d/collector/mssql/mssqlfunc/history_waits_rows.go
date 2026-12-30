@@ -64,8 +64,8 @@ func (r *queryWaitsReport) rows() []*waitRow {
 			)
 		}
 		add(&waitRow{
-			id:   otherWaitsID,
-			name: otherWaitsName,
+			id:   otherRowID,
+			name: otherRowName,
 			line: r.other,
 			note: note,
 		})
@@ -98,7 +98,7 @@ func (r *queryWaitsReport) rows() []*waitRow {
 func (r *queryWaitsReport) groupRow(line *waitLine) *waitRow {
 	row := &waitRow{
 		id:     r.groupID(line.group),
-		name:   cmp.Or(line.group.value, unknownWaitValue),
+		name:   cmp.Or(line.group.value, unknownValue),
 		group:  &line.group,
 		line:   line,
 		seenIn: r.seenIn(line),
@@ -173,6 +173,8 @@ func unsampledWaitRows(parts []sessionhistory.Unsampled) []*waitRow {
 const (
 	waitsViewColumn  = "waitsView"
 	waitsQueryColumn = "waitsQuery"
+	// blockersViewColumn is also a column of Blocking History.
+	blockersViewColumn = "blockersView"
 )
 
 // waitsOfQueryLink opens this Function for one query. It keeps the application filter.
@@ -202,12 +204,16 @@ var waitsOfQueryLink = funcapi.RowLink{
 
 var allBlockersLink = funcapi.RowLink{
 	Name:     "Blockers in This Timeframe",
-	Help:     "Show in Blocking History which sessions blocked others, for all queries",
-	Function: "mssql:" + blockingHistoryMethodID,
+	Help:     "Show in Blocking History which applications blocked others, for all queries",
+	Function: blockingHistoryFunction,
 	Selections: []funcapi.RowLinkSelection{
 		{
 			Param:     paramServer,
 			Selection: paramServer,
+		},
+		{
+			Param:  paramBlockingView,
+			Column: blockersViewColumn,
 		},
 	},
 }
@@ -222,8 +228,6 @@ var waitSessionFields = []string{
 	sessionhistory.FieldLogin,
 }
 
-func waitSessionColumn(field string) string { return "sessions:" + field }
-
 // addQueryWaitsLinks adds the columns that the row links read, and returns the links.
 func addQueryWaitsLinks(
 	columns map[string]any,
@@ -237,17 +241,14 @@ func addQueryWaitsLinks(
 	}
 	var links []funcapi.RowLink
 	add := func(name, description string, value func(*waitRow) any) {
-		columns[name] = linkColumn(len(columns), description)
-		for i, row := range rows {
-			data[i] = append(data[i], value(row))
-		}
+		addLinkColumn(columns, data, name, description, func(i int) any { return value(rows[i]) })
 	}
 
 	if request.view.id == queryWaitsByQuery {
 		add(waitsViewColumn, "View of the waits of the query", func(*waitRow) any { return queryWaitsByCategory })
 		add(waitsQueryColumn, "Query of the row", func(row *waitRow) any {
 			if row.group == nil {
-				return queryWaitsNoQuery
+				return filterNone
 			}
 			return row.id
 		})
@@ -257,37 +258,17 @@ func addQueryWaitsLinks(
 	// Session History cannot select what a request did, only the wait type that is stored in its row. So a row about a
 	// wait has the link only when a query is selected, and it opens all sessions of the query.
 	if request.view.id == queryWaitsByQuery || request.view.field != "" || request.filter.query != nil {
-		sessions := funcapi.RowLink{
-			Name:     "Sessions",
-			Help:     "Show the sessions of this query or value in Session History, sample by sample",
-			Function: sessionHistoryFunction,
-			Selections: []funcapi.RowLinkSelection{
-				{
-					Param:     paramServer,
-					Selection: paramServer,
-				},
-			},
-		}
+		help := "Show the sessions of this query or value in Session History, sample by sample"
 		if request.view.id != queryWaitsByQuery && request.view.field == "" {
-			sessions.Help = "Show all sessions of the selected query in Session History, sample by sample"
+			help = "Show all sessions of the selected query in Session History, sample by sample"
 		}
 		selected := make([]map[string]string, len(rows))
 		for i, row := range rows {
 			selected[i] = request.sessionsOf(row, result.sampled)
 		}
-		for _, field := range waitSessionFields {
-			column := waitSessionColumn(field)
-			columns[column] = linkColumn(len(columns), sessionHistoryFieldNames[field]+" of the sessions")
-			for i := range rows {
-				data[i] = append(data[i], optional(selected[i][field]))
-			}
-			sessions.Selections = append(sessions.Selections, funcapi.RowLinkSelection{
-				Param:  field,
-				Column: column,
-			})
-		}
-		links = append(links, sessions)
+		links = append(links, addSessionsLink(columns, data, "Sessions", help, waitSessionFields, selected))
 	}
+	add(blockersViewColumn, "View of the blockers", func(*waitRow) any { return blockingByApplication })
 	return append(links, allBlockersLink)
 }
 
@@ -296,7 +277,7 @@ func addQueryWaitsLinks(
 // the values is empty, or when they do not identify the query.
 func (r queryWaitsRequest) sessionsOf(row *waitRow, sampled *sessionhistory.SampledTime) map[string]string {
 	none := map[string]string{
-		sessionhistory.FieldQueryHash: queryWaitsNoQuery,
+		sessionhistory.FieldQueryHash: filterNone,
 	}
 	if row.group == nil {
 		return none

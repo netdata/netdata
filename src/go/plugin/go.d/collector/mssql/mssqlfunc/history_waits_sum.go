@@ -17,11 +17,9 @@ const (
 	// application builds with a changing number of parameters. It is 25 times the rows of the table, so that the queries
 	// which are dropped too early are far from the ones that the table lists.
 	queryWaitsGroupLimit = 5000
-	// queryWaitsDetailLimit is the same for the applications, blockers and wait types of one row, which only names the
-	// one with the most time.
-	queryWaitsDetailLimit = 100
-
-	queryWaitsBars = 60
+	// mainValueLimit is the same for values of which a row only names the one with the most time, such as the applications
+	// of a query.
+	mainValueLimit = 100
 )
 
 // waitGroup is what a row of Query Waits and a part of its chart are about: a query, or the value of another view.
@@ -73,43 +71,6 @@ func (l *waitLine) compareTime(other *waitLine) int {
 	return cmp.Or(cmp.Compare(other.total, l.total), l.group.compare(other.group))
 }
 
-// waitBars divides a timeframe into bars of equal width. They start at multiples of the width, so that a bar keeps its
-// time when the timeframe moves on. The first and the last one can be partly outside of the timeframe.
-type waitBars struct {
-	start time.Time
-	width time.Duration
-	count int
-}
-
-func newWaitBars(after, before time.Time) waitBars {
-	bars := waitBars{
-		width: max(time.Minute, (before.Sub(after) / queryWaitsBars).Round(time.Minute)),
-	}
-	bars.start = later(after.Truncate(bars.width), time.Unix(1, 0))
-	bars.count = max(1, int((before.Sub(bars.start)+bars.width-1)/bars.width))
-	return bars
-}
-
-// barTime is the part of a sample's time that falls into a bar.
-type barTime struct {
-	bar  int
-	time time.Duration
-}
-
-func (b waitBars) split(from, to time.Time) []barTime {
-	var parts []barTime
-	for from.Before(to) {
-		bar := int(from.Sub(b.start) / b.width)
-		end := earlier(to, b.start.Add(time.Duration(bar+1)*b.width))
-		parts = append(parts, barTime{
-			bar:  bar,
-			time: end.Sub(from),
-		})
-		from = end
-	}
-	return parts
-}
-
 // queryWaitsFilter selects requests. A nil value selects all.
 type queryWaitsFilter struct {
 	query       *sessionhistory.QueryID
@@ -123,7 +84,7 @@ func (f queryWaitsFilter) active() bool { return f.query != nil || f.application
 type waitTimes struct {
 	view   *queryWaitsView
 	filter queryWaitsFilter
-	bars   waitBars
+	bars   timeBars
 
 	samples  []sessionhistory.SampledPart
 	split    [][]barTime     // of the samples
@@ -141,7 +102,7 @@ type waitTimes struct {
 func newWaitTimes(
 	view *queryWaitsView,
 	filter queryWaitsFilter,
-	bars waitBars,
+	bars timeBars,
 	samples []sessionhistory.SampledPart,
 ) *waitTimes {
 	w := &waitTimes{
@@ -150,14 +111,11 @@ func newWaitTimes(
 		bars:     bars,
 		samples:  samples,
 		split:    make([][]barTime, len(samples)),
-		recorded: make([]time.Duration, bars.count),
+		recorded: bars.recorded(samples),
 		lines:    make(map[waitGroup]*waitLine),
 	}
 	for i, sample := range samples {
 		w.split[i] = bars.split(sample.From, sample.To)
-		for _, part := range w.split[i] {
-			w.recorded[part.bar] += part.time
-		}
 	}
 	return w
 }
@@ -186,14 +144,14 @@ func (w *waitTimes) add(r *sessionhistory.ActiveRequest) {
 		line.lastSample = r.Sample
 		line.samples++
 	}
-	line.waitTypes.add(r.WaitType, duration, r.Sample, queryWaitsDetailLimit, strings.Compare)
+	line.waitTypes.add(r.WaitType, duration, r.Sample, mainValueLimit, strings.Compare)
 	if w.view.id == queryWaitsByQuery {
-		line.applications.add(r.Application, duration, r.Sample, queryWaitsDetailLimit, strings.Compare)
+		line.applications.add(r.Application, duration, r.Sample, mainValueLimit, strings.Compare)
 	} else {
-		line.queries.add(r.Query, duration, r.Sample, queryWaitsDetailLimit, sessionhistory.QueryID.Compare)
+		line.queries.add(r.Query, duration, r.Sample, mainValueLimit, sessionhistory.QueryID.Compare)
 	}
 	if r.Root.Session != "" {
-		line.blockers.add(r.Root, duration, r.Sample, queryWaitsDetailLimit, compareBlockingRoots)
+		line.blockers.add(r.Root, duration, r.Sample, mainValueLimit, compareBlockingRoots)
 	}
 }
 

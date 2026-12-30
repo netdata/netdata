@@ -65,10 +65,8 @@ func (h *historyLab) sample(t *testing.T, limit time.Duration) *sessionhistory.S
 
 func (h *historyLab) blockers(t *testing.T, from time.Time) []*blockerLine {
 	t.Helper()
-	lines, err := readBlockerLines(t.Context(), &h.stream.Stream, from, time.Now())
-	require.NoError(t, err)
 	var blockers []*blockerLine
-	for _, line := range lines {
+	for _, line := range readBlockerLines(t, &h.stream.Stream, from, time.Now()) {
 		if line.head != "" {
 			blockers = append(blockers, line)
 		}
