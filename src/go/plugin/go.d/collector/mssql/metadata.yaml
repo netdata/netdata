@@ -2738,8 +2738,9 @@ modules:
             To see who waited, with the applications, hosts and logins, use the Blocked Sessions action of a row. It opens
             [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for the blockers of
             the row, directly or through another session. A sample stores at most 200 rows, so a very large block can have
-            more waiting sessions than the list. The list leaves out what versions of Netdata before this action recorded, and
-            `Note` says so. It is empty for `[not known]` and `[other]`, because Session History cannot select them.
+            more waiting sessions than the list. The list can leave out what versions of Netdata before this action recorded, and
+            `Note` says so. It is empty for `[not known]` and `[other]`, because Session History cannot select them. For the same
+            reason, it is empty for all sessions while `Blocking Application` is `[not known]` in the views by host and login.
 
             For a session, a row is one login. An application with a connection pool logs in again each time it takes a connection
             from the pool, so it can have many rows with the same session number. Reports of SQL Server have no login time. A blocker
@@ -2905,7 +2906,7 @@ modules:
               - name: Main Query
                 type: string
                 unit: ""
-                description: "Not in the view by blocker: what the blockers ran while they caused the most waiting. It may not be the statement that took the lock."
+                description: "Not in the view by blocker: what the blockers ran while they caused the most waiting. It may not be the statement that took the lock. Statements with other values in the text count as other queries."
               - name: Blocking Host
                 type: string
                 unit: ""

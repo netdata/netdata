@@ -119,6 +119,31 @@ func TestBlockingHistory_ByApplication(t *testing.T) {
 	assert.Nil(t, h.blocking(0, 60, nil).TimeChart, "the view by blocker has none")
 }
 
+func TestBlockingHistory_MainQueryCausedMostWaiting(t *testing.T) {
+	h := newWaitsHistory(t)
+	often, most := rootBlocker(51, 1, time.Second, "app"), rootBlocker(52, 5, time.Second, "app")
+	often.Query, most.Query = "EXEC a_report", "UPDATE stock"
+	h.blockers(0, 10, sessionhistory.SourceAgent, often)
+	h.blockers(10, 20, sessionhistory.SourceAgent, often)
+	h.blockers(20, 30, sessionhistory.SourceAgent, often, most)
+	rows := tableRows(t, h.blocking(0, 30, map[string]string{paramBlockingView: "application"}), "Main Query")
+	assert.Equal(t, [][]any{{"UPDATE stock"}}, rows)
+}
+
+// Reports are read after the samples of the Agent, also when they are older.
+func TestBlockingHistory_FirstSeenInReport(t *testing.T) {
+	h := newWaitsHistory(t)
+	blocker := rootBlocker(51, 1, time.Second, "app")
+	h.blockers(0, 10, sessionhistory.SourceReport, blocker)
+	h.blockers(20, 30, sessionhistory.SourceAgent, blocker)
+	h.blockers(30, 40, sessionhistory.SourceAgent)
+	rows := rowsByColumn(t, h.blocking(0, 40, map[string]string{paramBlockingView: "application"}))
+	row := rows[len(rows)-1]
+	assert.Equal(t, h.start.Add(10*time.Second).UnixMilli(), row["First Seen"])
+	assert.Equal(t, h.start.Add(30*time.Second).UnixMilli(), row["Last Seen"])
+	assert.Equal(t, int64(20*1000), row["Total Wait"])
+}
+
 // TestBlockingHistory_GroupsMatchCount compares the tables and charts with a count of each single second.
 func TestBlockingHistory_GroupsMatchCount(t *testing.T) {
 	type sample struct {
@@ -471,10 +496,12 @@ func TestBlockingHistory_GroupLinks(t *testing.T) {
 func TestBlockingHistory_ApplicationBeforeLimit(t *testing.T) {
 	h := newWaitsHistory(t)
 	const crowd = blockingHistoryLimit + 20
-	for at := 10; at <= 40; at += 10 {
+	for i := range 8 {
+		at := 10 * (i + 1)
 		var heads []sessionhistory.Session
-		for i := range crowd / 4 {
-			heads = append(heads, rootBlocker(1000+at*100+i, 2, 100*time.Millisecond, "Pool"))
+		for n := range crowd / 4 {
+			// Each one is in two samples, so that the application has the same time as its blockers.
+			heads = append(heads, rootBlocker(1000+i/2*1000+n, 2, 100*time.Millisecond, "Pool"))
 		}
 		h.blockers(
 			at-10,
@@ -484,7 +511,7 @@ func TestBlockingHistory_ApplicationBeforeLimit(t *testing.T) {
 	}
 
 	blockers := func(selections map[string]string) (applications []any) {
-		for _, row := range tableRows(t, h.blocking(0, 40, selections), "Application") {
+		for _, row := range tableRows(t, h.blocking(0, 80, selections), "Application") {
 			applications = append(applications, row[0])
 		}
 		return applications
@@ -493,7 +520,7 @@ func TestBlockingHistory_ApplicationBeforeLimit(t *testing.T) {
 	assert.Equal(t, []any{"Small"}, blockers(small))
 	assert.Len(t, blockers(map[string]string{paramBlockingApplication: "=Pool"}), blockingHistoryLimit)
 
-	rows := rowsByColumn(t, h.blocking(0, 40, map[string]string{paramBlockingView: "application"}))
+	rows := rowsByColumn(t, h.blocking(0, 80, map[string]string{paramBlockingView: "application"}))
 	require.Len(t, rows, 2)
 	assert.Equal(t, crowd, rows[0]["Blockers"])
 	assert.Contains(t, rows[0]["Note"], "only the first 500")
@@ -508,6 +535,7 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 	tests := map[string]struct {
 		samples []sample
 		want    []string // parts of the note, none for no note
+		without string
 	}{
 		"the blockers add up to the same": {
 			samples: []sample{
@@ -521,6 +549,13 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 				{rootBlocker(52, 1, 4*time.Second, "app"), rootBlocker(51, 1, 9*time.Second, "app")},
 			},
 		},
+		"a sixth less": { // 100.4 of 120 seconds
+			samples: []sample{
+				{rootBlocker(51, 5, time.Second, "app")},
+				{rootBlocker(51, 5, 11*time.Second, "app"), rootBlocker(52, 2, 100*time.Millisecond, "app")},
+			},
+			want: []string{"add up to only 1m40s", "1 of 2"},
+		},
 		"much less": { // 6.2 of 20 seconds
 			samples: []sample{
 				{rootBlocker(51, 1, 100*time.Millisecond, "app")},
@@ -530,7 +565,12 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 		},
 		"one sample": {
 			samples: []sample{{rootBlocker(51, 1, 25*time.Millisecond, "app")}},
+			want:    []string{"single sample", "add up to only 50ms"},
+		},
+		"one sample of a long wait": {
+			samples: []sample{{rootBlocker(51, 1, time.Minute, "app")}},
 			want:    []string{"single sample"},
+			without: "add up",
 		},
 		"an earlier version stored the kind of the blocker only": {
 			samples: []sample{{older}, {older}},
@@ -557,6 +597,9 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 			for _, part := range test.want {
 				assert.Contains(t, rows[0]["Note"], part)
 			}
+			if test.without != "" {
+				assert.NotContains(t, rows[0]["Note"], test.without)
+			}
 		})
 	}
 }
@@ -577,6 +620,11 @@ func TestBlockingHistory_ManyApplications(t *testing.T) {
 	response := h.blocking(0, 10, map[string]string{paramBlockingView: "application"})
 	rows := rowsByColumn(t, response)
 	require.Len(t, rows, groupRows+1)
+	share := 0.0
+	for _, row := range rows {
+		share += row["Share"].(float64)
+	}
+	assert.InDelta(t, 100, share, 1e-6)
 	other := rows[groupRows]
 	assert.Equal(t, "[other]", other["Blocking Application"])
 	assert.Equal(t, int64(30*10*1000), other["Total Wait"])
@@ -626,6 +674,7 @@ func TestBlockingHistory_Selectors(t *testing.T) {
 	assert.Contains(t, onlyServer.Columns, "Blocker")
 	assert.Equal(t, []string{"all", "=Checkout", "circle", "=Billing"}, options(onlyServer))
 	for _, param := range onlyServer.RequiredParams[1:] {
+		assert.True(t, param.UniqueView, "the columns and the chart of %s must not stay when it changes", param.ID)
 		assert.Equal(t, []string{paramServer}, param.DependsOn,
 			"the dashboard opens such a link only when it knows that the server decides about %s", param.ID)
 	}
@@ -633,6 +682,8 @@ func TestBlockingHistory_Selectors(t *testing.T) {
 
 	checkout := h.blocking(0, 10, map[string]string{paramBlockingApplication: "=Checkout"})
 	assert.Equal(t, options(onlyServer), options(checkout), "a filter still offers the other applications")
+	assert.True(t, onlyServer.RequiredParams[2].AcceptsUnlisted,
+		"the dashboard drops an application of a link that the first answer does not list")
 	// A link can open an application that is not in the timeframe.
 	for _, gone := range []string{"=Archive", "distributed transaction"} {
 		response := h.blocking(0, 10, map[string]string{paramBlockingApplication: gone})

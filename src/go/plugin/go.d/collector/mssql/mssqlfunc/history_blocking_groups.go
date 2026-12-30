@@ -107,18 +107,21 @@ func (g *blockerGroup) note(end time.Time) string {
 	}
 	if g.samples == 1 {
 		notes = append(notes, "Seen in a single sample, so the time is a rough estimate")
-	} else if g.blockedTime > blockers+blockers/10 {
-		notes = append(
-			notes,
-			fmt.Sprintf(
-				"Its blockers add up to only %s: %d of %d were in a single sample",
-				blockers.Round(time.Second), single, len(g.blockers),
-			),
-			"This total also stands for blocks that no sample found",
-		)
-		if len(g.blockers) > blockingHistoryLimit {
-			notes = append(notes, fmt.Sprintf("The view by blocker lists only the first %d", blockingHistoryLimit))
+	}
+	if g.blockedTime > blockers+blockers/10 {
+		precision := time.Second
+		if blockers < time.Second {
+			precision = time.Millisecond
 		}
+		less := fmt.Sprintf("Its blockers add up to only %s", blockers.Round(precision))
+		if g.samples > 1 {
+			less += fmt.Sprintf(": %d of %d were in a single sample. "+
+				"This total also stands for blocks that no sample found", single, len(g.blockers))
+		}
+		notes = append(notes, less)
+	}
+	if len(g.blockers) > blockingHistoryLimit {
+		notes = append(notes, fmt.Sprintf("The view by blocker lists only the first %d", blockingHistoryLimit))
 	}
 	if g.older && !g.named() {
 		notes = append(notes, olderRowsNote)
@@ -430,7 +433,8 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 		column(
 			queryColumnMeta(
 				"Main Query",
-				"What the blockers ran while they caused the most waiting. It may not be the statement that took the lock.",
+				"What the blockers ran while they caused the most waiting. It may not be the statement that took the lock. "+
+					"Statements with other values in the text count as other queries.",
 			),
 			func(row *blockerGroupRow) any { return optional(row.mainQuery) },
 		),
