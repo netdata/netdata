@@ -251,6 +251,7 @@ custom
 discord
 dynatrace
 email
+farazsms
 fleep
 flock
 gotify
@@ -450,6 +451,10 @@ SMSEAGLE_VOICE_ID="1"
 # kavenegar configs
 KAVENEGAR_API_KEY=
 KAVENEGAR_SENDER=
+
+# farazsms configs
+FARAZSMS_API_KEY=
+FARAZSMS_SENDER=
 
 # telegram configs
 TELEGRAM_BOT_TOKEN=
@@ -737,6 +742,9 @@ fi
 # check kavenegar
 { [ -z "${KAVENEGAR_API_KEY}" ] || [ -z "${KAVENEGAR_SENDER}" ]; } && SEND_KAVENEGAR="NO"
 
+# check farazsms
+{ [ -z "${FARAZSMS_API_KEY}" ] || [ -z "${FARAZSMS_SENDER}" ]; } && SEND_FARAZSMS="NO"
+
 # check telegram
 [ -z "${TELEGRAM_BOT_TOKEN}" ] && SEND_TELEGRAM="NO"
 
@@ -806,6 +814,7 @@ check_supported_targets() {
     [ "${SEND_MESSAGEBIRD}" = "YES" ] ||
     [ "${SEND_SMSEAGLE}" = "YES" ] ||
     [ "${SEND_KAVENEGAR}" = "YES" ] ||
+    [ "${SEND_FARAZSMS}" = "YES" ] ||
     [ "${SEND_TELEGRAM}" = "YES" ] ||
     [ "${SEND_PUSHBULLET}" = "YES" ] ||
     [ "${SEND_KAFKA}" = "YES" ] ||
@@ -841,6 +850,7 @@ check_supported_targets() {
       SEND_MESSAGEBIRD="NO"
       SEND_SMSEAGLE="NO"
       SEND_KAVENEGAR="NO"
+      SEND_FARAZSMS="NO"
       SEND_KAFKA="NO"
       SEND_FLEEP="NO"
       SEND_PROWL="NO"
@@ -993,6 +1003,7 @@ for method in "${SEND_EMAIL}" \
   "${SEND_MESSAGEBIRD}" \
   "${SEND_SMSEAGLE}" \
   "${SEND_KAVENEGAR}" \
+  "${SEND_FARAZSMS}" \
   "${SEND_PUSHBULLET}" \
   "${SEND_KAFKA}" \
   "${SEND_PD}" \
@@ -1588,6 +1599,100 @@ send_kavenegar() {
       else
         error "failed to send Kavenegar SMS to '${user}' for ${notification_description}, with HTTP response status code ${httpcode}."
       fi
+    done
+
+    [ ${sent} -gt 0 ] && return 0
+  fi
+
+  return 1
+}
+
+# -----------------------------------------------------------------------------
+# farazsms sender
+
+json_escape() {
+  # Escape a string so it can be embedded in a JSON string value.
+  local s=${1-}
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\b'/\\b}
+  s=${s//$'\f'/\\f}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '%s' "${s}"
+}
+
+farazsms_response_status() {
+  # Print the top-level JSON "status" value from a Faraz SMS API response.
+  local body="${1-}" status=""
+  if command -v jq >/dev/null 2>&1 && printf '%s' "${body}" | jq -e . >/dev/null 2>&1; then
+    status="$(printf '%s' "${body}" | jq -r 'if type == "object" then (.status // empty) else empty end' 2>/dev/null)"
+  elif [[ "${body}" =~ \"status\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+    status="${BASH_REMATCH[1]}"
+  fi
+  printf '%s' "${status}"
+}
+
+send_farazsms() {
+  local API_KEY="${1}" farazsmssender="${2}" recipients="${3}" title="${4}" message="${5}" httpcode sent=0 user payload body response_file curl_ret api_status
+  if [ "${SEND_FARAZSMS}" = "YES" ] && [ -n "${API_KEY}" ] && [ -n "${farazsmssender}" ] && [ -n "${recipients}" ] && [ -n "${message}" ] && [ -n "${title}" ]; then
+    # https://api.farazsms.com/ws/v1/sms/simple
+    for user in ${recipients}; do
+      payload=$(printf '{"line_number":"%s","recipients":["%s"],"text":"%s","number_format":"english"}' \
+        "$(json_escape "${farazsmssender}")" \
+        "$(json_escape "${user}")" \
+        "$(json_escape "${title} ${message}")")
+
+      if [ -z "${curl}" ]; then
+        error "${curl} is unset."
+        return 1
+      fi
+
+      # docurl discards the response body, and curl keeps the first --output, so capture the body here.
+      response_file=$(mktemp /tmp/netdata-health-alarm-notify-XXXXXXXX) || {
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, could not create a temporary file for the API response."
+        continue
+      }
+
+      httpcode=$(${curl} ${curl_options} --write-out "%{http_code}" --output "${response_file}" --silent --show-error \
+        -X POST "https://api.farazsms.com/ws/v1/sms/simple" \
+        -H "Api-Key: ${API_KEY}" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json" \
+        --data "${payload}")
+      curl_ret=$?
+
+      body=$(cat "${response_file}" 2>/dev/null)
+      rm -f "${response_file}"
+
+      if [ "${debug}" = "1" ]; then
+        echo >&2 "--- BEGIN received response ---"
+        printf >&2 '%s\n' "${body}"
+        echo >&2 "--- END received response ---"
+        echo >&2 "RECEIVED HTTP RESPONSE CODE: ${httpcode}"
+        echo >&2 "CURL EXIT STATUS: ${curl_ret}"
+      fi
+
+      if [ ${curl_ret} -ne 0 ]; then
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, curl exited with code ${curl_ret}."
+        continue
+      fi
+
+      case "${httpcode}" in
+      2[0-9][0-9])
+        api_status="$(farazsms_response_status "${body}")"
+        if [ "${api_status}" = "success" ]; then
+          info "sent Faraz SMS to '${user}' for ${notification_description}"
+          sent=$((sent + 1))
+        else
+          error "failed to send Faraz SMS to '${user}' for ${notification_description}, API returned status '${api_status}' with HTTP response status code ${httpcode}."
+        fi
+        ;;
+      *)
+        error "failed to send Faraz SMS to '${user}' for ${notification_description}, with HTTP response status code ${httpcode}."
+        ;;
+      esac
     done
 
     [ ${sent} -gt 0 ] && return 0
@@ -2869,6 +2974,16 @@ ${info}"
 SENT_KAVENEGAR=$?
 
 # -----------------------------------------------------------------------------
+# send the Faraz SMS
+
+send_farazsms "${FARAZSMS_API_KEY}" "${FARAZSMS_SENDER}" "${to_farazsms}" "${host} ${status_message} - ${name//_/ } - ${chart}" "${alarm}
+Severity: ${severity}
+Chart: ${chart}
+${info}"
+
+SENT_FARAZSMS=$?
+
+# -----------------------------------------------------------------------------
 # send the telegram.org message
 
 # https://core.telegram.org/bots/api#formatting-options
@@ -3824,6 +3939,7 @@ for state in "${SENT_EMAIL}" \
   "${SENT_MESSAGEBIRD}" \
   "${SENT_SMSEAGLE}" \
   "${SENT_KAVENEGAR}" \
+  "${SENT_FARAZSMS}" \
   "${SENT_PUSHBULLET}" \
   "${SENT_KAFKA}" \
   "${SENT_PD}" \
