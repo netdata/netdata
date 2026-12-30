@@ -13,7 +13,8 @@
     notification_description: |
       PagerDuty is an enterprise incident resolution service that integrates with ITOps and DevOps monitoring stacks to improve operational reliability and agility. From enriching and aggregating events to correlating them into incidents, PagerDuty streamlines the incident management process by reducing alert noise and resolution times.
       You can send notifications to PagerDuty using Netdata's Agent alert notification feature, which supports dozens of endpoints, user roles, and more.
-    notification_limitations: ''
+    notification_limitations: |
+      An alert has one PagerDuty incident until it clears, and repeat notifications are added to that incident. If the CLEAR isn't sent (`no-clear-notification` or a `|noclear` recipient), close the incident yourself, or the next occurrence is added to it too.
   setup:
     prerequisites:
       list:
