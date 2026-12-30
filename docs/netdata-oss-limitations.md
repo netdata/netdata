@@ -71,10 +71,10 @@ Functions provide on-demand, detailed information beyond standard metrics.
 
 | Feature                            | Anonymous | Community | Paid |
 |------------------------------------|:---------:|:---------:|:----:|
-| View agent configuration           |     ✗     |     ✗     |  ✓   |
+| View agent configuration           |     ✗     |     ✓     |  ✓   |
 | Dynamic Configuration (collectors) |     ✗     |     ✗     |  ✓   |
 | Dynamic Configuration (alerts)     |     ✗     |     ✗     |  ✓   |
-| Alert silencing rules              |     ✗     |     ✓     |  ✓   |
+| Alert silencing rules              |     ✗     |     ✗     |  ✓   |
 | Notification configuration         |     ✗     |     ✗     |  ✓   |
 
 ### AI-Powered Features
@@ -123,7 +123,7 @@ Collection and storage remain available on every plan, according to the configur
 
 ### Enable Dynamic Configuration
 
-Dynamic Configuration requires a paid plan:
+On the Community plan, you can list and view configurations in Netdata Cloud. Changing them with Dynamic Configuration requires a paid plan:
 
 1. **Sign in to Netdata Cloud**
 2. **Upgrade to a paid plan** from the billing settings
@@ -177,7 +177,7 @@ Netdata Cloud and each Agent keep separate preferred-node lists. Netdata Cloud s
 | **Sensitive Functions**   | Blocked     | Full access   | Full access |
 | **Network Flows, Traces, OpenTelemetry Logs, SNMP Traps, Topology Maps, RUM, Browser Tests, DEM History Status** | Blocked     | Blocked       | Full access |
 | **AI Features**           | Blocked     | Not available | Full access |
-| **Dynamic Configuration** | Blocked     | Blocked       | Full access |
+| **Dynamic Configuration** | Blocked     | View only     | Full access |
 | **Nodes per Multi-Node Dashboard** | 5 nodes | 5 nodes | No limit |
 | **Custom Dashboards**     | 1 per agent | 1 per room    | No limit    |
 | **RBAC & SSO**            | N/A         | Not available | Full access |

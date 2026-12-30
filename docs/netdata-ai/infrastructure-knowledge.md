@@ -54,7 +54,7 @@ When your context changes a conclusion — a node it did not flag because you ma
 
 ## Availability
 
-Infrastructure Knowledge is available on paid Netdata Cloud plans. Space admins, managers, and troubleshooters can edit it; observers can view it.
+Infrastructure Knowledge is available on paid Netdata Cloud plans. Space admins, managers, organizers, and troubleshooters can edit it; observers can view it.
 
 ## See also
 

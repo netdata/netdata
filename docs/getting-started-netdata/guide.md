@@ -177,7 +177,7 @@ Configure alerts to reach you through:
 - **Example**: Create rooms for "Production", "Development", "Database Servers"
 
 **Team Collaboration:**
-Click "Invite Users" in your Space sidebar to add team members and assign each one a role (Admin, Manager, Troubleshooter, Observer, or Billing). See [Set Up Team Access](/docs/netdata-cloud/organize-your-infrastructure-invite-your-team.md#set-up-team-access) for what each role can do.
+Click "Invite Users" in your Space sidebar to add team members and assign each one a role (Admin, Manager, Organizer, Troubleshooter, Observer, or Billing). See [Set Up Team Access](/docs/netdata-cloud/organize-your-infrastructure-invite-your-team.md#set-up-team-access) for what each role can do.
 
 :::tip
 

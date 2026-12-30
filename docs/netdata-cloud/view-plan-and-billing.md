@@ -52,7 +52,9 @@ Please refer to the [Netdata Cloud Pricing](https://netdata.cloud/pricing) page 
 ### Prerequisites
 
 - A Netdata Cloud account
-- Admin or Billing user access to Space
+- Access to the Space with one of these roles:
+    - **Admin** or **Billing**: view everything below and change the plan
+    - **Manager**, **Organizer**, or **Troubleshooter**: view the current plan, the available plans, and the usage chart
 
 ### Steps
 

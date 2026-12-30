@@ -69,7 +69,7 @@ In the **Raised Alerts** tab:
 
 :::note
 
-Cloud alert silencing rules are available on Netdata Cloud for Community and Paid plans (anonymous access cannot create rules).
+Creating Cloud alert silencing rules requires a Netdata Cloud [paid plan](/docs/netdata-cloud/view-plan-and-billing.md).
 
 Users can also silence or disable alerts at the Agent level by editing alert configuration. For example, set `to: silent` in the alert's `health.d/*.conf` file and run `sudo netdatacli reload-health` to stop notifications, or use `enabled alarms = !alert_name *` in `netdata.conf` to exclude specific alerts entirely (requires restarting the Agent). See [manual configuration](/src/health/REFERENCE.md) for step-by-step instructions.
 

@@ -977,7 +977,7 @@ Netdata organizes nodes and people in Netdata Cloud: Spaces isolate organization
 - Multi-tenant operation for managed service providers: one Space per customer, customer users with restricted roles
 
 **Users and access**
-- [Roles](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md): Admin, Manager, Troubleshooter, Observer, Billing; Troubleshooters and Observers limited to their assigned Rooms
+- [Roles](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md): Admin, Manager, Organizer, Troubleshooter, Observer, Billing; Organizers, Troubleshooters and Observers limited to their assigned Rooms
 - Permission to view sensitive data (logs, query text, connections, processes) controlled per role
 - [Enterprise single sign-on](/docs/netdata-cloud/authentication-and-authorization/enterprise-sso-authentication.md): Okta and OpenID Connect (e.g., Microsoft Entra ID, Google); [SCIM](/integrations/cloud-authentication/integrations/scim.md) user provisioning
 - User invitations management; [API tokens](/docs/netdata-cloud/authentication-and-authorization/api-tokens.md) with scopes
@@ -1017,7 +1017,7 @@ Netdata keeps monitoring data on the customer's infrastructure: metric samples, 
 - [Anonymous Agent telemetry](/docs/netdata-agent/configuration/anonymous-telemetry-events.md) (opt-out available)
 
 **Access control**
-- Netdata Cloud: roles (Admin, Manager, Troubleshooter, Observer, Billing), room-scoped access, sensitive-data permission, enterprise SSO (Okta, OpenID Connect), SCIM, scoped API tokens; multi-factor authentication through the customer's identity provider
+- Netdata Cloud: roles (Admin, Manager, Organizer, Troubleshooter, Observer, Billing), room-scoped access, sensitive-data permission, enterprise SSO (Okta, OpenID Connect), SCIM, scoped API tokens; multi-factor authentication through the customer's identity provider
 - Agent: bind addresses, [per-surface access lists](/docs/netdata-agent/securing-netdata-agents.md) (dashboard, streaming, management, MCP), bearer-token protection, TLS
 - MCP: API key (Bearer), access lists, permissions following the user's Netdata Cloud role
 

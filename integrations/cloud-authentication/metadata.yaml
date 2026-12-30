@@ -185,6 +185,8 @@
       - When users match multiple rules, they are granted the highest permission level from all their matching rules.
       - Changes to membership rules take effect immediately for new and existing users.
 
+      A user who matches several rules gets one role for the whole Space: the highest among the matching rules, where the order from highest to lowest is Admin, Manager, Organizer, Member, Troubleshooter, Observer, Billing. The user is added to the rooms of all the matching rules and holds that role in every one of them. For example, if one rule assigns the Observer role with Room 1 and another assigns the Organizer role with Room 2, a user in both groups is an Organizer in Room 1 and in Room 2.
+
       **Important Considerations**
       - If you had previously manually invited users who are now being provisioned through SCIM, their existing roles and room access will be updated to match your rules.
       - You must create at least one rule that assigns the **Admin** role to a SCIM group. If no admin role is defined in your rules, Netdata will not implement any user membership changes and will display a warning in the workspace.

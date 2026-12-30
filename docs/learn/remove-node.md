@@ -40,7 +40,7 @@ This is why stale nodes show "Delete is disabled" - the system prevents deletion
 
 :::note
 
-Deleting a node from the Space requires the **Admin** role; removing it from a room only requires **Manager** or **Admin**. The CLI method requires a system with Netdata Agent installed.
+Deleting a node from the Space requires the **Admin** role; removing it from a room only requires **Manager** or **Admin**, or **Organizer** in that room. The CLI method requires a system with Netdata Agent installed.
 
 :::
 
@@ -173,7 +173,7 @@ To remove Netdata from the node entirely instead, see [Uninstall Netdata](/packa
 
 **"Command not found"**: Ensure you're running `netdatacli` on a system with Netdata Agent installed.
 
-**"Permission denied"**: Deleting a node from the Space requires the **Admin** role; removing a node from a room requires **Manager** or **Admin**.
+**"Permission denied"**: Deleting a node from the Space requires the **Admin** role; removing a node from a room requires **Manager** or **Admin**, or **Organizer** in that room.
 
 **"Node '\<name>' (machine guid: \<guid>) is our localhost - not changing it"**: The machine GUID you provided belongs to the agent where you are running `netdatacli`—in this procedure, that should be the Parent Agent—not the stale child node you want to remove. This usually happens when you accidentally copy the Parent's own machine GUID instead of the stale child's. Verify you are using the correct machine GUID by checking the stale child's node info in Netdata Cloud — the GUID must belong to the disconnected child, not the Parent Agent you are logged into.
 

@@ -83,7 +83,7 @@ To manage your personal silencing rules, you need:
 
 :::note
 
-You can only add rules if your space is on a [paid plan](/docs/netdata-cloud/view-plan-and-billing.md).
+You can only add, edit, enable, or disable rules if your space is on a [paid plan](/docs/netdata-cloud/view-plan-and-billing.md).
 
 :::
 
@@ -100,7 +100,7 @@ You can also create silencing rules directly from the Alerts tab or Nodes tab:
 2. Click the **Alert & Notification** tab on the left-hand side
 3. Click the **Notification Silencing Rules** tab
 
-You will see configured Alert notification silencing rules for the space (if you aren't an **observer**) and yourself.
+You will see configured Alert notification silencing rules for the space (if you aren't an **observer** or an **organizer**) and yourself.
 
 ## Rule Configuration
 
@@ -361,5 +361,4 @@ Before activating any silencing rule, verify:
 | Silence role webmaster           | All Rooms          | *             | *                      | *                                              | *             | *                      | webmaster  | Silences all Alerts configured with role webmaster                                  |
 | Silence Alert on node            | All Rooms          | child1        | *                      | httpcheck_posthog_netdata_cloud.request_status | *             | *                      | *          | Silences specific Alert on child1 node                                              |
 | Disk Space Alerts on mount point | All Rooms          | *             | *                      | disk_space_usage                               | disk.space    | disk_space_opt_baddisk | *          | Silences specific Alert instance on all nodes /opt/baddisk                          |
-| Weekly recurring window          | All Rooms          | db-node-1     | *                      | mysql_10s_slow_queries                         | *             | *                      | *
-        | Silences a predictable weekly alert every Friday evening to Saturday morning        |
+| Weekly recurring window          | All Rooms          | db-node-1     | *                      | mysql_10s_slow_queries                         | *             | *                      | *          | Silences a predictable weekly alert every Friday evening to Saturday morning        |
