@@ -29,7 +29,7 @@ require (
 	github.com/aws/smithy-go v1.32.1
 	github.com/axiomhq/hyperloglog v0.3.0
 	github.com/blang/semver/v4 v4.0.0
-	github.com/bmatcuk/doublestar/v4 v4.10.7
+	github.com/bmatcuk/doublestar/v4 v4.10.9
 	github.com/bougou/go-ipmi v0.9.3
 	github.com/catonetworks/cato-go-sdk v1.6.0
 	github.com/cespare/xxhash/v2 v2.3.0
