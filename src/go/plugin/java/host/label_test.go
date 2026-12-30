@@ -160,11 +160,14 @@ func TestNextJVMOfAServiceContinuesItsCharts(t *testing.T) {
 // the next one, because both would write the same charts.
 func TestExitedJVMDoesNotKeepItsCharts(t *testing.T) {
 	f, h := newHost(t)
-	f.Proc.StartAgent(f.JVM.PID)
+	h.sys.Now = func() time.Time { return exportTime }
 	reg := enroll(h, checkout, LoadStartup)
 	h.refresh(t.Context())
+	require.False(t, reg.ingress.Admitted(fakehost.Instance), "it has no agent yet")
+	f.Proc.StartAgent(f.JVM.PID)
+	body := fakehost.EncodeExport(t, readExport(t))
+	require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
 	require.True(t, reg.ingress.Admitted(fakehost.Instance))
-	h.adopted[f.JVM.ID] = struct{}{}
 	next := fakeproc.JVM(f.JVM.PID+1, fakehost.Account, fakehost.JAR)
 	h.commit([]*target{{
 		Process: next,

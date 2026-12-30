@@ -306,13 +306,15 @@ The labels name the application and its service or account. `service_name` has t
 `service` has no instance.
 
 **`jvm`** tells the charts of one JVM from all others. The [host part](host/label.go) assigns it with each list, and a
-JVM keeps it for as long as it runs the same application.
+JVM keeps it for as long as it runs the same application and the plugin runs.
 
 - The only JVM of its application in a running service gets a name that follows from the service and the application.
   The next JVM gets the same one, so the charts continue after a restart.
 - Two running JVMs never share a name. If the name of the service is still in use, or a service has several JVMs of the
   application, the name also has the PID, because nothing tells which JVM replaces which. The same is true outside a
   service. Such charts end with their JVM.
+- The names are not stored. After a restart of Netdata, each JVM gets the name that fits then. So one that shares its
+  service meanwhile, or doesn't anymore, can start new charts.
 - A JVM that no list contains yet has no name. Its exports wait for the list, which the first export requests.
 
 **`pool`** is the name of the pool in HikariCP. The [extension](../../../collectors/java.plugin/extension/) reads it
@@ -325,12 +327,13 @@ gets a part of its ID, too.
 
 - The Agent draws a line across seconds in which a chart got nothing. So a chart gets an explicit gap for each second
   without data for as long as its JVM is monitored, and it begins with one, because it can continue an earlier chart.
-- HTTP loses no request at the beginning, because the first export only starts the counting. Pools and durations lose
-  nothing either when they begin together with it.
+- HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
+  either when they begin together with it. A pool usually loses its first values to the gap.
 - The chart of responses without a status code begins with the first one. It is always one second late, so the gap at
   its beginning doesn't hide this response.
-- The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. With less than 20
-  requests in a second, it is the slowest one, so it is never shown below the average.
+- The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes
+  longer than all of them together, so this is its limit. With less than 20 requests in a second, it stands for the
+  slowest one, so it is never shown below the average.
 - Durations need the Tomcat instrumentation. An application that reports only the Servlet instrumentation has no
   charts of the duration, because a part of each request can be missing there.
 

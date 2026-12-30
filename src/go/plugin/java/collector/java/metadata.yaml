@@ -659,7 +659,7 @@ modules:
 
         - **Restarts:** the charts of a service continue after a restart, because the label `jvm` stays the same. When
           several JVMs of one application run in a service at the same time, or outside a service, each new JVM gets
-          charts of its own.
+          charts of its own. When Netdata restarts, a JVM that has shared its service can start new charts, too.
         - **Duration** covers the time inside the server. A second without requests has no duration. The average is
           exact. The 95th percentile is an estimate from the ranges of the heatmap, so it can be off by the width of a
           range, and above 10 seconds it can stay at 10. Over a longer time, the charts show the average of the values

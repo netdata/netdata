@@ -129,12 +129,12 @@ func (ct *chartTest) scopes() []*metricsv1.ScopeMetrics {
 	return ct.export.ResourceMetrics[0].ScopeMetrics
 }
 
-// failed counts a response with status 503 that took 20 milliseconds.
+// failed counts a response with status 503 that took 20.5 milliseconds.
 func (ct *chartTest) failed() {
 	p := ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0]
 	p.Count++
 	p.BucketCounts[2]++
-	*p.Sum += .02
+	*p.Sum += .0205
 }
 
 // setPool changes an attribute of the only pool.
@@ -165,43 +165,58 @@ func (ct *chartTest) end(instance string) {
 	ct.c.metrics.forget([]string{instance})
 }
 
-// gapsOf returns the same charts without values.
-func gapsOf(v values) values {
-	gaps := make(values)
-	for context, dimensions := range v {
-		gaps[context] = make(map[string]any)
-		for name := range dimensions {
-			gaps[context][name] = nil
-		}
+// assertGaps checks that each existing chart got a second without values.
+func (ct *chartTest) assertGaps(got values, msg ...any) {
+	ct.Helper()
+	require.NotEmpty(ct, ct.charts)
+	assert.Len(ct, got, len(ct.charts), msg...)
+	for context, dimensions := range got {
+		assertGap(ct, dimensions, append([]any{context}, msg...)...)
 	}
-	return gaps
 }
 
-// oneFailure has the charts of a second with one call of failed.
-func oneFailure() values {
-	return values{
-		"java.http_requests":      {"requests": 1.},
-		"java.http_server_errors": {"5xx": 1.},
-		"java.http_latency":       {"average": 20., "95th percentile": 24.25},
-		"java.http_request_duration": {
-			"0.005": 0., "0.01": 0., "0.025": 1., "0.05": 0., "0.075": 0., "0.1": 0., "0.25": 0.,
-			"0.5": 0., "0.75": 0., "1": 0., "2.5": 0., "5": 0., "7.5": 0., "10": 0., "+Inf": 0.,
-		},
-		"java.pool_connections":      {"active": 3., "idle": 7., "limit": 10.},
-		"java.pool_pending_requests": {"waiting": 0.},
+func assertGap(t testing.TB, dimensions map[string]any, msg ...any) {
+	t.Helper()
+	assert.NotEmpty(t, dimensions, msg...)
+	for _, value := range dimensions {
+		assert.Nil(t, value, msg...)
 	}
+}
+
+// assertOneFailure checks the values of a second with one call of failed.
+func assertOneFailure(t *testing.T, got values) {
+	t.Helper()
+	assert.Equal(t, 1., got["java.http_requests"]["requests"])
+	assert.Equal(t, 1., got["java.http_server_errors"]["5xx"])
+	assert.InDelta(t, 20.5, got["java.http_latency"]["average"], 1e-9)
+	assert.InDelta(t, 20.5, got["java.http_latency"]["95th percentile"], 1e-9)
+	assert.Contains(t, got["java.http_request_duration"], "0.025")
+	for bound, requests := range got["java.http_request_duration"] {
+		want := 0.
+		if bound == "0.025" {
+			want = 1
+		}
+		assert.Equal(t, want, requests, bound)
+	}
+	assertOpenPool(t, got)
+}
+
+// assertOpenPool checks the values of the pool in the recorded export.
+func assertOpenPool(t *testing.T, got values) {
+	t.Helper()
+	assert.Equal(t, 3., got["java.pool_connections"]["active"])
+	assert.Equal(t, 7., got["java.pool_connections"]["idle"])
+	assert.Equal(t, 10., got["java.pool_connections"]["limit"])
+	assert.Equal(t, 0., got["java.pool_pending_requests"]["waiting"])
 }
 
 func TestIntervalCharts(t *testing.T) {
 	ct := newChartTest(t)
 	ct.setPool("pool.name", "orders")
-	want := oneFailure()
-	assert.Equal(t, gapsOf(want), ct.send(testInstance), "the charts can continue earlier ones")
+	ct.assertGaps(ct.send(testInstance), "the charts can continue earlier ones")
+	created := ct.created
 	ct.failed()
-	got := ct.send(testInstance)
-	assert.InDelta(t, 20, got["java.http_latency"]["average"], 1e-9)
-	want["java.http_latency"]["average"] = got["java.http_latency"]["average"]
-	assert.Equal(t, want, got)
+	assertOneFailure(t, ct.send(testInstance))
 	for _, chart := range ct.charts {
 		labels := map[string]string{
 			"application":  testApplication,
@@ -217,14 +232,13 @@ func TestIntervalCharts(t *testing.T) {
 	idle := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 0.}, idle["java.http_requests"], "a measured zero")
 	assert.Equal(t, map[string]any{"5xx": 0.}, idle["java.http_server_errors"])
-	assert.Equal(t, map[string]any{"average": nil, "95th percentile": nil}, idle["java.http_latency"],
-		"no request has no duration")
+	assertGap(t, idle["java.http_latency"], "no request has no duration")
 
 	// Silence alone lets the Agent interpolate the missing seconds on recovery.
 	for range 12 {
-		assert.Equal(t, gapsOf(want), ct.tick())
+		ct.assertGaps(ct.tick())
 	}
-	assert.Equal(t, 6, ct.created, "all charts have stayed")
+	assert.Equal(t, created, ct.created, "all charts have stayed")
 	ct.end(testInstance)
 	for range 12 {
 		assert.Empty(t, ct.tick())
@@ -258,11 +272,9 @@ func TestChartsContinueWithTheNextJVM(t *testing.T) {
 			ct.setPool("pool.name", "orders")
 			ct.setPool("pool.id", "aaaaaaaa-d701-44b5-b3fd-51bba1efa402")
 			ct.ingress.Admit(next, testApplication)
-			assert.Equal(t, gapsOf(oneFailure()), ct.send(next))
+			ct.assertGaps(ct.send(next))
 			ct.failed()
-			got := ct.send(next)
-			assert.Equal(t, map[string]any{"requests": 1.}, got["java.http_requests"])
-			assert.Equal(t, oneFailure()["java.pool_connections"], got["java.pool_connections"])
+			assertOneFailure(t, ct.send(next))
 			after := make(map[string]map[string]string)
 			for id, chart := range ct.charts {
 				after[id] = chart.Labels
@@ -304,19 +316,17 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 
 func TestPoolCharts(t *testing.T) {
 	const context = "java.pool_connections"
-	open := oneFailure()[context]
-	closed := gapsOf(oneFailure())[context]
 	ct := newChartTest(t)
 	resource := ct.export.ResourceMetrics[0]
 	all := resource.ScopeMetrics
 	ct.send(testInstance)
-	assert.Equal(t, open, ct.send(testInstance)[context])
+	assertOpenPool(t, ct.send(testInstance))
 
 	// With valid HTTP-only exports the last closed pool must retire, even when the
 	// application continues serving requests.
 	resource.ScopeMetrics = all[:1]
 	for range 4 {
-		assert.Equal(t, closed, ct.send(testInstance)[context])
+		assertGap(t, ct.send(testInstance)[context])
 	}
 	for range 10 {
 		assert.NotContains(t, ct.send(testInstance), context)
@@ -327,8 +337,8 @@ func TestPoolCharts(t *testing.T) {
 
 	// It opens again, or another pool gets its name.
 	resource.ScopeMetrics = all
-	assert.Equal(t, closed, ct.send(testInstance)[context])
-	assert.Equal(t, open, ct.send(testInstance)[context])
+	assertGap(t, ct.send(testInstance)[context])
+	assertOpenPool(t, ct.send(testInstance))
 }
 
 // The Servlet instrumentation of the agent can miss a part of each request.
@@ -357,7 +367,15 @@ func TestLatency(t *testing.T) {
 		},
 		"one request": {
 			requests: map[int]float64{2: 1}, sum: .012,
-			average: .012, p95: .01 + .015*.95,
+			average: .012, p95: .012,
+		},
+		"two requests in one range": {
+			requests: map[int]float64{10: 2}, sum: 2.6,
+			average: 1.3, p95: 1 + 1.5*.95,
+		},
+		"one of two requests is slow": {
+			requests: map[int]float64{0: 1, 10: 1}, sum: 1.101,
+			average: .5505, p95: 1.101,
 		},
 		"one request at the end of its range": {
 			requests: map[int]float64{2: 1}, sum: .0249,

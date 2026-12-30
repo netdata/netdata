@@ -223,7 +223,8 @@ func latency(h *metrix.HistogramPoint) (average, p95 float64) {
 	if h == nil || h.Count == 0 {
 		return math.NaN(), math.NaN()
 	}
-	average, p95 = h.Sum/h.Count, percentile95(h)
+	// No request takes longer than all of them together.
+	average, p95 = h.Sum/h.Count, min(percentile95(h), h.Sum)
 	if h.Count < 20 {
 		// It is the slowest request then, so it cannot be below the average.
 		p95 = max(p95, average)
