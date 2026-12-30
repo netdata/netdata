@@ -32,7 +32,7 @@
           - name: 'nc'
             default_value: ''
             description: "Set the path for nc, otherwise Netdata will search for it in your system $PATH"
-            required: true
+            required: false
             detailed_description: |
               ```sh
               #------------------------------------------------------------------------------
@@ -52,7 +52,7 @@
             description: "Set `IRC_NETWORK` to the IRC network which your preferred channels belong to."
             required: true
           - name: 'IRC_PORT'
-            default_value: ''
+            default_value: '6667'
             description: "Set `IRC_PORT` to the IRC port to which a connection will occur."
             required: false
           - name: 'IRC_NICKNAME'

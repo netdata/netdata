@@ -36,6 +36,10 @@
           title: 'Config Options'
           enabled: true
         list:
+          - name: 'SEND_SMSEAGLE'
+            default_value: 'YES'
+            description: "Set `SEND_SMSEAGLE` to YES to enable sending SMSEagle SMS notifications."
+            required: true
           - name: 'DEFAULT_RECIPIENT_SMSEAGLE'
             default_value: ''
             description: "If a role's recipients are not configured, a notification will be sent to this SMS recipient (empty = do not send a notification for unconfigured roles). Multiple recipients can be given like this: \"PHONE1,PHONE2...\""
@@ -63,15 +67,15 @@
           - name: 'SMSEAGLE_MSG_TYPE'
             default_value: 'sms'
             description: "Choose a type of message/call. Available types: sms, mms, ring (wake-up call), tts (text-to-speech call), tts_advanced (multilanguage text-to-speech call). Be aware that some types require additional parameters to be set."
-            required: true
+            required: false
           - name: 'SMSEAGLE_CALL_DURATION'
             default_value: '10'
             description: "Call duration, parameter required for Ring, TTS and TTS Advanced."
-            required: true
+            required: false
           - name: 'SMSEAGLE_VOICE_ID'
-            default_value: '10'
+            default_value: '1'
             description: "ID of the voice model, required for TTS Advanced."
-            required: true
+            required: false
       examples:
         folding:
           enabled: true

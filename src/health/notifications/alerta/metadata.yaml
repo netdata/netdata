@@ -32,7 +32,7 @@
           enabled: true
         list:
           - name: 'SEND_ALERTA'
-            default_value: ''
+            default_value: 'YES'
             description: "Set `SEND_ALERTA` to YES"
             required: true
           - name: 'ALERTA_WEBHOOK_URL'
@@ -51,12 +51,8 @@
             default_value: ''
             description: "Set `DEFAULT_RECIPIENT_ALERTA` to the default recipient environment you want the alert notifications to be sent to. All roles will default to this variable if left unconfigured."
             required: true
-          - name: 'DEFAULT_RECIPIENT_CUSTOM'
-            default_value: ''
-            description: "Set different recipient environments per role, by editing `DEFAULT_RECIPIENT_CUSTOM` with the environment name of your choice"
-            required: false
             detailed_description: |
-              The `DEFAULT_RECIPIENT_CUSTOM` can be edited in the following entries at the bottom of the same file:
+              The `DEFAULT_RECIPIENT_ALERTA` can be edited in the following entries at the bottom of the same file:
 
               ```text
               role_recipients_alerta[sysadmin]="Systems"

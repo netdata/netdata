@@ -37,9 +37,9 @@
           enabled: true
         list:
           - name: 'sendsms'
-            default_value: 'YES'
+            default_value: ''
             description: "Set the path for `sendsms`, otherwise Netdata will search for it in your system `$PATH:`"
-            required: true
+            required: false
             detailed_description: |
               ```shell
               # The full path of the sendsms command (smstools3).
@@ -48,7 +48,7 @@
               sendsms="/usr/bin/sendsms"
               ```
           - name: 'SEND_SMS'
-            default_value: ''
+            default_value: 'YES'
             description: "Set `SEND_SMS` to `YES`."
             required: true
           - name: 'DEFAULT_RECIPIENT_SMS'
