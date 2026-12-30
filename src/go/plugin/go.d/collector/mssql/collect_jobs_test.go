@@ -3,7 +3,6 @@
 package mssql
 
 import (
-	"context"
 	"errors"
 	"math"
 	"strconv"
@@ -138,10 +137,7 @@ func TestCollector_JobExecutions(t *testing.T) {
 				expectRowsOrError(m.ExpectQuery(currentQuery), test.current)
 			}
 
-			require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
-				c.collectJobs(ctx)
-				return nil
-			}))
+			require.NoError(t, runParts(t, c, "SQL Server Agent jobs"))
 
 			// The cases name only the fields that are not zero.
 			want := map[string]string{
@@ -172,7 +168,6 @@ func expectRowsOrError(query *sqlmock.ExpectedQuery, rows *sqlmock.Rows) {
 func TestCollector_JobInventory(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectHadrEnabled(m, 0)
 	denied := false
 	// poll collects with the given inventory, or with a failing one when rows is nil.
 	poll := func(rows *sqlmock.Rows, wantExecutions bool) chartengine.Plan {

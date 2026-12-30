@@ -3,7 +3,6 @@
 package mssql
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -133,7 +132,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
 			m.ExpectQuery(queryActiveSessions).WillReturnRows(test.rows)
-			require.NoError(t, runCycle(t, c, t.Context(), c.collectActiveSessions))
+			require.NoError(t, runParts(t, c, "active sessions"))
 
 			got := make(map[string]float64)
 			dimensions := 0
@@ -165,7 +164,7 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 	} {
 		m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().
 			AddRow(100, 200, 1, 1, 2, sample.active, sample.limit, serverStart))
-		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
+		require.NoError(t, runParts(t, c, "schedulers"))
 		got, ok := c.MetricStore().
 			Read(metrix.ReadFlatten()).
 			Value("worker_threads_utilization", metrix.Labels{
@@ -178,7 +177,6 @@ func TestCollector_WorkerUtilization(t *testing.T) {
 
 func TestCollector_CPUAcrossServerRuns(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
 	restart := serverStart.Add(time.Hour)
 	older := serverStart.Add(-time.Hour)
@@ -249,7 +247,7 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 		} else {
 			m.ExpectQuery(querySchedulersWithoutCPU).WillReturnRows(rows.AddRow(nil, nil, 4, 3, 5, 6, 8, serverStart))
 		}
-		require.NoError(t, runCycle(t, c, t.Context(), c.collectSchedulers))
+		require.NoError(t, runParts(t, c, "schedulers"))
 		reader := c.MetricStore().Read()
 		for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
 			_, ok := reader.Value(name, nil)
@@ -265,7 +263,6 @@ func TestCollector_SchedulersByVersion(t *testing.T) {
 
 func TestCollector_OptionalQuerySamples(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
 	for i, sec := range []int64{100, 110, 120, 130, 165, 175} {
 		expectRequired(m)
@@ -311,6 +308,7 @@ func TestCollector_OptionalQuerySamples(t *testing.T) {
 
 func TestCollector_WorkerCountsAdmitUnavailableUtilization(t *testing.T) {
 	c, m := mockCollector(t)
+	onlyParts(t, c, "schedulers")
 	e := collecttest.NewChartEngine(t, c)
 	for i, limit := range []int{0, -1, 576} {
 		if limit < 0 {
@@ -318,15 +316,8 @@ func TestCollector_WorkerCountsAdmitUnavailableUtilization(t *testing.T) {
 		} else {
 			m.ExpectQuery(querySchedulers).WillReturnRows(schedulerRows().AddRow(100, 200, 1, 1, 2, 95, limit, serverStart))
 		}
-		require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
-			c.metrics.instance.userConnections.Observe(5)
-			err := c.collectSchedulers(ctx)
-			if limit >= 0 {
-				return err
-			}
-			require.Error(t, err)
-			return nil
-		}))
+		expectSessions(m, standalone)
+		require.NoError(t, collectCycle(t, c, t.Context()))
 		plan, err := e.PreparePlan(c.MetricStore().Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 		require.NoError(t, err)
 		frames := chartSamples(t, plan.Plan(), 100+int64(i)*10)

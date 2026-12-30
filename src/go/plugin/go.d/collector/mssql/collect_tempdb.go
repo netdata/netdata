@@ -2,21 +2,14 @@
 
 package mssql
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
-func (c *Collector) collectTempdb(ctx context.Context) {
+func (c *Collector) collectTempdb(ctx context.Context) error {
 	var userObjects, internalObjects, versionStore, mixedExtents, free int64
 	err := c.queryRow(ctx, queryTempdbSpace, "tempdb space",
 		&userObjects, &internalObjects, &versionStore, &mixedExtents, &free)
 	if err != nil {
-		c.metrics.instance.tempdbSpace.ObserveOptional(nil)
-		if ctx.Err() == nil {
-			c.Limit("mssql:tempdb", 1, time.Hour).Warningf("%v", err)
-		}
-		return
+		return err
 	}
 
 	c.metrics.instance.tempdbSpace.ObserveOptional(map[string]float64{
@@ -26,4 +19,5 @@ func (c *Collector) collectTempdb(ctx context.Context) {
 		"other":            float64(mixedExtents),
 		"free":             float64(free),
 	})
+	return nil
 }

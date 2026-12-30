@@ -3,7 +3,9 @@
 package mssql
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -18,60 +20,56 @@ const (
 	currentLocksRetryDelay = time.Minute
 )
 
-// collectCurrentLocks counts the locks that are granted or waited for right now. The chart has a gap while they
-// cannot be counted.
-func (c *Collector) collectCurrentLocks(ctx context.Context) {
-	current := c.metrics.lock.current
+// collectCurrentLocks counts the locks that are granted or waited for right now.
+func (c *Collector) collectCurrentLocks(ctx context.Context) error {
 	if time.Now().Before(c.currentLocksRetryAt) {
-		current.EndListing(false)
-		return
+		c.missCurrentLocks()
+		return nil
 	}
 
 	limit := min(currentLocksTimeout, c.Timeout.Duration())
 	queryCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	started := time.Now()
 	counts, err := c.readCurrentLocks(queryCtx)
-	if err == nil {
-		for resource, count := range counts {
-			current.Add(resource, map[string]float64{"count": count}, metrix.Label{Key: "resource", Value: resource})
+	if err != nil {
+		// Measure the time. The error does not name the deadline when the server is slow to cancel the query, and the
+		// deadline of the query itself can pass before that of queryCtx.
+		if time.Since(started) < limit {
+			return err
 		}
-		// Send one blank before retirement so silence cannot bridge a later failed poll.
-		current.EndPoll(2)
-		return
-	}
-	current.EndListing(false)
-	if ctx.Err() != nil {
-		return
-	}
-	if queryCtx.Err() != nil { // the error does not name the deadline when the server is slow to cancel the query
 		c.currentLocksRetryAt = time.Now().Add(currentLocksRetryDelay)
-		err = fmt.Errorf("counting the current locks took longer than %s, next attempt in %s", limit, currentLocksRetryDelay)
-	} else {
-		err = fmt.Errorf("locks by resource query failed: %w", err)
+		return fmt.Errorf(
+			"counting the current locks took longer than %s, next attempt in %s",
+			limit,
+			currentLocksRetryDelay,
+		)
 	}
-	c.Limit("mssql:locks", 1, time.Hour).Warningf("%v", err)
+
+	current := c.metrics.lock.current
+	for resource, count := range counts {
+		current.Add(resource, map[string]float64{"count": count}, metrix.Label{Key: "resource", Value: resource})
+	}
+	// Send one blank before retirement so silence cannot bridge a later failed poll.
+	current.EndPoll(2)
+	return nil
 }
 
-// Unlike queryRows, this read must succeed for every group. Even a partial listing
-// would publish counts for known resources if we added them before the last row.
-func (c *Collector) readCurrentLocks(ctx context.Context) (map[string]float64, error) {
-	rows, err := c.db.QueryContext(ctx, queryLocksByResource)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
+func (c *Collector) missCurrentLocks() { c.metrics.lock.current.EndListing(false) }
 
+// Unlike the other parts, this one needs every row: a part of the groups would look like fewer locks.
+func (c *Collector) readCurrentLocks(ctx context.Context) (map[string]float64, error) {
 	counts := make(map[string]float64)
-	for rows.Next() {
+	var scanErr error
+	err := c.queryRows(ctx, queryLocksByResource, "locks by resource", func(rows *sql.Rows) error {
 		var resource string
 		var count int64
 		if err := rows.Scan(&resource, &count); err != nil {
-			return nil, err
+			scanErr = fmt.Errorf("locks by resource query failed: %w", err)
+			return err
 		}
 		counts[strings.TrimSpace(resource)] = float64(count)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return counts, nil
+		return nil
+	})
+	return counts, cmp.Or(err, scanErr)
 }

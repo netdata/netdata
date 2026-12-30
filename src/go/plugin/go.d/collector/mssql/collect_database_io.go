@@ -12,6 +12,10 @@ import (
 
 const tempdbID = 2
 
+// maxIOBaselineAge is how many cycles old the baseline of the I/O rates can be. After a longer gap, the average of the
+// whole gap would look like the activity of the last interval.
+const maxIOBaselineAge = 3
+
 type databaseIO struct {
 	id       int64
 	sampleMS int64 // SQL Server's monotonic clock
@@ -27,6 +31,19 @@ type fileIO struct {
 type ioTotals struct {
 	operations int64
 	stallMS    int64
+}
+
+func (c *Collector) collectDatabaseIO(ctx context.Context) error {
+	current, err := c.readDatabaseIO(ctx)
+	if err != nil {
+		return err
+	}
+	if c.cyclesSinceIO > maxIOBaselineAge {
+		c.databaseIO = nil
+	}
+	c.writeDatabaseIO(current)
+	c.databaseIO, c.cyclesSinceIO = current, 0
+	return nil
 }
 
 // A database can keep its name while files are replaced or removed. Summing lifetime

@@ -51,11 +51,13 @@ func Creator(history *SessionHistory) collectorapi.Creator {
 
 func New() *Collector {
 	store := metrix.NewCollectorStore()
-	return &Collector{
+	c := &Collector{
 		Config:  defaultConfig(),
 		store:   store,
 		metrics: newMetrics(store),
 	}
+	c.parts = c.newParts()
+	return c
 }
 
 type Collector struct {
@@ -64,6 +66,7 @@ type Collector struct {
 
 	store   metrix.CollectorStore
 	metrics *metrics
+	parts   []part // in the order of the next cycle
 
 	// Metrics, Functions and the reads of live sessions use separate single-connection pools,
 	// so a slow diagnostic query delays neither metric collection nor Running Queries. db
@@ -73,24 +76,28 @@ type Collector struct {
 	functionDB *sql.DB
 	sessionDB  *sql.DB
 
+	conn *metricsConn // the connection of db that the current check or cycle uses
+
 	serverInfo atomic.Pointer[serverInfo]
 
 	hadrEnabled bool // Always On availability groups are enabled on the instance
-	hadrChecked bool
 
-	// databaseIO and backups come from earlier collections of the server that started at serverStart.
-	serverStart time.Time
-	databaseIO  map[string]*databaseIO
-	backups     backupHistory
-	cpuBase     cpuBaseline
+	// databaseIO, backups and the databases come from earlier collections of the server that started at serverStart.
+	serverStart   time.Time
+	databaseIO    map[string]*databaseIO
+	cyclesSinceIO int // cycles since databaseIO was read
+	backups       backupHistory
+	cpuBase       cpuBaseline
+
+	// userDatabases are the names of the user databases, including offline ones. onlineDatabases are the databases with
+	// charts that are online. Both keep the last known list while the database status cannot be read.
+	userDatabases   map[string]bool
+	onlineDatabases []string
 
 	// currentLocksRetryAt ends the pause after a count of the current locks that took too long.
 	currentLocksRetryAt time.Time
 
-	// onlineDatabases are the databases with charts that the current cycle found online.
-	onlineDatabases []string
-
-	// agentJobs are the SQL Server Agent jobs charted by the last successful cycle, by job ID.
+	// agentJobs are the SQL Server Agent jobs that have charts, by job ID.
 	agentJobs map[string]agentJob
 
 	funcRouter funcapi.MethodHandler
@@ -124,11 +131,13 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(ctx context.Context) error {
-	if err := c.ensureConnection(ctx); err != nil {
+	if err := c.connect(ctx); err != nil {
 		return err
 	}
+	defer c.disconnect()
+
 	probeCtx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
-	err := c.ensureServerInfo(probeCtx, c.db)
+	err := c.ensureServerInfo(probeCtx, c.conn)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("failed to query version: %w", err)

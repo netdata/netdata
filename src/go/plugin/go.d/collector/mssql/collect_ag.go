@@ -5,94 +5,77 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-// detectAvailabilityGroups asks the instance once whether Always On is enabled.
-func (c *Collector) detectAvailabilityGroups(ctx context.Context) error {
-	if c.hadrChecked {
-		return nil
-	}
+func (c *Collector) hasAG() bool { return c.hadrEnabled }
 
-	var enabled sql.NullInt64 // NULL on editions without Always On
-	if err := c.queryRow(ctx, queryHadrEnabled, "Always On status", &enabled); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		c.Debugf("availability group metrics are disabled: %v", err)
-	}
+func (c *Collector) hasAGThreads() bool {
+	return c.hadrEnabled && c.currentServerInfo().MajorVersion >= majorVersion2019
+}
 
-	c.hadrChecked = true
-	c.hadrEnabled = enabled.Int64 == 1
-	c.Debugf("Always On availability groups enabled: %t", c.hadrEnabled)
+func (c *Collector) collectAvailabilityGroups(ctx context.Context) error {
+	if err := runInOrder(ctx, c.collectAGHealth, c.collectAGReplicas, c.collectAGDatabases); err != nil {
+		return fmt.Errorf("AG metrics collection failed: %w", err)
+	}
 	return nil
 }
 
-func (c *Collector) collectAvailabilityGroups(ctx context.Context) {
-	if err := runInOrder(ctx, c.collectAGHealth, c.collectAGReplicas, c.collectAGDatabases); err != nil {
-		c.Limit("mssql:ag-metrics", 1, time.Hour).Warningf("AG metrics collection failed: %v", err)
-		return
-	}
-
-	// These views depend on the failover cluster and its quorum, so each one may fail alone.
-	optional := []func(context.Context) error{
-		c.collectAGCluster,
-		c.collectAGClusterMembers,
-		c.collectAGFailoverReadiness,
-		c.collectAGPageRepair,
-	}
-	if c.currentServerInfo().MajorVersion >= majorVersion2019 {
-		optional = append(optional, c.collectAGThreads)
-	}
-	for _, collect := range optional {
+// optionalAG is for the views that depend on the failover cluster and its quorum. Each one may fail alone, and one that
+// does not answer must not keep the others from being read, so each is a part of its own.
+func (c *Collector) optionalAG(collect func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
 		if err := collect(ctx); err != nil {
 			c.Debugf("some AG metrics are unavailable: %v", err)
 		}
+		return nil
 	}
 }
 
 func (c *Collector) collectAGHealth(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGHealth, "AG health", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGHealth, "AG health", func(rows *sql.Rows) (func(), error) {
 		var group string
 		var syncHealth, primaryRecovery, secondaryRecovery int64
 		if err := rows.Scan(&group, &syncHealth, &primaryRecovery, &secondaryRecovery); err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.agLabels(group)
-		m.syncHealth.ObserveStateSet(agSyncHealthStates.point(syncHealth), labels)
-		// A replica knows only the recovery health of its own role; the other one is -1.
-		m.recovery.ObserveStateSet(metrix.StateSetPoint{
-			States: map[string]bool{
-				"primary_online":        primaryRecovery == 1,
-				"primary_in_progress":   primaryRecovery == 0,
-				"secondary_online":      secondaryRecovery == 1,
-				"secondary_in_progress": secondaryRecovery == 0,
-			},
-		}, labels)
-		return nil
+		return func() {
+			labels := c.metrics.agLabels(group)
+			m.syncHealth.ObserveStateSet(agSyncHealthStates.point(syncHealth), labels)
+			// A replica knows only the recovery health of its own role; the other one is -1.
+			m.recovery.ObserveStateSet(metrix.StateSetPoint{
+				States: map[string]bool{
+					"primary_online":        primaryRecovery == 1,
+					"primary_in_progress":   primaryRecovery == 0,
+					"secondary_online":      secondaryRecovery == 1,
+					"secondary_in_progress": secondaryRecovery == 0,
+				},
+			}, labels)
+		}, nil
 	})
 }
 
 func (c *Collector) collectAGReplicas(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGReplicas, "AG replica states", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGReplicas, "AG replica states", func(rows *sql.Rows) (func(), error) {
 		var group, replica, availabilityMode, failoverMode string
 		var role, connected, syncHealth int64
 		err := rows.Scan(&group, &replica, &availabilityMode, &failoverMode, &role, &connected, &syncHealth)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.agReplicaLabels(group, replica, availabilityMode, failoverMode)
-		m.replicaRole.ObserveStateSet(agReplicaRoles.point(role), labels)
-		m.replicaConnected.ObserveStateSet(agReplicaConnStates.point(connected), labels)
-		m.replicaSyncHealth.ObserveStateSet(agSyncHealthStates.point(syncHealth), labels)
-		return nil
+		return func() {
+			labels := c.metrics.agReplicaLabels(group, replica, availabilityMode, failoverMode)
+			m.replicaRole.ObserveStateSet(agReplicaRoles.point(role), labels)
+			m.replicaConnected.ObserveStateSet(agReplicaConnStates.point(connected), labels)
+			m.replicaSyncHealth.ObserveStateSet(agSyncHealthStates.point(syncHealth), labels)
+		}, nil
 	})
 }
 
@@ -105,7 +88,7 @@ func (c *Collector) collectAGDatabases(ctx context.Context) error {
 	}
 
 	m := &c.metrics.ag
-	return c.queryRows(ctx, query, "AG database replicas", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, query, "AG database replicas", func(rows *sql.Rows) (func(), error) {
 		var group, replica, database string
 		var syncState, suspended int64
 		var sendQueue, sendRate, redoQueue, redoRate, filestreamRate sql.NullInt64 // bytes and bytes/s
@@ -117,22 +100,23 @@ func (c *Collector) collectAGDatabases(ctx context.Context) error {
 			&secondaryLag,
 		)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if strings.TrimSpace(database) == "" {
-			return nil
+			return nil, nil
 		}
 
-		labels := c.metrics.agDatabaseLabels(group, replica, database)
-		m.databaseSync.ObserveStateSet(agDatabaseSyncStates.point(syncState), labels)
-		m.databaseSuspension.ObserveStateSet(agSuspensionStates.point(suspended), labels)
-		observeReported(m.databaseLogSendQueue, sendQueue, labels)
-		observeReported(m.databaseLogSendRate, sendRate, labels)
-		observeReported(m.databaseRedoQueue, redoQueue, labels)
-		observeReported(m.databaseRedoRate, redoRate, labels)
-		observeReported(m.databaseFilestreamSendRate, filestreamRate, labels)
-		observeReported(m.databaseSecondaryLag, secondaryLag, labels)
-		return nil
+		return func() {
+			labels := c.metrics.agDatabaseLabels(group, replica, database)
+			m.databaseSync.ObserveStateSet(agDatabaseSyncStates.point(syncState), labels)
+			m.databaseSuspension.ObserveStateSet(agSuspensionStates.point(suspended), labels)
+			observeReported(m.databaseLogSendQueue, sendQueue, labels)
+			observeReported(m.databaseLogSendRate, sendRate, labels)
+			observeReported(m.databaseRedoQueue, redoQueue, labels)
+			observeReported(m.databaseRedoRate, redoRate, labels)
+			observeReported(m.databaseFilestreamSendRate, filestreamRate, labels)
+			observeReported(m.databaseSecondaryLag, secondaryLag, labels)
+		}, nil
 	})
 }
 
@@ -154,69 +138,73 @@ func (c *Collector) collectAGCluster(ctx context.Context) error {
 
 func (c *Collector) collectAGClusterMembers(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGClusterMembers, "AG cluster members", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGClusterMembers, "AG cluster members", func(rows *sql.Rows) (func(), error) {
 		var member string
 		var state int64
 		var votes sql.NullInt64 // NULL without a Windows cluster
 		if err := rows.Scan(&member, &state, &votes); err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.clusterMemberLabels(member)
-		m.clusterMember.ObserveStateSet(agMemberStates.point(state), labels)
-		observeReported(m.clusterMemberVotes, votes, labels)
-		return nil
+		return func() {
+			labels := c.metrics.clusterMemberLabels(member)
+			m.clusterMember.ObserveStateSet(agMemberStates.point(state), labels)
+			observeReported(m.clusterMemberVotes, votes, labels)
+		}, nil
 	})
 }
 
 func (c *Collector) collectAGFailoverReadiness(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGFailoverReadiness, "AG failover readiness", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGFailoverReadiness, "AG failover readiness", func(rows *sql.Rows) (func(), error) {
 		var group, replica, database string
 		var ready, joined int64
 		if err := rows.Scan(&group, &replica, &database, &ready, &joined); err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.agDatabaseLabels(group, replica, database)
-		m.databaseFailover.ObserveStateSet(agFailoverStates.point(ready), labels)
-		m.databaseJoined.ObserveStateSet(agJoinedStates.point(joined), labels)
-		return nil
+		return func() {
+			labels := c.metrics.agDatabaseLabels(group, replica, database)
+			m.databaseFailover.ObserveStateSet(agFailoverStates.point(ready), labels)
+			m.databaseJoined.ObserveStateSet(agJoinedStates.point(joined), labels)
+		}, nil
 	})
 }
 
 func (c *Collector) collectAGPageRepair(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGPageRepair, "AG auto page repair", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGPageRepair, "AG auto page repair", func(rows *sql.Rows) (func(), error) {
 		var database string
 		var successful, failed int64
 		if err := rows.Scan(&database, &successful, &failed); err != nil {
-			return err
+			return nil, err
 		}
 		if strings.TrimSpace(database) == "" {
-			return nil
+			return nil, nil
 		}
 
-		labels := c.metrics.databaseLabels(database)
-		m.pageRepairSuccessful.Observe(float64(successful), labels)
-		m.pageRepairFailed.Observe(float64(failed), labels)
-		return nil
+		return func() {
+			labels := c.metrics.databaseLabels(database)
+			m.pageRepairSuccessful.Observe(float64(successful), labels)
+			m.pageRepairFailed.Observe(float64(failed), labels)
+		}, nil
 	})
 }
 
 func (c *Collector) collectAGThreads(ctx context.Context) error {
 	m := &c.metrics.ag
-	return c.queryRows(ctx, queryAGThreads, "AG threads", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryAGThreads, "AG threads", func(rows *sql.Rows) (func(), error) {
 		var group string
 		var capture, redo, parallelRedo int64
 		if err := rows.Scan(&group, &capture, &redo, &parallelRedo); err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.agLabels(group)
-		m.captureThreads.Observe(float64(capture), labels)
-		m.redoThreads.Observe(float64(redo), labels)
-		m.parallelRedoThreads.Observe(float64(parallelRedo), labels)
-		return nil
+		return func() {
+			labels := c.metrics.agLabels(group)
+			m.captureThreads.Observe(float64(capture), labels)
+			m.redoThreads.Observe(float64(redo), labels)
+			m.parallelRedoThreads.Observe(float64(parallelRedo), labels)
+		}, nil
 	})
 }

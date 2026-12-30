@@ -3,8 +3,9 @@
 package mssql
 
 import (
-	"context"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"strconv"
 	"testing"
 
@@ -19,10 +20,8 @@ import (
 
 func TestCollector_Collect(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 1)
-	expectIOCycleStarted(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10), serverStart)
+	expectIOCycleOn(m, appIORows(1000, 90, 10, 180, 13, 6, 9, 32, 10), agReplica)
 	expectAvailabilityGroup(m)
-	expectLocks(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 	expectAllMetrics(m)
 
@@ -58,10 +57,21 @@ func TestCollector_Collect(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []float64{32}, locks.Values)
 	for name, want := range map[string][]float64{
-		"active_sessions": {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-		"tasks_waiting":   {6, 11, 4},
-		"worker_threads":  {95, 100.0 * 95 / 576},
-		"tempdb_space":    {8192, 16384, 24576, 32768, 40960},
+		"active_sessions":    {1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		"tasks_waiting":      {6, 11, 4},
+		"worker_threads":     {95, 100.0 * 95 / 576},
+		"tempdb_space":       {8192, 16384, 24576, 32768, 40960},
+		"blocked":            {4},
+		"longest_block":      {62.5},
+		"oldest_transaction": {725},
+		"process_memory":     {352, 440, 80},
+		"os_memory":          {765, 235},
+		"os_pagefile":        {510, 490},
+		"buffer_cache_hit":   {86},
+		"buffer_page_life":   {333},
+		"memory":             {1024 * 1024, 78 * 1024},
+		"memory_pending":     {5},
+		"memory_external":    {7},
 	} {
 		point, ok := reader.MeasureSet(name, nil)
 		require.True(t, ok, name)
@@ -76,9 +86,6 @@ func TestCollector_Collect(t *testing.T) {
 				"user_connections":             15,
 				"session_connections_user":     15,
 				"session_connections_internal": 26,
-				"blocked_processes":            4,
-				"longest_block_duration":       62.5,
-				"oldest_transaction_age":       725,
 				"batch_requests":               502,
 				"sql_compilations":             20,
 				"sql_recompilations":           9,
@@ -90,25 +97,12 @@ func TestCollector_Collect(t *testing.T) {
 				"sql_errors_database_offline":  4,
 				"sql_errors_kill_connection":   2,
 				"page_splits":                  161,
-				"buffer_cache_hit_ratio":       86,
-				"buffer_page_life_expectancy":  333,
 				"buffer_page_reads":            15,
 				"buffer_page_writes":           22,
 				"buffer_page_lookups":          222,
 				"buffer_checkpoint_pages":      25,
 				"buffer_lazy_writes":           17,
-				"memory_total":                 1024 * 1024,
-				"memory_connection":            78 * 1024,
-				"memory_pending_grants":        5,
-				"memory_external_benefit":      7,
-				"process_memory_resident":      352,
-				"process_memory_virtual":       440,
-				"process_memory_utilization":   80,
 				"process_page_faults":          4000,
-				"os_memory_used":               765,
-				"os_memory_available":          235,
-				"os_pagefile_used":             510,
-				"os_pagefile_available":        490,
 				"cpu_user_ms":                  0,
 				"cpu_system_ms":                0,
 			},
@@ -186,13 +180,12 @@ func TestCollector_Collect(t *testing.T) {
 // A migration or rollback can change the server behind the same endpoint.
 func TestCollector_ServerVersionChanges(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
 	deps := functionDeps{
 		collector: c,
 	}
 	for _, major := range []int{16, 15, 16} {
 		version := strconv.Itoa(major) + ".0"
-		expectRequiredOn(m, version)
+		expectRequiredOn(m, sqlServer{version: version, started: serverStart})
 		expectOptional(m)
 		expectJobInventory(m).WillReturnRows(jobRows())
 		expectReplication(m)
@@ -207,34 +200,38 @@ func TestCollector_ServerVersionChanges(t *testing.T) {
 
 func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
-	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnError(errors.New("permission denied"))
-	require.ErrorContains(t, collectCycle(t, c, t.Context()), "blocked processes query failed: permission denied")
+	m.ExpectQuery(querySessions).WillReturnError(errors.New("permission denied"))
+	require.ErrorContains(t, collectCycle(t, c, t.Context()), "sessions query failed: permission denied")
 	value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value("user_connections", nil)
 	require.True(t, ok)
 	assert.Equal(t, 15.0, value)
 
-	m.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(serverStart, 999, 20, "16.0", 3))
-	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
-		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, 90000))
-	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
-		WillReturnError(errors.New("permission denied"))
-	require.ErrorContains(t, collectCycle(t, c, t.Context()), "oldest transaction query failed: permission denied")
-	value, ok = c.MetricStore().Read(metrix.ReadRaw()).Value("longest_block_duration", nil)
-	require.True(t, ok)
-	assert.Equal(t, 62.5, value)
-
-	expectInstanceViews(m, "16.0", serverStart)
-	m.ExpectQuery(queryPerformanceCounters).
-		WillReturnRows(sqlmock.NewRows([]string{"object", "counter", "instance", "value"}))
-	require.ErrorContains(t, collectCycle(t, c, t.Context()), "'SQL Statistics:Batch Requests/sec' not found")
-
 	expectAllMetrics(m)
 	require.NoError(t, collectCycle(t, c, t.Context()))
+}
+
+// SQL Server can close the connection between two cycles, for example in a restart.
+func TestCollector_ConnectionClosedBetweenCycles(t *testing.T) {
+	for name, closed := range map[string]error{
+		"noticed when the query is sent": driver.ErrBadConn,
+		"noticed when the reply is read": io.ErrUnexpectedEOF,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			onlyParts(t, c)
+			m.ExpectQuery(querySessions).WillReturnError(closed)
+			expectSessions(m, standalone)
+			require.NoError(t, collectCycle(t, c, t.Context()))
+
+			for range 2 {
+				m.ExpectQuery(querySessions).WillReturnError(closed)
+			}
+			require.ErrorIs(t, collectCycle(t, c, t.Context()), errConnectionLost)
+		})
+	}
 }
 
 func TestCollector_AgesAreNotNegative(t *testing.T) {
@@ -244,14 +241,12 @@ func TestCollector_AgesAreNotNegative(t *testing.T) {
 	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
 
-	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
-		return errors.Join(c.collectBlockedProcesses(ctx), c.collectOldestTransaction(ctx))
-	}))
+	require.NoError(t, runParts(t, c, "blocked processes", "oldest transaction"))
 
-	for _, name := range []string{"longest_block_duration", "oldest_transaction_age"} {
-		value, ok := c.MetricStore().Read(metrix.ReadRaw()).Value(name, nil)
+	for _, name := range []string{"longest_block", "oldest_transaction"} {
+		point, ok := c.MetricStore().Read(metrix.ReadRaw()).MeasureSet(name, nil)
 		require.True(t, ok, name)
-		assert.Zero(t, value, name)
+		assert.Equal(t, []float64{0}, point.Values, name)
 	}
 }
 
@@ -323,7 +318,6 @@ func TestCollector_Replication(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectHadrEnabled(m, 0)
 			expectRequired(m)
 			expectOptional(m)
 			expectJobInventory(m).WillReturnRows(jobRows())

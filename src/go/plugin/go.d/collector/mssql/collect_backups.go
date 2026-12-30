@@ -46,29 +46,19 @@ type backupDatabase struct {
 	backups          databaseBackups
 }
 
-func (c *Collector) collectBackups(ctx context.Context) {
-	info := c.currentServerInfo()
-	// Managed Instance doesn't expose a complete history. replica_id requires 2012.
-	if info.AzureSQLManagedInstance || (info.MajorVersion != 0 && info.MajorVersion < majorVersion2012) {
-		return
-	}
-
-	defer c.metrics.database.withoutBackup.full.EndPoll(backupRetireAfterMisses)
+func (c *Collector) collectBackups(ctx context.Context) error {
 	if time.Now().Before(c.backups.retryAt) {
-		c.observeUnavailableBackups()
-		return
+		c.missBackups()
+		return nil
 	}
 	dbs, err := c.readBackups(ctx)
 	if err != nil {
-		c.observeUnavailableBackups()
-		if ctx.Err() == nil {
-			c.Limit("mssql:backups", 1, time.Hour).Warningf("%v", err)
-		}
-		return
+		return err
 	}
 
+	defer c.metrics.database.withoutBackup.full.EndPoll(backupRetireAfterMisses)
 	if len(dbs) == 0 {
-		return
+		return nil
 	}
 	if c.backups.byID == nil {
 		c.backups.byID = make(map[int64]databaseBackups)
@@ -80,16 +70,28 @@ func (c *Collector) collectBackups(ctx context.Context) {
 		c.backups.byID[db.id] = db.backups
 		c.writeTimeWithoutBackup(db)
 	}
+	return nil
 }
 
-// observeUnavailableBackups marks known online databases unavailable while the backup history cannot be read.
-func (c *Collector) observeUnavailableBackups() {
+// Managed Instance doesn't expose a complete history. replica_id requires 2012.
+func (c *Collector) hasBackupHistory() bool {
+	info := c.currentServerInfo()
+	return !info.AzureSQLManagedInstance && (info.MajorVersion == 0 || info.MajorVersion >= majorVersion2012)
+}
+
+// missBackups marks the known online databases as unavailable while the backup history cannot be read.
+func (c *Collector) missBackups() {
 	full := c.metrics.database.withoutBackup.full
+	if c.userDatabases == nil { // the databases of this server are not known yet
+		full.EndListing(false)
+		return
+	}
 	for _, database := range c.onlineDatabases {
 		if db := label("database", database); full.Known(db.Value) {
 			full.Add(db.Value, nil, db)
 		}
 	}
+	full.EndPoll(backupRetireAfterMisses)
 }
 
 func (c *Collector) readBackups(ctx context.Context) ([]backupDatabase, error) {

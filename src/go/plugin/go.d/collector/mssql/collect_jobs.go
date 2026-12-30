@@ -59,18 +59,19 @@ type lastExecution struct {
 	age      sql.NullInt64 // seconds
 }
 
-// collectJobs writes the SQL Server Agent jobs and returns the ones that are charted.
+// collectJobs writes the SQL Server Agent jobs.
 //
 // Job charts are removed after one cycle without data. A job that an unreadable or partial
 // inventory does not show is therefore written as a gap, until a complete one confirms that
 // it is gone. Disabling a job takes effect immediately.
-func (c *Collector) collectJobs(ctx context.Context) map[string]agentJob {
+func (c *Collector) collectJobs(ctx context.Context) error {
 	jobs, complete := make(map[string]agentJob), false
 	access, err := c.queryJobAccess(ctx)
 	if err == nil {
 		jobs, complete, err = c.queryJobInventory(ctx)
 	}
 	if err != nil {
+		// Many logins have no access to msdb, so one message is enough.
 		c.Limit("mssql:sql-agent-jobs-query-failed", 1, 0).
 			Warningf("job metrics will be unavailable: %v", err)
 	}
@@ -85,21 +86,26 @@ func (c *Collector) collectJobs(ctx context.Context) map[string]agentJob {
 	for id, job := range jobs {
 		c.writeJob(job, job.statusFields(), executions.fields(id))
 	}
-	if complete {
-		return jobs
-	}
-
-	for id, job := range c.agentJobs {
-		if _, ok := jobs[id]; !ok {
-			c.writeJob(
-				job,
-				map[string]float64{"enabled": math.NaN(), "disabled": math.NaN()},
-				jobExecutions{}.fields(id),
-			)
-			jobs[id] = job
+	if !complete {
+		for id, job := range c.agentJobs {
+			if _, ok := jobs[id]; !ok {
+				c.missJob(id, job)
+				jobs[id] = job
+			}
 		}
 	}
-	return jobs
+	c.agentJobs = jobs
+	return nil
+}
+
+func (c *Collector) missJobs() {
+	for id, job := range c.agentJobs {
+		c.missJob(id, job)
+	}
+}
+
+func (c *Collector) missJob(id string, job agentJob) {
+	c.writeJob(job, map[string]float64{"enabled": math.NaN(), "disabled": math.NaN()}, jobExecutions{}.fields(id))
 }
 
 func (c *Collector) chartsExecutions(job agentJob) bool { return job.enabled || c.CollectDisabledJobs }
@@ -195,14 +201,15 @@ func (c *Collector) queryJobExecutions(ctx context.Context, access jobAccess) jo
 
 	var executions jobExecutions
 	var err error
-	if access.history {
-		if executions.last, err = c.queryLastExecutions(ctx, lastQuery); err != nil {
-			c.Debugf("job execution history is unavailable: %v", err)
-		}
-	}
 	if access.activity {
 		if executions.current, err = c.queryCurrentExecutions(ctx, currentQuery); err != nil {
 			c.Debugf("job activity is unavailable: %v", err)
+		}
+	}
+	// The history can be large, and its query needs a memory grant. After a timeout there is no connection for more.
+	if access.history {
+		if executions.last, err = c.queryLastExecutions(ctx, lastQuery); err != nil {
+			c.Debugf("job execution history is unavailable: %v", err)
 		}
 	}
 	return executions

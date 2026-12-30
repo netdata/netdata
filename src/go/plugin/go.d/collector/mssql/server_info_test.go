@@ -29,8 +29,7 @@ func TestCollector_DelayedFunctionProbe(t *testing.T) {
 	go func() { done <- deps.EnsureServerInfo(t.Context(), db) }()
 	require.Eventually(t, func() bool { return db.Stats().WaitCount > 0 }, time.Second, time.Millisecond)
 
-	expectHadrEnabled(metrics, 0)
-	expectRequiredOn(metrics, "15.0")
+	expectRequiredOn(metrics, sqlServer{version: "15.0", started: serverStart})
 	expectOptional(metrics)
 	expectJobInventory(metrics).WillReturnRows(jobRows())
 	expectReplication(metrics)

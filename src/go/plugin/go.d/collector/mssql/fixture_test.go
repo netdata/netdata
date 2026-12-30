@@ -7,7 +7,10 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +43,7 @@ func newMatchingMockDB(t *testing.T, matcher sqlmock.QueryMatcher) (*sql.DB, sql
 	return db, mock
 }
 
-// mockCollector returns a collector whose metrics pool is a mock that expects queries in order.
+// mockCollector returns a collector whose metrics pool is a mock that expects queries in any order.
 func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 	t.Helper()
 	c := New()
@@ -48,20 +51,22 @@ func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 	db, mock := newStrictMock(t)
 	c.db = db
 	t.Cleanup(func() {
-		mock.ExpectClose()
 		c.Cleanup(t.Context())
 		assert.Nil(t, c.db)
+		assert.ErrorContains(t, db.Ping(), "database is closed")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	return c, mock
 }
 
-// strictMock fails the test when a query is not the expected one. The collector goes on without the metrics of an
-// optional query that fails, so that the error of the mock alone would stay unnoticed.
+// strictMock fails the test when a query is not an expected one. The collector goes on without the metrics of a query
+// that fails, so that the error of the mock alone would stay unnoticed. Like the driver, it gives up the connection
+// after a timeout or a network error.
 type strictMock struct {
 	mockConn
 	t       testing.TB
-	matched bool // the current query is the expected one
+	matched bool // the current query is an expected one
+	lost    bool
 }
 
 type mockConn interface {
@@ -79,11 +84,19 @@ func newStrictMock(t testing.TB) (*sql.DB, sqlmock.Sqlmock) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(m))
 	require.NoError(t, err)
 	_ = db.Close() // the pool below uses the connection of the mock
+	mock.MatchExpectationsInOrder(false)
 	m.mockConn = mock.(mockConn)
 	return sql.OpenDB(m), mock
 }
 
-func (m *strictMock) Connect(context.Context) (driver.Conn, error) { return m, nil }
+func (m *strictMock) Connect(context.Context) (driver.Conn, error) {
+	m.lost = false
+	return m, nil
+}
+
+func (m *strictMock) IsValid() bool { return !m.lost }
+
+func (m *strictMock) Close() error { return nil }
 
 func (m *strictMock) Driver() driver.Driver { return nil }
 
@@ -103,6 +116,10 @@ func (m *strictMock) QueryContext(
 	if !m.matched {
 		m.t.Errorf("unexpected query: %v", err)
 	}
+	if m.lost {
+		m.t.Errorf("query on a lost connection: %s", query)
+	}
+	m.lost = ctx.Err() != nil || errors.Is(err, io.ErrUnexpectedEOF)
 	return rows, err
 }
 
@@ -124,19 +141,59 @@ func runCycle(t testing.TB, c *Collector, ctx context.Context, collect func(cont
 	return cycle.CommitCycleSuccess()
 }
 
+// onlyParts limits the cycles of the collector to the named parts, in this order.
+func onlyParts(t testing.TB, c *Collector, names ...string) {
+	t.Helper()
+	parts := make([]part, 0, len(names))
+	for _, name := range names {
+		i := slices.IndexFunc(c.parts, func(p part) bool { return p.name == name })
+		require.NotEqual(t, -1, i, name)
+		parts = append(parts, c.parts[i])
+	}
+	c.parts = parts
+}
+
+// runParts runs the named parts as a cycle does, without the sessions that a cycle reads first.
+func runParts(t testing.TB, c *Collector, names ...string) error {
+	t.Helper()
+	all := c.parts
+	onlyParts(t, c, names...)
+	defer func() { c.parts = all }()
+	return runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		if err := c.connect(ctx); err != nil {
+			return err
+		}
+		defer c.disconnect()
+		return c.collectParts(ctx)
+	})
+}
+
 // The fixtures below return every column with a distinct value, so that swapped columns or
 // instruments are observable.
 
-func expectHadrEnabled(mock sqlmock.Sqlmock, hadr int) {
-	mock.ExpectQuery(queryHadrEnabled).WillReturnRows(sqlmock.NewRows([]string{"enabled"}).AddRow(hadr))
+// sqlServer is what the sessions query tells about the server.
+type sqlServer struct {
+	version string
+	started time.Time
+	hadr    bool
+}
+
+var (
+	standalone = sqlServer{version: "16.0", started: serverStart}
+	agReplica  = sqlServer{version: "16.0", started: serverStart, hadr: true}
+)
+
+func expectSessions(mock sqlmock.Sqlmock, server sqlServer) {
+	mock.ExpectQuery(querySessions).
+		WillReturnRows(sessionRows().AddRow(server.started, 15, 26, server.version, 3, server.hadr))
 }
 
 func sessionRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"server_start", "user", "system", "version", "edition"})
+	return sqlmock.NewRows([]string{"server_start", "user", "system", "version", "edition", "hadr"})
 }
 
 func expectAllMetrics(mock sqlmock.Sqlmock) {
-	expectRequired(mock)
+	expectRequiredOn(mock, agReplica)
 	expectOptional(mock)
 	expectJobInventory(mock).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
 	mock.ExpectQuery(queryJobLastExecutions).WillReturnRows(historyRows().AddRow("j1", 1, 56, 107, 1))
@@ -146,40 +203,40 @@ func expectAllMetrics(mock sqlmock.Sqlmock) {
 	expectLocks(mock)
 }
 
-// expectRequired covers the areas that fail the cycle when they are unavailable.
-func expectRequired(mock sqlmock.Sqlmock) { expectRequiredOn(mock, "16.0") }
+// expectRequired covers the areas that every login of a working job can read.
+func expectRequired(mock sqlmock.Sqlmock) { expectRequiredOn(mock, standalone) }
 
-func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
-	expectInstance(mock, version)
+func expectRequiredOn(mock sqlmock.Sqlmock, server sqlServer) {
+	expectInstance(mock, server)
 	expectDatabases(mock)
 	mock.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12))
 	expectWaits(mock)
 }
 
-func expectInstance(mock sqlmock.Sqlmock, version string) {
-	expectInstanceStarted(mock, version, serverStart)
-}
-
-func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Time) {
-	expectInstanceViews(mock, version, started)
+func expectInstance(mock sqlmock.Sqlmock, server sqlServer) {
+	expectSessions(mock, server)
+	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).WillReturnRows(blockedRows())
+	mock.ExpectQuery(mssqlfunc.QueryOldestTransaction).WillReturnRows(oldestTransactionRows())
+	mock.ExpectQuery(queryProcessMemory).WillReturnRows(processMemoryRows())
+	mock.ExpectQuery(queryOSMemory).WillReturnRows(osMemoryRows())
 	mock.ExpectQuery(queryPerformanceCounters).WillReturnRows(allCounterRows())
 }
 
-func expectInstanceViews(mock sqlmock.Sqlmock, version string, started time.Time) {
-	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(started, 15, 26, version, 3))
-	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
-		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
-	mock.ExpectQuery(mssqlfunc.QueryOldestTransaction).
-		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(725))
-	mock.ExpectQuery(queryProcessMemory).
-		WillReturnRows(sqlmock.NewRows([]string{"resident", "virtual", "utilization", "faults"}).
-			AddRow(352, 440, 80, 4000))
-	mock.ExpectQuery(queryOSMemory).
-		WillReturnRows(sqlmock.NewRows([]string{"used", "available", "page_used", "page_available"}).
-			AddRow(765, 235, 510, 490))
+func blockedRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500)
 }
 
-// requiredCounterRows has the counters without which a cycle fails, on a named instance.
+func oldestTransactionRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"age"}).AddRow(725) }
+
+func processMemoryRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"resident", "virtual", "utilization", "faults"}).AddRow(352, 440, 80, 4000)
+}
+
+func osMemoryRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"used", "available", "page_used", "page_available"}).AddRow(765, 235, 510, 490)
+}
+
+// requiredCounterRows has the counters without which detection fails, on a named instance.
 func requiredCounterRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"object", "counter", "instance", "value"}).
 		AddRow("MSSQL$PROD:SQL Statistics", "Batch Requests/sec", "", 502).
@@ -266,7 +323,6 @@ func appIORows(ms, dr, drMS, dw, dwMS, lr, lrMS, lw, lwMS int64) *sqlmock.Rows {
 		AddRow(5, "AppDB", ms, 2, "log", "b", 1, lr, lrMS, lw, lwMS)
 }
 
-// expectLocks covers the last query of a cycle.
 func expectLocks(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryLocksByResource).
 		WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 32))
@@ -360,20 +416,39 @@ func publicationRows() *sqlmock.Rows {
 		[]string{"database", "publication", "status", "warning", "worst", "best", "average", "agents"})
 }
 
+// availabilityGroupQueries has the answers of the parts of availability groups.
+var availabilityGroupQueries = map[string]func(sqlmock.Sqlmock){
+	"availability groups": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 2, 1, -1))
+		m.ExpectQuery(queryAGReplicas).
+			WillReturnRows(agReplicaRows().AddRow("TestAG", "Node1", "synchronous_commit", "automatic", 1, 1, 2))
+		m.ExpectQuery(queryAGDatabases2016).
+			WillReturnRows(agDatabaseRows().AddRow("TestAG", "Node1", "AppDB", 2, 0, 1024, 2048, 512, 4096, 82, 5))
+	},
+	"AG cluster": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGCluster).WillReturnRows(sqlmock.NewRows([]string{"quorum"}).AddRow(1))
+	},
+	"AG cluster members": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGClusterMembers).WillReturnRows(clusterMemberRows().AddRow("Node1", 1, 2))
+	},
+	"AG failover readiness": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGFailoverReadiness).
+			WillReturnRows(sqlmock.NewRows([]string{"ag", "replica", "database", "ready", "joined"}).
+				AddRow("TestAG", "Node1", "AppDB", 1, 0))
+	},
+	"AG page repair": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("AppDB", 22, 6))
+	},
+	"AG threads": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGThreads).
+			WillReturnRows(sqlmock.NewRows([]string{"ag", "capture", "redo", "parallel"}).AddRow("TestAG", 41, 42, 43))
+	},
+}
+
 func expectAvailabilityGroup(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 2, 1, -1))
-	mock.ExpectQuery(queryAGReplicas).
-		WillReturnRows(agReplicaRows().AddRow("TestAG", "Node1", "synchronous_commit", "automatic", 1, 1, 2))
-	mock.ExpectQuery(queryAGDatabases2016).
-		WillReturnRows(agDatabaseRows().AddRow("TestAG", "Node1", "AppDB", 2, 0, 1024, 2048, 512, 4096, 82, 5))
-	mock.ExpectQuery(queryAGCluster).WillReturnRows(sqlmock.NewRows([]string{"quorum"}).AddRow(1))
-	mock.ExpectQuery(queryAGClusterMembers).WillReturnRows(clusterMemberRows().AddRow("Node1", 1, 2))
-	mock.ExpectQuery(queryAGFailoverReadiness).
-		WillReturnRows(sqlmock.NewRows([]string{"ag", "replica", "database", "ready", "joined"}).
-			AddRow("TestAG", "Node1", "AppDB", 1, 0))
-	mock.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("AppDB", 22, 6))
-	mock.ExpectQuery(queryAGThreads).
-		WillReturnRows(sqlmock.NewRows([]string{"ag", "capture", "redo", "parallel"}).AddRow("TestAG", 41, 42, 43))
+	for _, expect := range availabilityGroupQueries {
+		expect(mock)
+	}
 }
 
 func agHealthRows() *sqlmock.Rows {

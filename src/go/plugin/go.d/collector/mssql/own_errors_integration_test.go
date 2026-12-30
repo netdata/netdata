@@ -84,7 +84,11 @@ ADD TARGET package0.ring_buffer WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`, sessio
 EXEC msdb.dbo.sp_add_job @job_name = @p1, @job_id = @id OUTPUT;
 SELECT 'SQLAgent - TSQL JobStep (Job ' + CONVERT(varchar(34), CONVERT(binary(16), @id), 1) + ' : Step 1)'`, job).Scan(&jobStep))
 	t.Cleanup(func() {
-		_, err := admin.ExecContext(context.WithoutCancel(t.Context()), "EXEC msdb.dbo.sp_delete_job @job_name = @p1", job)
+		_, err := admin.ExecContext(
+			context.WithoutCancel(t.Context()),
+			"EXEC msdb.dbo.sp_delete_job @job_name = @p1",
+			job,
+		)
 		assert.NoError(t, err)
 	})
 	runJobStep(t, jobStep)
@@ -118,7 +122,12 @@ GRANT SELECT ON dbo.sysjobhistory (job_id, instance_id, run_date, run_time, run_
 GRANT SELECT ON dbo.sysjobactivity (job_id, session_id, start_execution_date) TO [%[1]s];
 USE master`, login))
 	require.NoError(t, collectCycle(t, c, t.Context()))
-	_, err = c.queryJobAccess(t.Context())
+	readJobAccess := func() (jobAccess, error) {
+		require.NoError(t, c.connect(t.Context()))
+		defer c.disconnect()
+		return c.queryJobAccess(t.Context())
+	}
+	_, err = readJobAccess()
 	assert.Error(t, err)
 
 	// Grant just the columns the queries use. History and activity are independent.
@@ -131,7 +140,7 @@ USE master`, login))
 		{"dbo.sysjobactivity (stop_execution_date)", jobAccess{history: true, activity: true}},
 	} {
 		mustExec(t, admin, fmt.Sprintf("USE msdb; GRANT SELECT ON %s TO [%s]; USE master", step.grant, login))
-		got, err := c.queryJobAccess(t.Context())
+		got, err := readJobAccess()
 		require.NoError(t, err)
 		assert.Equal(t, step.want, got)
 		require.NoError(t, collectCycle(t, c, t.Context()))
@@ -199,7 +208,11 @@ USE master`, distribution, login))
 		{"MSpublications (publisher_db, publication)", true, true},
 	} {
 		if step.grant != "" {
-			mustExec(t, admin, fmt.Sprintf("USE [%s]; GRANT SELECT ON dbo.%s TO [%s]; USE master", distribution, step.grant, login))
+			mustExec(
+				t,
+				admin,
+				fmt.Sprintf("USE [%s]; GRANT SELECT ON dbo.%s TO [%s]; USE master", distribution, step.grant, login),
+			)
 		}
 		var publications, subscriptions bool
 		require.NoError(t, c.db.QueryRowContext(t.Context(), query).Scan(&publications, &subscriptions))

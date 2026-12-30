@@ -28,16 +28,6 @@ var activityDimensions = [...]string{
 	waitcategory.ActivityParallelism:      "parallelism",
 }
 
-// The two load queries can succeed independently.
-func (c *Collector) collectLoad(ctx context.Context) {
-	if err := c.collectActiveSessions(ctx); err != nil && ctx.Err() == nil {
-		c.Limit("mssql:active-sessions", 1, time.Hour).Warningf("%v", err)
-	}
-	if err := c.collectSchedulers(ctx); err != nil && ctx.Err() == nil {
-		c.Limit("mssql:schedulers", 1, time.Hour).Warningf("%v", err)
-	}
-}
-
 func (c *Collector) collectActiveSessions(ctx context.Context) error {
 	type session struct {
 		user     bool
@@ -62,7 +52,6 @@ func (c *Collector) collectActiveSessions(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
-		c.metrics.instance.activeSessions.ObserveOptional(nil)
 		return err
 	}
 
@@ -94,13 +83,11 @@ func (c *Collector) collectSchedulers(ctx context.Context) error {
 	var started time.Time
 	err := c.queryRow(ctx, query, "schedulers",
 		&userMS, &kernelMS, &runnable, &busiest, &queued, &workers, &maxWorkers, &started)
-	m := &c.metrics.instance
 	if err != nil {
-		m.tasksWaiting.ObserveOptional(nil)
-		m.workers.ObserveOptional(nil)
 		return err
 	}
 
+	m := &c.metrics.instance
 	if userMS.Valid && kernelMS.Valid {
 		// A reconnect can land on a server with higher totals. Use the start time
 		// from this read so the Agent only sees increases within one server run.

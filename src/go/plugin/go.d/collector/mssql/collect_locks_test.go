@@ -74,7 +74,6 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 					c.Timeout = confopt.Duration(test.timeout)
 				}
 				c.Logger = logger.NewWithWriter(&log)
-				expectHadrEnabled(m, 0)
 				engine := collecttest.NewChartEngine(t, c)
 				now := int64(0)
 				cycle := func(expect func(*sqlmock.ExpectedQuery), success bool) time.Duration {
@@ -122,7 +121,6 @@ func TestCollector_CurrentLocksUnavailable(t *testing.T) {
 // chart would let the Agent interpolate over the failure when the resource returns.
 func TestCollector_CurrentLockMembership(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 0)
 	engine := collecttest.NewChartEngine(t, c)
 
 	const blank = "SET 'locks' = \n"
