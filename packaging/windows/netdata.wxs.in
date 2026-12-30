@@ -181,9 +181,12 @@
             <InstallExecuteSequence>
                 <Custom Action="NDConfigureServiceRecovery" After="InstallServices" Condition="NOT REMOVE" />
 
-                <Custom Action="NDKillProcess" Before="RemoveFiles" />
-                <Custom Action="NDStopDriverSrv" After="NDKillProcess" />
-                <Custom Action="NDRemoveDriverSrv" After="RemoveFiles" />
+                <!-- Installing a version that is already installed replaces nothing: Windows Installer neither stops
+                     nor starts the service, so killing the Agent here only makes it restart after a failure delay.
+                     The documented daily update task does this on every day without a new release. -->
+                <Custom Action="NDKillProcess" Before="RemoveFiles" Condition="NOT Installed OR REMOVE OR REINSTALL" />
+                <Custom Action="NDStopDriverSrv" After="NDKillProcess" Condition="NOT Installed OR REMOVE OR REINSTALL" />
+                <Custom Action="NDRemoveDriverSrv" After="RemoveFiles" Condition="NOT Installed OR REMOVE OR REINSTALL" />
             </InstallExecuteSequence>
     </Package>
 
@@ -286,6 +289,27 @@
                      arguments: this action is deferred and non-impersonated, so a dialog here would be
                      invisible in session 0 and would hang the installation. -->
                 <Custom Action="ClaimAgent" After="InstallFiles" Condition="TOKEN" />
+            </InstallExecuteSequence>
+
+            <!-- When the installed version stays in place the Agent keeps running, so it has to be told about the
+                 claim.conf written above. An Agent that is already claimed ignores claim.conf, and reloading would
+                 only drop its Cloud connection. -->
+            <SetProperty
+                Id="NDReloadClaim"
+                Value="&quot;[System64Folder]cmd.exe&quot; /d /c if not exist &quot;[INSTALLFOLDER]var\lib\netdata\cloud.d\claimed_id&quot; &quot;[USRBINDIR]netdatacli.exe&quot; reload-claiming-state"
+                Before="NDReloadClaim"
+                Sequence="execute"
+            />
+            <CustomAction
+                Id="NDReloadClaim"
+                BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                DllEntry="WixQuietExec"
+                Execute="deferred"
+                Return="ignore"
+                Impersonate="no"
+            />
+            <InstallExecuteSequence>
+                <Custom Action="NDReloadClaim" After="ClaimAgent" Condition="TOKEN AND Installed AND NOT REMOVE AND NOT REINSTALL" />
             </InstallExecuteSequence>
 
             <!-- Add new files (stream.conf and netdata.conf) -->

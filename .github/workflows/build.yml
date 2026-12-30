@@ -753,6 +753,10 @@ jobs:
         id: ha-firewall-check
         if: needs.file-check.outputs.run == 'true'
         run: ./.github/scripts/windows-ha-firewall-check.ps1
+      - name: Check installing the same version again keeps the Agent running
+        id: reinstall-check
+        if: needs.file-check.outputs.run == 'true'
+        run: ./.github/scripts/windows-reinstall-check.ps1 -Msi "$PWD\dist-artifacts\netdata-x64.msi"
       - name: Uninstall Netdata and check the firewall rule is removed
         id: ha-firewall-uninstall
         if: needs.file-check.outputs.run == 'true'
@@ -779,6 +783,7 @@ jobs:
               Install Netdata: ${{ steps.install-netdata.outcome }}
               Check agent linking: ${{ steps.linker-check.outcome }}
               Check high availability firewall rule: ${{ steps.ha-firewall-check.outcome }}
+              Check installing the same version again: ${{ steps.reinstall-check.outcome }}
               Uninstall and check the rule is removed: ${{ steps.ha-firewall-uninstall.outcome }}
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
         if: >-
