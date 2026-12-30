@@ -61,15 +61,15 @@ func TestNextJobRepeatsOnlyRefusedLoads(t *testing.T) {
 			_, withdraw := register(t, h, checkout, LoadRuntime)
 			row := waitForStatus(t, h, test.first)
 			want := javafunc.Application{
-				Name:     fakehost.Application,
-				Owner:    "checkout.service",
-				JAR:      fakehost.JAR,
-				Instance: fakehost.Instance,
-				PID:      f.JVM.PID,
-				Status:   test.first,
-				HTTP:     row.HTTP,
-				Pools:    row.Pools,
-				Detail:   test.detail,
+				Name:   fakehost.Application,
+				Owner:  "checkout.service",
+				JAR:    fakehost.JAR,
+				JVM:    serviceLabel(f.JVM),
+				PID:    f.JVM.PID,
+				Status: test.first,
+				HTTP:   row.HTTP,
+				Pools:  row.Pools,
+				Detail: test.detail,
 			}
 			assert.Equal(t, want, row)
 			assert.Equal(t, outcome != protocol.Blocked, mayBeLoaded(t, h, row))
@@ -148,7 +148,10 @@ func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 				reg, _ := register(t, h, checkout, to)
 				rows := waitForStatuses(t, h, want...)
 
-				instances := []string{rows[loadedByHelper].Instance, rows[withOption].Instance}
+				instances := []string{
+					fakeproc.JVM(rows[loadedByHelper].PID, fakehost.Account, fakehost.JAR).ID.String(),
+					fakeproc.JVM(rows[withOption].PID, fakehost.Account, fakehost.JAR).ID.String(),
+				}
 				if to == LoadNever {
 					instances = nil
 				}
@@ -275,7 +278,7 @@ func TestSlowReceiverDelaysOnlyJobsThatNeedIt(t *testing.T) {
 			assert.Equal(t, []string{statusNotMonitored}, statuses(rows))
 			reg, err := h.Register(checkout, LoadNever)
 			if assert.NoError(t, err) {
-				assert.Equal(t, &JVMs{NotLoaded: 1}, reg.Collect().JVMs)
+				assert.Nil(t, reg.Collect().JVMs)
 				reg.Withdraw()
 			}
 		}()
@@ -413,14 +416,14 @@ func TestRegistrationWithoutRunningService(t *testing.T) {
 
 	reg, withdraw := register(t, h, checkout, LoadRuntime)
 	require.Equal(t, http.StatusOK, export())
-	sample := reg.Collect()
-	require.Len(t, sample.Exports, 1)
-	assert.Equal(t, fakehost.Application, sample.Exports[0].Name, "the name comes from procfs")
-	assert.Nil(t, sample.JVMs)
+	assert.Equal(t, Sample{}, reg.Collect(), "without a list, nobody knows the charts of a JVM")
 
 	stop := start(t, h)
 	waitForStatus(t, h, statusCollecting)
 	stop()
+	sample := reg.Collect()
+	require.Len(t, sample.Exports, 1)
+	assert.Equal(t, fakehost.Application, sample.Exports[0].Name, "the name comes from procfs")
 	require.Equal(t, http.StatusOK, export())
 	require.NoError(t, reg.Wait(canceled(t)), "a requested end is no failure")
 	withdraw()
@@ -505,7 +508,7 @@ func TestCollectNamesEndedJVMs(t *testing.T) {
 	sample = reg.Collect()
 	require.Equal(t, []string{fakehost.Instance}, sample.Ended)
 	require.Len(t, sample.Exports, 1)
-	require.True(t, sample.Exports[0].PoolBoundary, "its charts start with a gap")
+	require.True(t, sample.Exports[0].HTTPBoundary, "its charts start with a gap")
 
 	require.Empty(t, reg.Collect().Ended)
 	f.Proc.Remove(f.JVM.PID)

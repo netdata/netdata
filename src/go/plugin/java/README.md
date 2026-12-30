@@ -42,9 +42,9 @@ a very long name is replaced with a hash.
 
 | `load` | JVMs | Exports | Charts |
 | --- | --- | --- | --- |
-| `never` (default) | Nothing runs as root for this application | Refused | JVMs by monitoring state |
-| `startup` | The helper checks each running JVM without the agent once and loads nothing | Accepted | Also HTTP and pools |
-| `runtime` | The agent is loaded into eligible running JVMs, one at a time on the host | Accepted | Also HTTP and pools |
+| `never` (default) | Nothing runs as root for this application | Refused | None |
+| `startup` | The helper checks each running JVM without the agent once and loads nothing | Accepted | HTTP, pools and JVMs by monitoring state |
+| `runtime` | The agent is loaded into eligible running JVMs, one at a time on the host | Accepted | HTTP, pools and JVMs by monitoring state |
 
 A load into a running JVM can stall requests for a second or longer. Each JVM with the agent uses additional memory and
 CPU.
@@ -293,8 +293,49 @@ supervisord with `command=`, don't expand `$(…)`. Let them start a script that
 
 The read-only [Java applications Function](javafunc/router.go) reads a [snapshot](host/applications.go) without listing
 processes or loading agents. The chart of JVMs by monitoring state and the Function use the same
-[assessment](host/target.go) of each JVM. The [log](host/report.go) has one line for each JVM of a job that got the
-agent or cannot have it.
+[assessment](host/target.go) of each JVM. A job with `load: never` has no charts, also when a JVM still has the agent.
+The [log](host/report.go) has one line for each JVM of a job that got the agent or cannot have it.
+
+A row of the Function opens the charts of its JVM. Each collection tells the host part which charts exist, and the
+Function offers only these.
+
+## Names in the charts
+
+The labels name the application and its service or account. `service_name` has the running unit, such as
+`orders@8081.service`, like the passive charts of `apps.plugin`. The chart of the JVMs belongs to the job, so its
+`service` has no instance.
+
+**`jvm`** tells the charts of one JVM from all others. The [host part](host/label.go) assigns it with each list, and a
+JVM keeps it for as long as it runs the same application and the plugin runs.
+
+- The only JVM of its application in a running service gets a name that follows from the service and the application.
+  The next JVM gets the same one, so the charts continue after a restart.
+- Two running JVMs never share a name. If the name of the service is still in use, or a service has several JVMs of the
+  application, the name also has the PID, because nothing tells which JVM replaces which. The same is true outside a
+  service. Such charts end with their JVM.
+- The names are not stored. After a restart of Netdata, each JVM gets the name that fits then. So one that shares its
+  service meanwhile, or doesn't anymore, can start new charts.
+- A JVM that no list contains yet has no name. Its exports wait for the list, which the first export requests.
+
+**`pool`** is the name of the pool in HikariCP. The [extension](../../../collectors/java.plugin/extension/) reads it
+once, when it observes the pool first, and sends it with the limit of the pool. Agents of earlier builds send none, and
+the random ID of the pool takes its place. The receiver [cleans the name](internal/ingest/pools.go). The Agent replaces
+many characters in the ID of a chart, so two different names can mean the same chart. A pool that would share a chart
+gets a part of its ID, too.
+
+## Values and gaps
+
+- The Agent draws a line across seconds in which a chart got nothing. So a chart gets an explicit gap for each second
+  without data for as long as its JVM is monitored, and it begins with one, because it can continue an earlier chart.
+- HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
+  either when they begin together with it. A pool usually loses its first values to the gap.
+- The chart of responses without a status code begins with the first one. It is always one second late, so the gap at
+  its beginning doesn't hide this response. It gets its last value one second after its JVM has ended.
+- The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes
+  longer than all of them together, so this is its limit. With less than 20 requests in a second, it stands for the
+  slowest one, so it is never shown below the average.
+- Durations need the Tomcat instrumentation. An application that reports only the Servlet instrumentation has no
+  charts of the duration, because a part of each request can be missing there.
 
 ## When something fails or ends
 
@@ -303,8 +344,8 @@ agent or cannot have it.
   that start at the same time share one attempt. Jobs with `load: never` run.
 - **The receiver ends later.** The jobs keep running. The host part opens the receiver again every minute and loads
   no agent in the meantime. The log names each cause once.
-- **The JVMs cannot be listed.** Nothing changes for JVMs that are already monitored. No agent is loaded, and the
-  Function shows the reason instead of rows.
+- **The JVMs cannot be listed.** Nothing changes for JVMs that are already monitored. No agent is loaded, a JVM that
+  starts meanwhile has no charts, and the Function shows the reason instead of rows.
 - **A job ends.** An edit, Disable, Restart, Remove or the end of the plugin withdraws the registration. This cancels
   the helper call for this job and waits for it. Other jobs keep their loads, attempts and charts. The last job that
   collects closes the port. A job that follows tries refused JVMs once more.

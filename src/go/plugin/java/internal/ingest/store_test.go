@@ -38,6 +38,18 @@ func admittedStore() *Store {
 	return s
 }
 
+// collectingStore has taken a first export and announced its charts.
+func collectingStore(t *testing.T, first *collectorv1.ExportMetricsServiceRequest) *Store {
+	t.Helper()
+	s := admittedStore()
+	_, err := s.Ingest(fixtureInstance, first, observed)
+	require.NoError(t, err)
+	rows := s.Collect(observed, maxAge)
+	require.Len(t, rows, 1)
+	require.True(t, rows[0].HTTPBoundary)
+	return s
+}
+
 func at(req *collectorv1.ExportMetricsServiceRequest, now time.Time) {
 	for _, scope := range req.ResourceMetrics[0].ScopeMetrics {
 		for _, m := range scope.Metrics {
@@ -144,7 +156,13 @@ func TestIndependentStatusAndPublication(t *testing.T) {
 	rows := s.Collect(observed, maxAge)
 	require.Len(t, rows, 1)
 	assert.Nil(t, rows[0].Interval)
-	assert.Equal(t, []Pool{{ID: "8e241975-d701-44b5-b3fd-51bba1efa402", Active: 3, Idle: 7, Waiting: 0, Limit: 10}}, rows[0].PoolSamples)
+	assert.Equal(t, []Pool{{
+		ID:     "8e241975-d701-44b5-b3fd-51bba1efa402",
+		Label:  "8e241975-d701-44b5-b3fd-51bba1efa402",
+		Active: 3,
+		Idle:   7,
+		Limit:  10,
+	}}, rows[0].PoolSamples, "an agent of an earlier build reports no name")
 	require.Empty(t, s.Collect(observed, maxAge))
 	assert.Equal(t, snapshot, s.Snapshot(observed, maxAge))
 	result, err = s.Ingest(fixtureInstance, req, observed.Add(time.Second))
@@ -162,6 +180,18 @@ func TestIndependentStatusAndPublication(t *testing.T) {
 	_, err = s.Ingest(fixtureInstance, req, observed)
 	require.NoError(t, err)
 	assert.Nil(t, s.Collect(observed, maxAge)[0].Interval)
+}
+
+// The caller cannot publish the exports of a JVM before it knows its charts.
+func TestCollectLeavesExceptedExports(t *testing.T) {
+	s := admittedStore()
+	_, err := s.Ingest(fixtureInstance, readFixture(t), observed)
+	require.NoError(t, err)
+	require.Empty(t, s.Collect(observed, maxAge, fixtureInstance))
+	rows := s.Collect(observed, maxAge)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].HTTPBoundary)
+	assert.Len(t, rows[0].PoolSamples, 1)
 }
 
 func BenchmarkIngestCollect(b *testing.B) {

@@ -41,11 +41,15 @@ type Application struct {
 	Fresh    bool
 
 	// Set by Collect.
-	Interval    *Interval
+	Interval *Interval
+	// PoolSamples has the pools of the export. A pool without a chart is announced
+	// while HTTPBoundary holds the export back.
 	PoolSamples []Pool
-	// An existing chart needs an explicit gap before measurements resume.
+	// HTTPBoundary is set once, before the first Interval. The charts can continue
+	// those of an earlier JVM or run of the plugin, so they need an explicit gap first.
 	HTTPBoundary bool
-	PoolBoundary bool
+	// HasDurations is set when the durations of some requests are known.
+	HasDurations bool
 }
 
 type appState struct {
@@ -55,7 +59,7 @@ type appState struct {
 	pending [2]frame
 	// presence is the time of the newest presence measurement.
 	presence uint64
-	// Set by Restore until the signal's first sample since then.
+	// Set until the signal's first sample since the admission.
 	resumeHTTP  bool
 	resumePools bool
 }
@@ -71,26 +75,18 @@ func New() *Store {
 	}
 }
 
+// Admit accepts the exports of a JVM from now on. Repeated discovery leaves a current
+// export stream and its established baselines intact.
 func (s *Store) Admit(instance, application string) {
 	if instance == "" || application == "" {
 		return
 	}
 	if a := s.apps[instance]; a == nil || a.name != application {
 		s.apps[instance] = &appState{
-			name: application,
+			name:        application,
+			resumeHTTP:  true,
+			resumePools: true,
 		}
-	}
-}
-
-// Restore admits a previously instrumented JVM. Repeated discovery leaves
-// a current export stream and its established baselines intact.
-func (s *Store) Restore(instance, application string) {
-	if a := s.apps[instance]; a != nil && a.name == application {
-		return
-	}
-	s.Admit(instance, application)
-	if a := s.apps[instance]; a != nil {
-		a.resumeHTTP, a.resumePools = true, true
 	}
 }
 
@@ -125,20 +121,24 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 
 // Collect transfers ownership of at most one new export per JVM. Never
 // replay the last gauge or a previous second's growth to keep a chart alive.
-func (s *Store) Collect(now time.Time, maxAge time.Duration) []Application {
+// It leaves the exports of the excepted instances for a later call.
+func (s *Store) Collect(now time.Time, maxAge time.Duration, except ...string) []Application {
 	var out []Application
 	for instance, a := range s.apps {
+		if slices.Contains(except, instance) {
+			continue
+		}
 		app := Application{
-			Name:     a.name,
-			Instance: instance,
+			Name:         a.name,
+			Instance:     instance,
+			HasDurations: a.http.last.hasDurations(),
 		}
 		if a.resumeHTTP && a.http.last.stamp != 0 {
 			app.HTTPBoundary = true
 			a.resumeHTTP = false
 		}
 		a.collectFrame(&app, now, maxAge)
-		if len(app.PoolSamples) != 0 && a.resumePools {
-			app.PoolBoundary = true
+		if len(app.PoolSamples) != 0 {
 			a.resumePools = false
 		}
 		if app.HTTPBoundary || app.Interval != nil || len(app.PoolSamples) > 0 {

@@ -139,11 +139,14 @@ func (h *Host) adopt(id procfs.ID, account uint32) *Registration {
 	if reg == nil {
 		return nil
 	}
-	reg.ingress.Restore(id.String(), p.Application.Name)
+	reg.ingress.Admit(id.String(), p.Application.Name)
 	h.adopted[id] = struct{}{}
-	if t := h.targets[id]; t != nil {
+	t := h.targets[id]
+	if t != nil {
 		t.agent = jvm.Agent{Running: true}
-	} else {
+	}
+	if t == nil || t.Application != p.Application {
+		// Only a list tells the charts of this JVM.
 		h.requestList()
 	}
 	return reg

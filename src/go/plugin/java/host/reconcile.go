@@ -67,6 +67,8 @@ func (h *Host) list(ctx context.Context) ([]jvm.Process, []procfs.ID, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Reading takes a while. A JVM must not stand beside the one that has replaced it.
+	listed = slices.DeleteFunc(listed, func(p jvm.Process) bool { return procfs.Exited(h.sys.ProcDir, p.ID) })
 	marked, err := marker.Living(h.sys.ProcDir, h.sys.MarkerDir)
 	return listed, marked, err
 }
@@ -108,6 +110,7 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 		h.targets[id] = t
 		targets = append(targets, t)
 	}
+	labelJVMs(targets, known)
 	for _, reg := range h.registrations {
 		// After a failed list, the targets still contain JVMs that have exited.
 		maps.DeleteFunc(reg.reported, func(id procfs.ID, _ string) bool { return h.targets[id] == nil })
@@ -135,15 +138,16 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 			h.pending = append(h.pending, t.Process)
 		}
 		if a.collects && !t.missing {
-			h.collector(t.Application).ingress.Restore(t.ID.String(), t.Application.Name)
+			h.collector(t.Application).ingress.Admit(t.ID.String(), t.Application.Name)
 		}
 	}
 	for app, reg := range h.registrations {
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
 			t := h.targets[id]
-			if _, ok := h.adopted[id]; ok && t == nil {
-				// It has started after this list.
+			if _, ok := h.adopted[id]; ok && t == nil && known[id] == nil {
+				// It has started after this list. Any other one has exited, and the next
+				// JVM of its service may continue its charts.
 				continue
 			}
 			if t == nil || t.Application != app || !h.assess(t).collects {

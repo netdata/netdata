@@ -17,7 +17,6 @@ import (
 )
 
 func TestHTTPIntervalOwnership(t *testing.T) {
-	s := admittedStore()
 	req := httpOnly(t)
 	scopes := req.ResourceMetrics[0]
 	hist := scopes.ScopeMetrics[0].Metrics[0].GetHistogram()
@@ -26,14 +25,12 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 		*p.Sum = 0
 		clear(p.BucketCounts)
 	}
-	_, err := s.Ingest(fixtureInstance, req, observed)
-	require.NoError(t, err)
-	// The true zero is superseded before the job's first tick.
+	s := collectingStore(t, req)
 	p := hist.DataPoints[0]
 	p.Count, p.BucketCounts[2], *p.Sum = 1, 1, .02
 	now := observed.Add(time.Second)
 	at(req, now)
-	_, err = s.Ingest(fixtureInstance, req, now)
+	_, err := s.Ingest(fixtureInstance, req, now)
 	require.NoError(t, err)
 	// A jittering second export reaches the same tick.
 	now = now.Add(900 * time.Millisecond)
@@ -221,10 +218,8 @@ func TestGapsAndRecovery(t *testing.T) {
 		"new epoch":       {delay: time.Second, reset: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := admittedStore()
 			req := httpOnly(t)
-			_, err := s.Ingest(fixtureInstance, req, observed)
-			require.NoError(t, err)
+			s := collectingStore(t, req)
 			now := observed.Add(change.delay)
 			at(req, now)
 			p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
@@ -234,7 +229,7 @@ func TestGapsAndRecovery(t *testing.T) {
 			p.Count += 5
 			p.BucketCounts[0] += 5
 			*p.Sum += .01
-			_, err = s.Ingest(fixtureInstance, req, now)
+			_, err := s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
 			assert.Empty(t, s.Collect(now, maxAge))
 			now = now.Add(time.Second)

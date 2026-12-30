@@ -3,9 +3,12 @@
 package ingest
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -24,16 +27,25 @@ const (
 	// overflowPoolID marks an export whose producer has reached that budget.
 	overflowPoolID = "overflow"
 
+	// maxPoolName is the number of characters that PoolObserver sends, too.
+	maxPoolName = 128
+
 	// notReported marks a pool field that the export has not carried yet.
 	notReported = -1
 )
 
 type Pool struct {
-	ID      string
+	// ID is random. A pool gets it when the agent observes it first.
+	ID string
+	// Label names the pool in the charts of its JVM. A pool with the same name has the
+	// same label after a restart.
+	Label   string
 	Active  int64
 	Idle    int64
 	Waiting int64
 	Limit   int64
+	// name is empty when the agent does not report it.
+	name string
 }
 
 // poolExport is the HikariCP part of one export.
@@ -49,6 +61,8 @@ type poolExport struct {
 type poolState struct {
 	stamp  uint64
 	reason string
+	// labels has the labels of the pools in the last export by pool ID.
+	labels map[string]string
 }
 
 func (e *poolExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now time.Time) {
@@ -83,12 +97,19 @@ func (e *poolExport) record(metric string, p *metricsv1.NumberDataPoint) bool {
 	if !ok || value.AsInt < 0 || value.AsInt > math.MaxInt32 {
 		return false
 	}
-	id, state := poolAttributes(p.Attributes)
-	if metric == metricPoolConnections {
-		if len(p.Attributes) != 2 || (state != "active" && state != "idle") {
+	id, state, name, named := poolAttributes(p.Attributes)
+	expected := 1
+	switch {
+	case metric == metricPoolConnections:
+		if state != "active" && state != "idle" {
 			return false
 		}
-	} else if len(p.Attributes) != 1 {
+		expected++
+	case metric == metricPoolLimit && named:
+		// A JVM keeps its agent across updates of Netdata, and older ones send no name.
+		expected++
+	}
+	if len(p.Attributes) != expected {
 		return false
 	}
 	if id == overflowPoolID && metric == metricPoolLimit && value.AsInt == 1 && !e.overflow {
@@ -104,19 +125,24 @@ func (e *poolExport) record(metric string, p *metricsv1.NumberDataPoint) bool {
 		return false
 	}
 	*field = value.AsInt
+	if named {
+		pool.name = name
+	}
 	return true
 }
 
-func poolAttributes(attrs []*commonv1.KeyValue) (id, state string) {
+func poolAttributes(attrs []*commonv1.KeyValue) (id, state, name string, named bool) {
 	for _, attr := range attrs {
 		switch attr.GetKey() {
 		case "pool.id":
 			id = attr.GetValue().GetStringValue()
 		case "state":
 			state = attr.GetValue().GetStringValue()
+		case "pool.name":
+			name, named = attr.GetValue().GetStringValue(), true
 		}
 	}
-	return id, state
+	return id, state, name, named
 }
 
 // pool returns nil for a malformed ID and for a pool beyond the budget.
@@ -180,11 +206,66 @@ func (s *poolState) update(e poolExport, result *Result) []Pool {
 	}
 	result.Accepted += e.rows
 	s.stamp = e.stamp
+	s.label(samples)
 	s.reason = fmt.Sprintf("Collecting · pools: %d", len(samples))
 	if e.overflow {
 		s.reason += ", more are not monitored"
 	}
 	return samples
+}
+
+// label names the pools of an accepted export. A pool keeps its label as long as it
+// exists. When other pools would share its chart, a new one gets a part of its ID, too.
+func (s *poolState) label(pools []Pool) {
+	labels := make(map[string]string, len(pools))
+	claims := make(map[string]int, len(pools))
+	taken := make(map[string]bool, len(pools))
+	for i := range pools {
+		pool := &pools[i]
+		if label, ok := s.labels[pool.ID]; ok {
+			pool.Label = label
+			taken[chartForm(label)] = true
+		}
+		claims[chartForm(cmp.Or(pool.Label, pool.label()))]++
+	}
+	for i := range pools {
+		pool := &pools[i]
+		if pool.Label == "" {
+			pool.Label = pool.label()
+			if claims[chartForm(pool.Label)] > 1 {
+				pool.Label += "-" + pool.ID[:8]
+			}
+			if taken[chartForm(pool.Label)] {
+				pool.Label = pool.ID
+			}
+			taken[chartForm(pool.Label)] = true
+		}
+		labels[pool.ID] = pool.Label
+	}
+	s.labels = labels
+}
+
+// label returns the name without what a chart label cannot have, or the ID.
+func (p *Pool) label() string {
+	name := []rune(p.name)
+	name = name[:min(len(name), maxPoolName)]
+	for i, r := range name {
+		if !unicode.IsPrint(r) || strings.ContainsRune(`'"\`, r) {
+			name[i] = '_'
+		}
+	}
+	if label := strings.TrimSpace(string(name)); label != "" {
+		return label
+	}
+	return p.ID
+}
+
+// chartForm returns what the ID of a chart certainly keeps of a label. The Agent
+// replaces many other characters, and several of them can become one.
+func chartForm(label string) string {
+	return strings.Join(strings.FieldsFunc(label, func(r rune) bool {
+		return r != '-' && (r >= unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
+	}), "_")
 }
 
 func (s *poolState) status(now time.Time, maxAge time.Duration) string {

@@ -3,227 +3,451 @@
 package java
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 )
 
-func TestIntervalCharts(t *testing.T) {
+const testJVM = "checkout-1a2b3c4d"
+
+// chartTest feeds the collector with the exports of JVMs that all have the same charts,
+// like the JVMs that follow each other in one service.
+type chartTest struct {
+	*testing.T
+	c       *Collector
+	engine  *chartengine.Engine
+	ingress *ingest.Store
+	now     time.Time
+	export  *collectorv1.ExportMetricsServiceRequest
+	// ended has the JVMs whose monitoring has ended since the last cycle.
+	ended []string
+	// charts has the existing charts by ID, and created counts how many have begun.
+	charts  map[string]chartengine.CreateChartAction
+	created int
+}
+
+func newChartTest(t *testing.T) *chartTest {
+	t.Helper()
 	c := New(nil)
-	ingress := ingest.New()
-	ingress.Admit(testInstance, testApplication)
-	export := readExport(t)
-	now := time.Unix(1791540100, 0)
-	managed, ok := metrix.AsCycleManagedStore(c.MetricStore())
-	require.True(t, ok)
+	ct := &chartTest{
+		T:       t,
+		c:       c,
+		engine:  collecttest.NewChartEngine(t, c),
+		ingress: ingest.New(),
+		now:     time.Unix(1791540100, 0),
+		export:  readExport(t),
+		charts:  make(map[string]chartengine.CreateChartAction),
+	}
+	ct.ingress.Admit(testInstance, testApplication)
+	return ct
+}
+
+// values has the values of a cycle by context and dimension. A gap is nil.
+type values map[string]map[string]any
+
+// tick runs the next cycle one second after the last one.
+func (ct *chartTest) tick() values {
+	ct.Helper()
+	managed, ok := metrix.AsCycleManagedStore(ct.c.store)
+	require.True(ct, ok)
 	cycle := managed.CycleController()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
-	poolID := "8e241975-d701-44b5-b3fd-51bba1efa402"
-	contexts := map[string]string{}
-	gaps := map[string]int{}
-	var bucketNames []string
-	tick := func() map[string]map[string]int64 {
-		t.Helper()
-		clear(gaps)
-		cycle.BeginCycle()
-		c.metrics.writeCycle(ingress.Collect(now, host.SourceMaxAge))
-		require.NoError(t, cycle.CommitCycleSuccess())
-		plan, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
-		updates := map[string]map[string]int64{}
-		for _, action := range plan.Plan().Actions {
-			switch a := action.(type) {
-			case chartengine.CreateChartAction:
-				expected := map[string]string{"instance": testInstance, "application": testApplication}
-				if strings.HasPrefix(a.Meta.Context, "java.pool_") {
-					expected["pool_id"] = poolID
+	cycle.BeginCycle()
+	var exports []host.Export
+	for _, app := range ct.ingress.Collect(ct.now, host.SourceMaxAge) {
+		exports = append(exports, host.Export{
+			Application: app,
+			JVM:         testJVM,
+			Service:     "checkout.service",
+		})
+	}
+	ct.c.metrics.forget(ct.ended)
+	ct.c.metrics.writeCycle(exports)
+	require.NoError(ct, cycle.CommitCycleSuccess())
+	attempt, err := ct.engine.PreparePlan(ct.c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
+	require.NoError(ct, err)
+	got := make(values)
+	for _, action := range attempt.Plan().Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			ct.charts[a.ChartID] = a
+			ct.created++
+		case chartengine.RemoveChartAction:
+			delete(ct.charts, a.ChartID)
+		case chartengine.UpdateChartAction:
+			dimensions := make(map[string]any)
+			for _, d := range a.Values {
+				switch {
+				case d.IsEmpty:
+					dimensions[d.Name] = nil
+				case d.IsFloat:
+					dimensions[d.Name] = d.Float64
+				default:
+					dimensions[d.Name] = float64(d.Int64)
 				}
-				if a.Meta.Context == "java.pool_connections" {
-					// Active and idle are sampled separately and cannot be summed reliably.
-					assert.Equal(t, chartengine.ChartTypeLine, a.Meta.Type)
-				}
-				assert.Equal(t, expected, a.Labels)
-				contexts[a.ChartID] = a.Meta.Context
-			case chartengine.CreateDimensionAction:
-				assert.Equal(t, "absolute", string(a.Algorithm), a.Name)
-				if contexts[a.ChartID] == "java.http_request_duration" {
-					bucketNames = append(bucketNames, a.Name)
-				}
-			case chartengine.UpdateChartAction:
-				dst := map[string]int64{}
-				for _, d := range a.Values {
-					if d.IsEmpty {
-						gaps[contexts[a.ChartID]]++
-					} else {
-						dst[d.Name] = d.Int64
-					}
-				}
-				if len(dst) > 0 {
-					updates[contexts[a.ChartID]] = dst
-				}
-			case chartengine.RemoveChartAction:
-				delete(contexts, a.ChartID)
 			}
+			got[ct.charts[a.ChartID].Meta.Context] = dimensions
 		}
-		require.NoError(t, plan.Commit())
-		return updates
 	}
-	revoke := func() {
-		ingress.Remove(testInstance)
-		c.metrics.forget([]string{testInstance})
-	}
-	send := func() {
-		t.Helper()
-		fakehost.StampExport(export, now)
-		_, err := ingress.Ingest(testInstance, export, now)
-		require.NoError(t, err)
-	}
+	require.NoError(ct, attempt.Commit())
+	ct.now = ct.now.Add(time.Second)
 
-	send()
-	expected := map[string]map[string]int64{
-		"java.pool_connections":      {"active": 3, "idle": 7},
-		"java.pool_pending_requests": {"waiting": 0},
-		"java.pool_connection_limit": {"limit": 10},
+	var contexts []string
+	for context := range got {
+		contexts = append(contexts, context)
 	}
-	assert.Equal(t, expected, tick())
-	h := export.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram()
-	p := h.DataPoints[0]
+	var offered []string
+	for _, jvm := range ct.c.metrics.contexts() {
+		offered = append(offered, jvm...)
+	}
+	if len(ct.ended) == 0 {
+		assert.ElementsMatch(ct, contexts, offered, "the Function offers the charts that exist")
+	} else {
+		assert.Subset(ct, contexts, offered, "a chart can get its last value after its JVM")
+	}
+	ct.ended = nil
+	return got
+}
+
+// send delivers an export and runs the next cycle.
+func (ct *chartTest) send(instance string) values {
+	ct.Helper()
+	fakehost.StampExport(ct.export, ct.now)
+	_, err := ct.ingress.Ingest(instance, ct.export, ct.now)
+	require.NoError(ct, err)
+	return ct.tick()
+}
+
+func (ct *chartTest) scopes() []*metricsv1.ScopeMetrics {
+	return ct.export.ResourceMetrics[0].ScopeMetrics
+}
+
+// failed counts a response with status 503 that took 20.5 milliseconds.
+func (ct *chartTest) failed() {
+	p := ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0]
 	p.Count++
 	p.BucketCounts[2]++
-	*p.Sum += .02
-	now = now.Add(time.Second)
-	send()
-	expected["java.http_requests"] = map[string]int64{"requests": 1}
-	expected["java.http_server_errors"] = map[string]int64{"5xx": 1}
-	expected["java.http_unclassified_responses"] = map[string]int64{"unclassified": 0}
-	expected["java.http_request_duration"] = map[string]int64{
-		"0.005": 0, "0.01": 0, "0.025": 1, "0.05": 0, "0.075": 0, "0.1": 0, "0.25": 0,
-		"0.5": 0, "0.75": 0, "1": 0, "2.5": 0, "5": 0, "7.5": 0, "10": 0, "+Inf": 0,
-	}
-	assert.Equal(t, expected, tick())
-	require.Len(t, contexts, 7)
-	assert.Equal(
-		t,
-		[]string{
-			"0.005",
-			"0.01",
-			"0.025",
-			"0.05",
-			"0.075",
-			"0.1",
-			"0.25",
-			"0.5",
-			"0.75",
-			"1",
-			"2.5",
-			"5",
-			"7.5",
-			"10",
-			"+Inf",
-		},
-		bucketNames,
-	)
+	*p.Sum += .0205
+}
 
-	missing := proto.CloneOf(p)
-	missing.Attributes = nil
-	missing.StartTimeUnixNano = uint64(now.Add(time.Millisecond).UnixNano())
-	h.DataPoints = append(h.DataPoints, missing)
-	now = now.Add(time.Second)
-	send()
-	updates := tick()
-	assert.NotContains(t, updates, "java.http_server_errors", "an unknown classification is not a measured zero")
-	assert.Equal(t, 1, gaps["java.http_server_errors"], "the Agent must receive an explicit gap")
-	assert.Equal(t, map[string]int64{"unclassified": 8}, updates["java.http_unclassified_responses"])
-	now = now.Add(time.Second)
-	send()
-	updates = tick()
-	assert.Equal(t, map[string]int64{"5xx": 0}, updates["java.http_server_errors"], "measured idle")
-	assert.Equal(t, map[string]int64{"requests": 0}, updates["java.http_requests"])
-
-	// Silence alone lets the Agent interpolate the missing second on recovery.
-	now = now.Add(time.Second)
-	assert.Empty(t, tick())
-	assert.Equal(t, map[string]int{
-		"java.http_requests": 1, "java.http_unclassified_responses": 1, "java.http_server_errors": 1, "java.http_request_duration": 15,
-		"java.pool_connections": 2, "java.pool_pending_requests": 1, "java.pool_connection_limit": 1,
-	}, gaps)
-	now = now.Add(time.Second)
-	assert.Empty(t, tick())
-	assert.Len(t, gaps, 7)
-	for range 10 {
-		now = now.Add(time.Second)
-		assert.Empty(t, tick())
-		assert.Len(t, gaps, 7, "interpolation is possible even after a long outage")
-	}
-	revoke()
-	for range 12 {
-		now = now.Add(time.Second)
-		assert.Empty(t, tick())
-	}
-	assert.Empty(t, contexts)
-	count := 0
-	c.store.Read(metrix.ReadRaw()).ForEachSeries(func(_ string, _ metrix.LabelView, _ metrix.SampleValue) { count++ })
-	assert.Zero(t, count, "retired series leave the store")
-
-	// On reconnection there is an observed pool snapshot but no HTTP rate.
-	ingress.Admit(testInstance, testApplication)
-	send()
-	assert.Len(t, tick(), 3)
-	// With valid HTTP-only exports the last closed pool must retire, even
-	// when the application continues serving requests.
-	resource := export.ResourceMetrics[0]
-	all := resource.ScopeMetrics
-	resource.ScopeMetrics = all[:1]
-	for range 14 {
-		now = now.Add(time.Second)
-		send()
-		tick()
-	}
-	require.Len(t, contexts, 4)
-	resource.ScopeMetrics = all
-	// A different pool has no previous history to protect. Its very first
-	// observation may be the only time contention is sampled.
-	poolID = "8e241975-d701-44b5-b3fd-51bba1efa403"
-	for _, metric := range all[1].Metrics {
+// setPool changes an attribute of the only pool.
+func (ct *chartTest) setPool(key, value string) {
+	for _, metric := range ct.scopes()[1].Metrics {
+		if key == "pool.name" && metric.Name != "netdata.hikari.limit" {
+			continue
+		}
 		for _, point := range metric.GetGauge().DataPoints {
-			for _, attr := range point.Attributes {
-				if attr.Key == "pool.id" {
-					attr.Value.Value = &commonv1.AnyValue_StringValue{
-						StringValue: poolID,
-					}
+			var attribute *commonv1.KeyValue
+			for _, a := range point.Attributes {
+				if a.Key == key {
+					attribute = a
 				}
 			}
+			if attribute == nil {
+				attribute = &commonv1.KeyValue{Key: key}
+				point.Attributes = append(point.Attributes, attribute)
+			}
+			attribute.Value = &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: value}}
 		}
 	}
-	now = now.Add(time.Second)
-	send()
-	assert.Equal(t, expected["java.pool_connections"], tick()["java.pool_connections"])
-	revoke()
-	// Simulate re-admission to the same charts after a policy exclusion.
-	ingress.Restore(testInstance, testApplication)
-	now = now.Add(8 * time.Second)
-	send()
-	assert.Empty(t, tick())
-	assert.Len(t, gaps, 7)
-	now = now.Add(time.Second)
-	p.Count++
-	p.BucketCounts[2]++
-	*p.Sum += .02
-	send()
-	assert.Equal(t, expected, tick())
+}
+
+// noStatus counts two responses without a status code.
+func (ct *chartTest) noStatus() {
+	h := ct.scopes()[0].Metrics[0].GetHistogram()
+	missing := proto.CloneOf(h.DataPoints[0])
+	missing.Attributes = nil
+	missing.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
+	missing.BucketCounts = make([]uint64, len(missing.BucketCounts))
+	missing.Count, missing.BucketCounts[0], missing.Sum = 2, 2, proto.Float64(.002)
+	h.DataPoints = append(h.DataPoints, missing)
+}
+
+// end stops the monitoring of a JVM. The next cycle learns about it.
+func (ct *chartTest) end(instance string) {
+	ct.ingress.Remove(instance)
+	ct.ended = append(ct.ended, instance)
+}
+
+// assertGaps checks that each existing chart got a second without values.
+func (ct *chartTest) assertGaps(got values, msg ...any) {
+	ct.Helper()
+	require.NotEmpty(ct, ct.charts)
+	assert.Len(ct, got, len(ct.charts), msg...)
+	for context, dimensions := range got {
+		assertGap(ct, dimensions, append([]any{context}, msg...)...)
+	}
+}
+
+func assertGap(t testing.TB, dimensions map[string]any, msg ...any) {
+	t.Helper()
+	assert.NotEmpty(t, dimensions, msg...)
+	for _, value := range dimensions {
+		assert.Nil(t, value, msg...)
+	}
+}
+
+// assertOneFailure checks the values of a second with one call of failed.
+func assertOneFailure(t *testing.T, got values) {
+	t.Helper()
+	assert.Equal(t, 1., got["java.http_requests"]["requests"])
+	assert.Equal(t, 1., got["java.http_server_errors"]["5xx"])
+	assert.InDelta(t, 20.5, got["java.http_latency"]["average"], 1e-9)
+	assert.InDelta(t, 20.5, got["java.http_latency"]["95th percentile"], 1e-9)
+	assert.Contains(t, got["java.http_request_duration"], "0.025")
+	for bound, requests := range got["java.http_request_duration"] {
+		want := 0.
+		if bound == "0.025" {
+			want = 1
+		}
+		assert.Equal(t, want, requests, bound)
+	}
+	assertOpenPool(t, got)
+}
+
+// assertOpenPool checks the values of the pool in the recorded export.
+func assertOpenPool(t *testing.T, got values) {
+	t.Helper()
+	assert.Equal(t, 3., got["java.pool_connections"]["active"])
+	assert.Equal(t, 7., got["java.pool_connections"]["idle"])
+	assert.Equal(t, 10., got["java.pool_connections"]["limit"])
+	assert.Equal(t, 0., got["java.pool_pending_requests"]["waiting"])
+}
+
+func TestIntervalCharts(t *testing.T) {
+	ct := newChartTest(t)
+	ct.setPool("pool.name", "orders")
+	ct.assertGaps(ct.send(testInstance), "the charts can continue earlier ones")
+	created := ct.created
+	ct.failed()
+	assertOneFailure(t, ct.send(testInstance))
+	for _, chart := range ct.charts {
+		labels := map[string]string{
+			"application":  testApplication,
+			"service_name": "checkout.service",
+			"jvm":          testJVM,
+		}
+		if strings.HasPrefix(chart.Meta.Context, "java.pool_") {
+			labels["pool"] = "orders"
+		}
+		assert.Equal(t, labels, chart.Labels, chart.Meta.Context)
+	}
+
+	idle := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 0.}, idle["java.http_requests"], "a measured zero")
+	assert.Equal(t, map[string]any{"5xx": 0.}, idle["java.http_server_errors"])
+	assertGap(t, idle["java.http_latency"], "no request has no duration")
+
+	// Silence alone lets the Agent interpolate the missing seconds on recovery.
+	for range 12 {
+		ct.assertGaps(ct.tick())
+	}
+	assert.Equal(t, created, ct.created, "all charts have stayed")
+	ct.end(testInstance)
+	for range 12 {
+		assert.Empty(t, ct.tick())
+	}
+	assert.Empty(t, ct.charts)
+	series := 0
+	ct.c.store.Read(metrix.ReadRaw()).ForEachSeries(func(string, metrix.LabelView, metrix.SampleValue) { series++ })
+	assert.Zero(t, series, "retired series leave the store")
+}
+
+// The next JVM of a service writes the same charts. The seconds between the two stay empty.
+func TestChartsContinueWithTheNextJVM(t *testing.T) {
+	const next = "8388609:12345"
+	for name, pause := range map[string]int{"at once": 0, "a few seconds later": 3, "after the charts have ended": 20} {
+		t.Run(name, func(t *testing.T) {
+			ct := newChartTest(t)
+			ct.setPool("pool.name", "orders")
+			ct.send(testInstance)
+			ct.failed()
+			ct.send(testInstance)
+			before := make(map[string]map[string]string)
+			for id, chart := range ct.charts {
+				before[id] = chart.Labels
+			}
+
+			ct.end(testInstance)
+			for range pause {
+				assert.Empty(t, ct.tick())
+			}
+			ct.export = readExport(t)
+			ct.setPool("pool.name", "orders")
+			ct.setPool("pool.id", "aaaaaaaa-d701-44b5-b3fd-51bba1efa402")
+			ct.ingress.Admit(next, testApplication)
+			ct.assertGaps(ct.send(next))
+			ct.failed()
+			assertOneFailure(t, ct.send(next))
+			after := make(map[string]map[string]string)
+			for id, chart := range ct.charts {
+				after[id] = chart.Labels
+			}
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+// Such responses are rare, so their chart exists only after the first one. It must not
+// hide it in the gap at the start.
+func TestResponsesWithoutStatusCode(t *testing.T) {
+	const context = "java.http_unclassified_responses"
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.failed()
+	assert.NotContains(t, ct.send(testInstance), context)
+
+	ct.noStatus()
+	ct.failed()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 3.}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"5xx": nil}, got["java.http_server_errors"],
+		"an unknown status is not a measured zero")
+	assert.Equal(t, map[string]any{"unclassified": nil}, got[context])
+
+	got = ct.send(testInstance)
+	assert.Equal(t, map[string]any{"5xx": 0.}, got["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
+	assert.Equal(t, map[string]any{"unclassified": 0.}, ct.tick()[context])
+	assert.Equal(t, map[string]any{"unclassified": nil}, ct.tick()[context], "nothing arrived in the previous second")
+}
+
+// A JVM can end in the second in which its last responses wait for their late chart. The
+// next JVM of the service can have started by then.
+func TestLastResponsesWithoutStatusCode(t *testing.T) {
+	const context, next = "java.http_unclassified_responses", "8388609:12345"
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.noStatus()
+	assertGap(t, ct.send(testInstance)[context])
+
+	ct.end(testInstance)
+	ct.export = readExport(t)
+	ct.ingress.Admit(next, testApplication)
+	got := ct.send(next)
+	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
+	assertGap(t, got["java.http_requests"], "the chart continues that of the last JVM")
+	assert.NotContains(t, ct.send(next), context)
+}
+
+func TestPoolCharts(t *testing.T) {
+	const context = "java.pool_connections"
+	ct := newChartTest(t)
+	resource := ct.export.ResourceMetrics[0]
+	all := resource.ScopeMetrics
+	ct.send(testInstance)
+	assertOpenPool(t, ct.send(testInstance))
+
+	// With valid HTTP-only exports the last closed pool must retire, even when the
+	// application continues serving requests.
+	resource.ScopeMetrics = all[:1]
+	for range 4 {
+		assertGap(t, ct.send(testInstance)[context])
+	}
+	for range 10 {
+		assert.NotContains(t, ct.send(testInstance), context)
+	}
+	for _, chart := range ct.charts {
+		assert.NotEqual(t, context, chart.Meta.Context)
+	}
+
+	// It opens again, or another pool gets its name.
+	resource.ScopeMetrics = all
+	assertGap(t, ct.send(testInstance)[context])
+	assertOpenPool(t, ct.send(testInstance))
+}
+
+// The Servlet instrumentation of the agent can miss a part of each request.
+func TestApplicationWithoutDurations(t *testing.T) {
+	ct := newChartTest(t)
+	ct.scopes()[0].Scope.Name = "io.opentelemetry.servlet-5.0"
+	ct.send(testInstance)
+	ct.failed()
+	got := ct.send(testInstance)
+	assert.Contains(t, got, "java.http_requests")
+	assert.NotContains(t, got, "java.http_latency")
+	assert.NotContains(t, got, "java.http_request_duration")
+}
+
+func TestLatency(t *testing.T) {
+	bounds := ingest.DurationBounds()
+	for name, test := range map[string]struct {
+		// requests has their number by range.
+		requests     map[int]float64
+		sum          float64
+		average, p95 float64
+	}{
+		"no request": {
+			average: math.NaN(),
+			p95:     math.NaN(),
+		},
+		"one request": {
+			requests: map[int]float64{2: 1}, sum: .012,
+			average: .012, p95: .012,
+		},
+		"two requests in one range": {
+			requests: map[int]float64{10: 2}, sum: 2.6,
+			average: 1.3, p95: 1 + 1.5*.95,
+		},
+		"one of two requests is slow": {
+			requests: map[int]float64{0: 1, 10: 1}, sum: 1.101,
+			average: .5505, p95: 1.101,
+		},
+		"one request at the end of its range": {
+			requests: map[int]float64{2: 1}, sum: .0249,
+			average: .0249, p95: .0249,
+		},
+		"in the first range": {
+			requests: map[int]float64{0: 100}, sum: .1,
+			average: .001, p95: .00475,
+		},
+		"few slow requests": {
+			requests: map[int]float64{0: 96, 9: 4}, sum: 4,
+			average: .04, p95: .005 * 95 / 96,
+		},
+		"more slow requests": {
+			requests: map[int]float64{0: 90, 9: 10}, sum: 10,
+			average: .1, p95: .75 + .25*.5,
+		},
+		"above the last bound": {
+			requests: map[int]float64{0: 10, 14: 90}, sum: 2700,
+			average: 27, p95: 10,
+		},
+		"one request above the last bound": {
+			requests: map[int]float64{14: 1}, sum: 30,
+			average: 30, p95: 30,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &metrix.HistogramPoint{Sum: test.sum}
+			for i, bound := range bounds {
+				h.Count += test.requests[i]
+				h.Buckets = append(h.Buckets, metrix.BucketPoint{
+					UpperBound:      bound,
+					CumulativeCount: h.Count,
+				})
+			}
+			h.Count += test.requests[len(bounds)]
+			average, p95 := latency(h)
+			assert.InDelta(t, test.average, average, 1e-12)
+			assert.InDelta(t, test.p95, p95, 1e-12)
+		})
+	}
 }
 
 func TestJVMChart(t *testing.T) {
@@ -231,22 +455,27 @@ func TestJVMChart(t *testing.T) {
 	managed, ok := metrix.AsCycleManagedStore(c.store)
 	require.True(t, ok)
 	cycle := managed.CycleController()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(c.ChartTemplateYAML()), 1))
+	engine := collecttest.NewChartEngine(t, c)
+	app := jvm.Application{
+		Name:    testApplication,
+		Account: "shop",
+	}
 	// A nil value is a gap.
 	tick := func(jvms *host.JVMs) map[string]any {
 		t.Helper()
 		cycle.BeginCycle()
-		c.metrics.writeJVMs(testApplication, jvms)
+		c.metrics.writeJVMs(app, jvms)
 		require.NoError(t, cycle.CommitCycleSuccess())
 		plan, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
 		require.NoError(t, err)
 		defer func() { require.NoError(t, plan.Commit()) }()
 		values := make(map[string]any)
 		for _, action := range plan.Plan().Actions {
-			if update, ok := action.(chartengine.UpdateChartAction); ok {
-				for _, v := range update.Values {
+			switch a := action.(type) {
+			case chartengine.CreateChartAction:
+				assert.Equal(t, map[string]string{"application": testApplication, "account": "shop"}, a.Labels)
+			case chartengine.UpdateChartAction:
+				for _, v := range a.Values {
 					values[v.Name] = v.Int64
 					if v.IsEmpty {
 						values[v.Name] = nil
@@ -285,43 +514,48 @@ func TestIndependentProducerCharts(t *testing.T) {
 	ingress := ingest.New()
 	export := readExport(t)
 	now := time.Unix(1791540100, 0)
-	for _, instance := range []string{"broken", "healthy", "replacement"} {
-		ingress.Admit(instance, testApplication)
-		payload := proto.CloneOf(export)
-		resource := payload.ResourceMetrics[0]
-		resource.ScopeMetrics = resource.ScopeMetrics[:1]
-		h := resource.ScopeMetrics[0].Metrics[0].GetHistogram()
-		if instance == "broken" {
-			h.DataPoints[0].ExplicitBounds[0] = 0.001
+	collect := func(at time.Time) []host.Export {
+		var exports []host.Export
+		for _, app := range ingress.Collect(at, host.SourceMaxAge) {
+			exports = append(exports, host.Export{
+				Application: app,
+				JVM:         app.Instance,
+				Account:     "shop",
+			})
 		}
-		for i := range 2 {
-			if instance == "replacement" && i == 0 {
-				continue
-			}
-			at := now.Add(time.Duration(i) * time.Second)
-			fakehost.StampExport(payload, at)
-			_, err := ingress.Ingest(instance, payload, at)
-			if instance == "broken" {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-			}
-		}
+		return exports
 	}
+	payloads := make(map[string]*collectorv1.ExportMetricsServiceRequest)
+	for _, instance := range []string{"broken", "healthy"} {
+		ingress.Admit(instance, testApplication)
+		payloads[instance] = proto.CloneOf(export)
+		resource := payloads[instance].ResourceMetrics[0]
+		resource.ScopeMetrics = resource.ScopeMetrics[:1]
+	}
+	payloads["broken"].ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0].ExplicitBounds[0] = 0.001
 	managed, ok := metrix.AsCycleManagedStore(c.store)
 	require.True(t, ok)
 	cycle := managed.CycleController()
-	cycle.BeginCycle()
-	apps := ingress.Collect(now.Add(time.Second), host.SourceMaxAge)
-	require.Len(t, apps, 1)
-	assert.Equal(t, "healthy", apps[0].Instance)
-	c.metrics.writeCycle(apps)
-	require.NoError(t, cycle.CommitCycleSuccess())
-	_, ok = c.store.Read(metrix.ReadFlatten()).
-		Value("http_requests", metrix.Labels{
-			"measure_field": "requests",
-			"instance":      "healthy",
-			"application":   testApplication,
-		})
+	for range 2 {
+		for instance, payload := range payloads {
+			fakehost.StampExport(payload, now)
+			_, err := ingress.Ingest(instance, payload, now)
+			assert.Equal(t, instance == "broken", err != nil)
+		}
+		cycle.BeginCycle()
+		exports := collect(now)
+		require.Len(t, exports, 1)
+		assert.Equal(t, "healthy", exports[0].Instance)
+		c.metrics.writeCycle(exports)
+		require.NoError(t, cycle.CommitCycleSuccess())
+		now = now.Add(time.Second)
+	}
+	requests, ok := c.store.Read(metrix.ReadFlatten()).Value("http_requests", metrix.Labels{
+		"measure_field": "requests",
+		"jvm":           "healthy",
+		"account":       "shop",
+		"application":   testApplication,
+	})
 	assert.True(t, ok)
+	assert.Zero(t, requests)
 }

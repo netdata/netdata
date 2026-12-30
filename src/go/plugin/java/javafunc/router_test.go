@@ -16,8 +16,9 @@ import (
 )
 
 type fixture struct {
-	reads int
-	err   error
+	reads  int
+	charts []string
+	err    error
 }
 
 func (f *fixture) Applications() ([]Application, error) {
@@ -26,7 +27,8 @@ func (f *fixture) Applications() ([]Application, error) {
 		Name:       "checkout",
 		Owner:      "shop.service",
 		JAR:        "checkout-1.4.jar",
-		Instance:   "instance",
+		JVM:        "shop-1a2b3c4d",
+		Charts:     f.charts,
 		PID:        12,
 		Status:     "Collecting",
 		HTTP:       "Collecting",
@@ -98,17 +100,40 @@ func TestReadOnlyProtocol(t *testing.T) {
 			require.Equal(t, []any{}, result["required_params"])
 			if test.reads == 0 {
 				require.NotContains(t, result, "columns")
+				require.NotContains(t, result, "row_charts")
 				require.NotContains(t, result, "data")
 				return
 			}
 			want := map[string]any{
 				"Application": "checkout", "Owner": "shop.service", "PID": float64(12), "Status": "Collecting",
 				"Details": "", "HTTP": "Collecting", "Pools": "Collecting · pools: 1", "Last sample": "2026-01-03T00:00:00Z",
-				"JAR file": "checkout-1.4.jar", "Instance": "instance",
+				"JAR file": "checkout-1.4.jar", "JVM": "shop-1a2b3c4d", "ChartContexts": nil,
 			}
 			require.Equal(t, []map[string]any{want}, cells(t, result))
 		})
 	}
+}
+
+// The dashboard finds the charts of a row with the cells that row_charts names. It offers
+// none without contexts.
+func TestRowCharts(t *testing.T) {
+	charts := []string{"java.http_requests", "java.pool_connections"}
+	response := newRouter(&fixture{charts: charts}).HandleRaw(t.Context(), funcapi.RawMethodRequest{
+		Method:      "applications",
+		Permissions: "0x13",
+	})
+	body, err := json.Marshal(response.RawResponse)
+	require.NoError(t, err)
+	var table map[string]any
+	require.NoError(t, json.Unmarshal(body, &table))
+	require.NoError(t, functionSchema(t).Validate(table))
+	declared := table["row_charts"].(map[string]any)
+	require.Equal(t, "jvm", declared["label"])
+	row := cells(t, table)[0]
+	require.Equal(t, "shop-1a2b3c4d", row[declared["column"].(string)])
+	require.Equal(t, []any{charts[0], charts[1]}, row[declared["contexts_column"].(string)])
+	columns := table["columns"].(map[string]any)
+	require.Equal(t, true, columns[declared["contexts_column"].(string)].(map[string]any)["dummy"])
 }
 
 // cells returns the rows by the names of the columns.

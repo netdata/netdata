@@ -28,7 +28,7 @@ modules:
           Compare slow server requests with the number of callers waiting for a connection in the same JVM.
         method_description: |
           Netdata creates one job for each Java application of the host. A job covers all running copies and
-          versions of the application, and only counts its JVMs until you change `load`. The metrics come from the
+          versions of the application, and does nothing until you change `load`. The metrics come from the
           OpenTelemetry Java agent, which gets into the application in one of two ways.
 
           - `load: runtime` is the way to try it: Netdata loads the agent into the running JVMs, and you change nothing
@@ -68,7 +68,7 @@ modules:
           description: |
             Netdata finds new JVMs within a few seconds. An application that runs as `java -jar <file>`
             gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has
-            ended. The job has `load: never`, so Netdata counts the JVMs and loads nothing.
+            ended. The job has `load: never`, so Netdata loads nothing and shows no charts.
 
             Netdata looks at an application more closely only after you change `load` in its job or in the service
             discovery, or when you use **Test** in the form of its job. The
@@ -254,7 +254,7 @@ modules:
               detailed_description: |
                 | Value | What Netdata does | What you do |
                 | --- | --- | --- |
-                | `never` | Counts the JVMs. Loads no agent and accepts no metrics. | Nothing |
+                | `never` | Loads no agent, accepts no metrics and shows no charts | Nothing |
                 | `startup` | Checks the application and shows a command. Collects from every JVM that started with the agent. | Run the command, then restart the application |
                 | `runtime` | Loads the agent into running JVMs at least ten seconds old, one at a time, also after each restart | Nothing |
 
@@ -408,7 +408,7 @@ modules:
                     account: alice
                     load: runtime
             - name: Several applications with different settings
-              description: Collect metrics from orders and only count the JVMs of billing.
+              description: Collect metrics from orders and not from billing.
               config: |
                 jobs:
                   - name: orders@shop
@@ -655,20 +655,30 @@ modules:
       description: |
         Missing observations leave gaps. HTTP rates need two comparable snapshots about one second apart.
         When two exports arrive between collections, the second interval can appear one second later.
-        After monitoring resumes, the charts start again one second later than the status.
-        The 5xx chart omits intervals with unclassified responses. Duration covers time inside the server.
-        Netdata omits timings when it cannot establish that the whole request was observed.
+        Each chart begins with a second without a value, also after a restart of the application.
 
-        The pool connections chart shows separate lines for active and idle connections. HikariCP
-        reads them at different times, so their sum can briefly exceed the pool limit. Use the
-        pool connection limit chart to check the configured maximum.
+        - **Restarts:** the charts of a service continue after a restart, because the label `jvm` stays the same. When
+          several JVMs of one application run in a service at the same time, or outside a service, each new JVM gets
+          charts of its own. When Netdata restarts, a JVM that has shared its service can start new charts, too.
+        - **Duration** covers the time inside the server. A second without requests has no duration. The average is
+          exact. The 95th percentile is an estimate from the ranges of the heatmap, so it can be off by the width of a
+          range, and above 10 seconds it can stay at 10. Over a longer time, the charts show the average of the values
+          of each second. Netdata omits durations when it cannot establish that the whole request was observed.
+        - **Errors:** a second with a response that has no status code has no value for `5xx`. The chart of these
+          responses appears after the first one and is one second late.
+        - **Pools:** HikariCP reads active and idle connections at different times, so their sum can briefly exceed
+          `limit`.
       availability: []
       scopes:
         - name: application
-          description: One Java application with all its JVMs, also when none is running.
+          description: One Java application with all its JVMs, also when none is running. Needs a `load` other than `never`.
           labels:
             - name: application
               description: JAR file name without version and extension.
+            - name: service
+              description: Systemd service that runs the application, without `.service` and instance, such as `shop`.
+            - name: account
+              description: Account that runs the application outside a service. Replaces `service`.
           metrics:
             - name: java.application_jvms
               description: JVMs by monitoring state
@@ -685,8 +695,14 @@ modules:
           labels:
             - name: application
               description: JAR file name without version and extension.
-            - name: instance
-              description: PID and process start time of this JVM launch.
+            - name: service_name
+              description: Running systemd service with its instance, such as `shop@2.service`. The passive JVM charts have the same value.
+            - name: account
+              description: Account that owns the process outside a service. Replaces `service_name`.
+            - name: jvm
+              description: |
+                Name of the JVM, such as `shop_2-1a2b3c4d`: the service and a short code. It also contains the PID
+                when several JVMs of the application run in the service, and outside a service.
           metrics:
             - name: java.http_requests
               description: Completed HTTP server requests
@@ -706,6 +722,13 @@ modules:
               chart_type: line
               dimensions:
                 - name: unclassified
+            - name: java.http_latency
+              description: HTTP server request duration, average and 95th percentile
+              unit: milliseconds
+              chart_type: line
+              dimensions:
+                - name: average
+                - name: 95th percentile
             - name: java.http_request_duration
               description: HTTP server request duration in seconds
               unit: requests/s
@@ -731,10 +754,16 @@ modules:
           labels:
             - name: application
               description: JAR file name without version and extension.
-            - name: instance
-              description: JVM launch that owns the pool.
-            - name: pool_id
-              description: Unique ID assigned when this pool is first observed.
+            - name: service_name
+              description: Running systemd service with its instance, such as `shop@2.service`.
+            - name: account
+              description: Account that owns the process outside a service. Replaces `service_name`.
+            - name: jvm
+              description: Name of the JVM that owns the pool.
+            - name: pool
+              description: |
+                Name of the pool in HikariCP, such as `HikariPool-1`. When several pools of a JVM have the same name,
+                a short code follows. JVMs that got the agent from an earlier build show a random ID instead.
           metrics:
             - name: java.pool_connections
               description: Pool connections
@@ -743,20 +772,15 @@ modules:
               dimensions:
                 - name: active
                 - name: idle
+                - name: limit
             - name: java.pool_pending_requests
               description: Requests waiting for a pool connection
               unit: requests
               chart_type: line
               dimensions:
                 - name: waiting
-            - name: java.pool_connection_limit
-              description: Maximum pool connections
-              unit: connections
-              chart_type: line
-              dimensions:
-                - name: limit
     functions:
-      description: Use `java:applications` to check which JVMs report HTTP and pool measurements.
+      description: Use `java:applications` to check which JVMs report HTTP and pool measurements, and to open their charts.
       list:
         - id: applications
           name: Java applications
@@ -804,11 +828,16 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: JAR file name, including the version.
-              - name: Instance
+              - name: JVM
                 type: string
                 unit: ""
                 visibility: hidden
-                description: Unique identifier of this JVM launch.
+                description: Name of this JVM in its charts, the value of their label `jvm`.
+              - name: ChartContexts
+                type: array
+                unit: ""
+                visibility: hidden
+                description: Contexts of the charts of this JVM. The dashboard uses them to open the charts and never shows this column.
           performance: Reads a local snapshot without contacting applications.
           security: Requires signed-in access to the same Space and permission to view sensitive data.
           availability: Works with and without jobs. The table shows every JVM, also without a job, and what to do to monitor it.

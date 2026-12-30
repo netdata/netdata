@@ -1,33 +1,42 @@
 version: v1
 context_namespace: java
 groups:
-  - family: JVMs
-    metrics: [jvms_collecting, jvms_no_data, jvms_waiting, jvms_refused, jvms_not_loaded]
+  - family: HTTP requests
+    metrics: [http_requests]
+    chart_defaults:
+      priority: 70000
+      instances:
+        by_labels: [jvm]
     charts:
-      - title: JVMs by monitoring state
-        context: application_jvms
-        units: JVMs
-        type: stacked
-        # The Agent replaces "@" in chart names. The label keeps the names apart for
-        # jobs that differ only in its position.
-        instances:
-          by_labels: [application]
+      - title: Completed HTTP server requests
+        context: http_requests
+        units: requests/s
         dimensions:
-          - selector: jvms_collecting
-            name: collecting
-          - selector: jvms_no_data
-            name: no data
-          - selector: jvms_waiting
-            name: waiting
-          - selector: jvms_refused
-            name: refused
-          - selector: jvms_not_loaded
-            name: not loaded
-  - family: HTTP
+          - selector: http_requests
+            name: requests
+  - family: HTTP errors
+    metrics: [http_server_errors, unclassified_responses]
+    chart_defaults:
+      priority: 70010
+      instances:
+        by_labels: [jvm]
+    charts:
+      - title: HTTP server error responses
+        context: http_server_errors
+        units: responses/s
+        dimensions:
+          - selector: http_server_errors
+            name: 5xx
+      - title: HTTP responses without a status code
+        context: http_unclassified_responses
+        units: responses/s
+        dimensions:
+          - selector: unclassified_responses
+            name: unclassified
+  - family: HTTP duration
     metrics:
-      - http_requests
-      - http_server_errors
-      - http_unclassified_responses
+      - latency_average
+      - latency_p95
       - duration_le_5ms
       - duration_le_10ms
       - duration_le_25ms
@@ -44,27 +53,18 @@ groups:
       - duration_le_10000ms
       - duration_inf
     chart_defaults:
+      priority: 70020
       instances:
-        by_labels: [application, instance]
+        by_labels: [jvm]
     charts:
-      - title: Completed HTTP server requests
-        context: http_requests
-        units: requests/s
+      - title: HTTP server request duration, average and 95th percentile
+        context: http_latency
+        units: milliseconds
         dimensions:
-          - selector: http_requests
-            name: requests
-      - title: HTTP server error responses
-        context: http_server_errors
-        units: responses/s
-        dimensions:
-          - selector: http_server_errors
-            name: 5xx
-      - title: HTTP responses without a status code
-        context: http_unclassified_responses
-        units: responses/s
-        dimensions:
-          - selector: http_unclassified_responses
-            name: unclassified
+          - selector: latency_average
+            name: average
+          - selector: latency_p95
+            name: 95th percentile
       - title: HTTP server request duration in seconds
         context: http_request_duration
         units: requests/s
@@ -105,8 +105,9 @@ groups:
   - family: Connection pools
     metrics: [hikari_active_connections, hikari_idle_connections, hikari_pending_requests, hikari_limit]
     chart_defaults:
+      priority: 70030
       instances:
-        by_labels: [application, instance, pool_id]
+        by_labels: [jvm, pool]
     charts:
       - title: Pool connections
         context: pool_connections
@@ -116,15 +117,35 @@ groups:
             name: active
           - selector: hikari_idle_connections
             name: idle
+          - selector: hikari_limit
+            name: limit
       - title: Requests waiting for a pool connection
         context: pool_pending_requests
         units: requests
         dimensions:
           - selector: hikari_pending_requests
             name: waiting
-      - title: Maximum pool connections
-        context: pool_connection_limit
-        units: connections
+  - family: JVMs
+    metrics: [jvms_collecting, jvms_no_data, jvms_waiting, jvms_refused, jvms_not_loaded]
+    chart_defaults:
+      priority: 70040
+    charts:
+      - title: JVMs by monitoring state
+        context: application_jvms
+        units: JVMs
+        type: stacked
+        # The Agent replaces "@" in chart names. The label keeps the names apart for
+        # jobs that differ only in its position.
+        instances:
+          by_labels: [application]
         dimensions:
-          - selector: hikari_limit
-            name: limit
+          - selector: jvms_collecting
+            name: collecting
+          - selector: jvms_no_data
+            name: no data
+          - selector: jvms_waiting
+            name: waiting
+          - selector: jvms_refused
+            name: refused
+          - selector: jvms_not_loaded
+            name: not loaded

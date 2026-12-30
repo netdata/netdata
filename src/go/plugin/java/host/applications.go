@@ -45,15 +45,18 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 			a.detail = detailCrowded
 		}
 		row := javafunc.Application{
-			Name:     cmp.Or(t.Application.Name, unnamedApplication),
-			Owner:    cmp.Or(t.Unit, t.Application.Account),
-			PID:      t.PID,
-			Status:   a.status,
-			Detail:   a.detail,
-			HTTP:     app.HTTP,
-			Pools:    app.Pools,
-			JAR:      t.JAR,
-			Instance: instance,
+			Name:   cmp.Or(t.Application.Name, unnamedApplication),
+			Owner:  cmp.Or(t.Unit, t.Application.Account),
+			PID:    t.PID,
+			Status: a.status,
+			Detail: a.detail,
+			HTTP:   app.HTTP,
+			Pools:  app.Pools,
+			JAR:    t.JAR,
+			JVM:    t.label,
+		}
+		if reg := h.registrations[t.Application]; reg != nil {
+			row.Charts = reg.charts[instance]
 		}
 		job := t.Application.JobName()
 		switch cause := h.recentFailure(t.Application, now); {
