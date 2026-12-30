@@ -60,7 +60,7 @@ func (c *Collector) writeRows(
 
 // query runs one query with its own timeout. After a timeout or a lost connection the cycle sends no more queries.
 func (c *Collector) query(ctx context.Context, name string, run func(context.Context) error) error {
-	if c.conn.lost {
+	if c.conn.lost != nil {
 		return fmt.Errorf("%s query not sent: %w", name, errConnectionLost)
 	}
 
@@ -71,10 +71,11 @@ func (c *Collector) query(ctx context.Context, name string, run func(context.Con
 	case err == nil:
 		return nil
 	case ctx.Err() != nil:
-		c.conn.lost = true
+		c.conn.lost = fmt.Errorf("%s query failed: %w", name, err)
+		return c.conn.lost
 	case !c.conn.usable():
-		c.conn.lost = true
-		return fmt.Errorf("%s query failed: %w: %w", name, errConnectionLost, err)
+		c.conn.lost = fmt.Errorf("%s query failed: %w: %w", name, errConnectionLost, err)
+		return c.conn.lost
 	}
 	return fmt.Errorf("%s query failed: %w", name, err)
 }

@@ -47,7 +47,7 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 		if !c.hadrEnabled {
 			t.Skip("Always On is turned off")
 		}
-		if c.currentServerInfo().MajorVersion >= majorVersion2019 {
+		if c.hasAGThreads() {
 			collectors["threads"] = c.collectAGThreads
 		}
 		for name, collect := range collectors {

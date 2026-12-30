@@ -3,6 +3,7 @@
 package mssql
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 // part is a share of the metrics that can be missing without the others.
 type part struct {
 	name string
+	// has tells whether the server has this part. It is nil when every server has it.
+	has func() bool
 	// read collects the part and writes it only when the reading is complete.
 	read func(context.Context) error
 	// gap marks the values as missing after a failed read, or when the cycle ended before it. It is nil when the
@@ -41,8 +44,13 @@ func (c *Collector) newParts() []part {
 		{name: "wait stats", read: c.collectWaits},
 		{name: "SQL Server Agent jobs", read: c.collectJobs, gap: c.missJobs},
 		{name: "replication", read: c.collectReplication},
-		{name: "availability groups", read: c.collectAvailabilityGroups},
-		{name: "backup history", read: c.collectBackups, gap: c.missBackups},
+		{name: "availability groups", has: c.hasAG, read: c.collectAvailabilityGroups},
+		{name: "AG cluster", has: c.hasAG, read: c.optionalAG(c.collectAGCluster)},
+		{name: "AG cluster members", has: c.hasAG, read: c.optionalAG(c.collectAGClusterMembers)},
+		{name: "AG failover readiness", has: c.hasAG, read: c.optionalAG(c.collectAGFailoverReadiness)},
+		{name: "AG page repair", has: c.hasAG, read: c.optionalAG(c.collectAGPageRepair)},
+		{name: "AG threads", has: c.hasAGThreads, read: c.optionalAG(c.collectAGThreads)},
+		{name: "backup history", has: c.hasBackupHistory, read: c.collectBackups, gap: c.missBackups},
 		{name: "locks by resource", read: c.collectCurrentLocks, gap: c.missCurrentLocks},
 	}
 }
@@ -59,15 +67,21 @@ func (c *Collector) collect(ctx context.Context) error {
 
 func (c *Collector) collectParts(ctx context.Context) error {
 	for i, p := range c.parts {
+		if !p.exists() {
+			continue
+		}
 		err := p.read(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			c.Limit("mssql:"+p.name, 1, time.Hour).Warningf("%v", err)
 			p.miss()
 		}
-		if c.conn.lost {
+		// Some parts only write a debug message when one of their queries fails. A timeout costs the whole cycle time.
+		if err = cmp.Or(err, c.conn.lost); err != nil {
+			c.Limit("mssql:"+p.name, 1, time.Hour).Warningf("%v", err)
+		}
+		if c.conn.lost != nil {
 			c.endCycleAt(i)
 			return nil
 		}
@@ -96,19 +110,23 @@ func (c *Collector) connectToServer(ctx context.Context) error {
 // endCycleAt skips the parts after the one that lost the connection, and moves that one to the end. Otherwise it would
 // keep the same parts from being read in every cycle.
 func (c *Collector) endCycleAt(i int) {
-	failed, skipped := c.parts[i], c.parts[i+1:]
-	if len(skipped) > 0 {
-		names := make([]string, len(skipped))
-		for i, p := range skipped {
+	failed := c.parts[i]
+	var names []string
+	for _, p := range c.parts[i+1:] {
+		if p.exists() {
 			p.miss()
-			names[i] = p.name
+			names = append(names, p.name)
 		}
+	}
+	if len(names) > 0 {
 		c.Limit("mssql:partial", 1, time.Hour).Warningf(
 			"partial collection: the cycle ended at %s, which timed out or lost the connection; not read: %s",
 			failed.name, strings.Join(names, ", "))
 	}
 	c.parts = append(slices.Delete(c.parts, i, i+1), failed)
 }
+
+func (p part) exists() bool { return p.has == nil || p.has() }
 
 func (p part) miss() {
 	if p.gap != nil {

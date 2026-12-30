@@ -201,14 +201,15 @@ func (c *Collector) queryJobExecutions(ctx context.Context, access jobAccess) jo
 
 	var executions jobExecutions
 	var err error
-	if access.history {
-		if executions.last, err = c.queryLastExecutions(ctx, lastQuery); err != nil {
-			c.Debugf("job execution history is unavailable: %v", err)
-		}
-	}
 	if access.activity {
 		if executions.current, err = c.queryCurrentExecutions(ctx, currentQuery); err != nil {
 			c.Debugf("job activity is unavailable: %v", err)
+		}
+	}
+	// The history can be large, and its query needs a memory grant. After a timeout there is no connection for more.
+	if access.history {
+		if executions.last, err = c.queryLastExecutions(ctx, lastQuery); err != nil {
+			c.Debugf("job execution history is unavailable: %v", err)
 		}
 	}
 	return executions

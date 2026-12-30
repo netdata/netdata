@@ -23,7 +23,7 @@ var errConnectionLost = errors.New("the connection is lost")
 // lost connection between two queries, and behind a listener the new one can reach another server.
 type metricsConn struct {
 	*sql.Conn
-	lost bool
+	lost error // the timeout or network error after which the connection cannot be used
 }
 
 // usable asks the driver, which gives up a connection after a timeout or a network error.

@@ -47,9 +47,6 @@ type backupDatabase struct {
 }
 
 func (c *Collector) collectBackups(ctx context.Context) error {
-	if !c.hasBackupHistory() {
-		return nil
-	}
 	if time.Now().Before(c.backups.retryAt) {
 		c.missBackups()
 		return nil
@@ -84,9 +81,6 @@ func (c *Collector) hasBackupHistory() bool {
 
 // missBackups marks the known online databases as unavailable while the backup history cannot be read.
 func (c *Collector) missBackups() {
-	if !c.hasBackupHistory() {
-		return
-	}
 	full := c.metrics.database.withoutBackup.full
 	if c.userDatabases == nil { // the databases of this server are not known yet
 		full.EndListing(false)

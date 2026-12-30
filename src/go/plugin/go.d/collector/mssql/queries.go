@@ -142,7 +142,7 @@ GROUP BY database_id;
 `
 
 // queryDatabaseStatus uses READPAST because CREATE DATABASE locks the row of the new database
-// until it ends. A plain read, or one with NOLOCK, waits for it and fails the whole cycle.
+// until it ends. A plain read, or one with NOLOCK, waits for it and ends the cycle.
 // A database that is being restored is not locked, so it stays visible.
 const queryDatabaseStatus = `
 SELECT database_id, name, state, is_read_only

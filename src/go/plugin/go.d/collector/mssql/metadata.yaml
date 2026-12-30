@@ -117,17 +117,19 @@ modules:
               When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
               across a restart or server switch is discarded.
             - Each collection runs its queries one after another. When one fails, only its charts miss the reading.
-              A query that exceeds `timeout` or loses the connection also ends the collection, and the next one
-              begins with the queries that were left out. Only without a connection, or without an answer to the
-              first query, is nothing collected.
+              A query that exceeds `timeout` or loses the connection also ends the collection. The next one runs that
+              query last, so that the queries that were left out are not left out again. Only without a connection, or
+              without an answer to the first query, is nothing collected.
             - A missed reading is a gap in the charts of the whole instance that show current values, and in those of
               SQL Server Agent jobs, current locks and backups. The other charts, such as those of databases and wait
               types, get no update, so the Netdata Agent can draw a line across a single missed reading.
               A measured zero remains zero.
-            - When SQL Server has no free memory for queries, every query that sorts or joins waits, also those of the
-              collector for blocked processes, active sessions, open transactions, database I/O, waits, jobs, locks and
-              backups. Their charts can stay empty until memory is free again. `mssql.memory_pending_grants` keeps
-              updating, and its alert reports queries that wait for 5 minutes. Functions can time out meanwhile.
+            - When SQL Server has no free memory for queries, a query that sorts, groups or uses a hash join waits. Of
+              the collector, these are the queries for blocked processes, active sessions, open transactions, database
+              I/O, waits, SQL Server Agent jobs, current locks, backups, replication and availability groups. Their
+              charts can stay empty until memory is free again, those of backups for up to an hour longer. The others
+              keep updating, such as `mssql.memory_pending_grants`, whose alert reports when queries have waited without
+              a break for 5 minutes. Functions can time out meanwhile.
             - Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
               or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
               After a timeout, the collector skips this query for one minute and retries on the next poll.
@@ -829,21 +831,21 @@ modules:
               ```
 
               On SQL Server 2022 and later, `GRANT VIEW SERVER PERFORMANCE STATE` is enough for the metrics.
-          - error: "`partial collection: the cycle ended at active sessions, which timed out or lost the connection; not read: oldest transaction, database IO, wait stats`"
+          - error: "`partial collection: the cycle ended at backup history, which timed out or lost the connection; not read: locks by resource`"
             when: |
-              In the Netdata log, at most once per hour, after the line with the error itself. It names the queries that
-              this collection could not run.
+              In the Netdata log, at most once per hour. It names the query that ended this collection and the ones that
+              could not run. The error itself has its own line, also at most once per hour.
             cause: |
               A query took longer than `timeout`, usually because SQL Server is short of memory or worker threads, or
-              the network connection broke. The other charts keep updating, and the next collection starts with the
-              queries that were left out.
+              the network connection broke. The other charts keep updating, and the next collection runs the failed
+              query last.
             fix: |
               Look at `mssql.memory_pending_grants`, `mssql.worker_thread_utilization` and `mssql.tasks_waiting` for the
               time of the message. This query shows who waits for query memory and who holds it:
 
               ```sql
               SELECT session_id, requested_memory_kb, granted_memory_kb, wait_time_ms
-              FROM sys.dm_exec_query_memory_grants ORDER BY granted_memory_kb DESC;
+              FROM sys.dm_exec_query_memory_grants;
               ```
           - error: "`job metrics will be unavailable: the login has no SELECT permission on msdb.dbo.sysjobs`"
             cause: |

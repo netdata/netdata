@@ -11,30 +11,28 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
+func (c *Collector) hasAG() bool { return c.hadrEnabled }
+
+func (c *Collector) hasAGThreads() bool {
+	return c.hadrEnabled && c.currentServerInfo().MajorVersion >= majorVersion2019
+}
+
 func (c *Collector) collectAvailabilityGroups(ctx context.Context) error {
-	if !c.hadrEnabled {
-		return nil
-	}
 	if err := runInOrder(ctx, c.collectAGHealth, c.collectAGReplicas, c.collectAGDatabases); err != nil {
 		return fmt.Errorf("AG metrics collection failed: %w", err)
 	}
+	return nil
+}
 
-	// These views depend on the failover cluster and its quorum, so each one may fail alone.
-	optional := []func(context.Context) error{
-		c.collectAGCluster,
-		c.collectAGClusterMembers,
-		c.collectAGFailoverReadiness,
-		c.collectAGPageRepair,
-	}
-	if c.currentServerInfo().MajorVersion >= majorVersion2019 {
-		optional = append(optional, c.collectAGThreads)
-	}
-	for _, collect := range optional {
+// optionalAG is for the views that depend on the failover cluster and its quorum. Each one may fail alone, and one that
+// does not answer must not keep the others from being read, so each is a part of its own.
+func (c *Collector) optionalAG(collect func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
 		if err := collect(ctx); err != nil {
 			c.Debugf("some AG metrics are unavailable: %v", err)
 		}
+		return nil
 	}
-	return nil
 }
 
 func (c *Collector) collectAGHealth(ctx context.Context) error {

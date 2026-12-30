@@ -14,6 +14,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/stretchr/testify/assert"
@@ -125,7 +126,32 @@ func partFixtures() map[string]partFixture {
 		},
 		"availability groups": {
 			first:  queryAGHealth,
-			expect: expectAvailabilityGroup,
+			expect: availabilityGroupQueries["availability groups"],
+			chart:  "ag_sync_health_TestAG",
+		},
+		"AG cluster": {
+			first:  queryAGCluster,
+			expect: availabilityGroupQueries["AG cluster"],
+			chart:  "ag_cluster_quorum_state",
+		},
+		"AG cluster members": {
+			first:  queryAGClusterMembers,
+			expect: availabilityGroupQueries["AG cluster members"],
+			chart:  "ag_cluster_member_state_Node1",
+		},
+		"AG failover readiness": {
+			first:  queryAGFailoverReadiness,
+			expect: availabilityGroupQueries["AG failover readiness"],
+			chart:  "ag_db_failover_readiness_TestAG_Node1_AppDB",
+		},
+		"AG page repair": {
+			first:  queryAGPageRepair,
+			expect: availabilityGroupQueries["AG page repair"],
+			chart:  "ag_page_repair_AppDB",
+		},
+		"AG threads": {
+			first:  queryAGThreads,
+			expect: availabilityGroupQueries["AG threads"],
 			chart:  "ag_threads_TestAG",
 		},
 		"backup history": {
@@ -233,6 +259,51 @@ func TestCollector_FailedPart(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The history of the jobs can be too large to read in time. The other job metrics must not depend on it, and the timeout
+// must not go unnoticed, because it takes most of every cycle.
+func TestCollector_SlowJobHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		c, m := mockCollector(t)
+		c.Logger = logger.NewWithWriter(&log)
+		onlyParts(t, c, "tempdb space", "SQL Server Agent jobs", "AG cluster") // the server has no availability groups
+		engine := collecttest.NewChartEngine(t, c)
+		for i := range int64(3) {
+			expectSessions(m, standalone)
+			expectTempdb(m)
+			expectJobInventory(m).WillReturnRows(jobRows().AddRow("J1", "nightly", 1))
+			m.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 33))
+			m.ExpectQuery(queryJobLastExecutions).WillDelayFor(time.Minute).WillReturnRows(historyRows())
+			charts := chartSamples(t, collecttest.CollectPlan(t, c, engine), 10*(i+1))
+			require.NoError(t, m.ExpectationsWereMet())
+			assert.Equal(t, "SET 'duration' = 33\n", charts["job_current_execution_time_nightly"])
+		}
+		assert.Equal(t, 1, strings.Count(log.String(), "job last executions query failed"), log.String())
+		assert.NotContains(t, log.String(), "partial collection")
+	})
+}
+
+// After a switch to another server, the names of the databases of the old one mean nothing.
+func TestCollector_DatabasesOfAnotherServer(t *testing.T) {
+	c, m := mockCollector(t)
+	onlyParts(t, c, "database status", "performance counters")
+	hasLogSize := func() bool {
+		_, ok := c.MetricStore().Read().Value("database_log_percent_used", metrix.Labels{"database": "AppDB"})
+		return ok
+	}
+	expectSessions(m, standalone)
+	m.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().AddRow(5, "AppDB", 0, false))
+	m.ExpectQuery(queryPerformanceCounters).WillReturnRows(allCounterRows())
+	require.NoError(t, collectCycle(t, c, t.Context()))
+	require.True(t, hasLogSize())
+
+	expectSessions(m, sqlServer{version: "16.0", started: serverStart.Add(time.Hour)})
+	m.ExpectQuery(queryDatabaseStatus).WillReturnError(errors.New("denied"))
+	m.ExpectQuery(queryPerformanceCounters).WillReturnRows(allCounterRows())
+	require.NoError(t, collectCycle(t, c, t.Context()))
+	assert.False(t, hasLogSize())
 }
 
 // Half of a result must not look like a complete one.

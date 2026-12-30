@@ -416,20 +416,39 @@ func publicationRows() *sqlmock.Rows {
 		[]string{"database", "publication", "status", "warning", "worst", "best", "average", "agents"})
 }
 
+// availabilityGroupQueries has the answers of the parts of availability groups.
+var availabilityGroupQueries = map[string]func(sqlmock.Sqlmock){
+	"availability groups": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 2, 1, -1))
+		m.ExpectQuery(queryAGReplicas).
+			WillReturnRows(agReplicaRows().AddRow("TestAG", "Node1", "synchronous_commit", "automatic", 1, 1, 2))
+		m.ExpectQuery(queryAGDatabases2016).
+			WillReturnRows(agDatabaseRows().AddRow("TestAG", "Node1", "AppDB", 2, 0, 1024, 2048, 512, 4096, 82, 5))
+	},
+	"AG cluster": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGCluster).WillReturnRows(sqlmock.NewRows([]string{"quorum"}).AddRow(1))
+	},
+	"AG cluster members": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGClusterMembers).WillReturnRows(clusterMemberRows().AddRow("Node1", 1, 2))
+	},
+	"AG failover readiness": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGFailoverReadiness).
+			WillReturnRows(sqlmock.NewRows([]string{"ag", "replica", "database", "ready", "joined"}).
+				AddRow("TestAG", "Node1", "AppDB", 1, 0))
+	},
+	"AG page repair": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("AppDB", 22, 6))
+	},
+	"AG threads": func(m sqlmock.Sqlmock) {
+		m.ExpectQuery(queryAGThreads).
+			WillReturnRows(sqlmock.NewRows([]string{"ag", "capture", "redo", "parallel"}).AddRow("TestAG", 41, 42, 43))
+	},
+}
+
 func expectAvailabilityGroup(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().AddRow("TestAG", 2, 1, -1))
-	mock.ExpectQuery(queryAGReplicas).
-		WillReturnRows(agReplicaRows().AddRow("TestAG", "Node1", "synchronous_commit", "automatic", 1, 1, 2))
-	mock.ExpectQuery(queryAGDatabases2016).
-		WillReturnRows(agDatabaseRows().AddRow("TestAG", "Node1", "AppDB", 2, 0, 1024, 2048, 512, 4096, 82, 5))
-	mock.ExpectQuery(queryAGCluster).WillReturnRows(sqlmock.NewRows([]string{"quorum"}).AddRow(1))
-	mock.ExpectQuery(queryAGClusterMembers).WillReturnRows(clusterMemberRows().AddRow("Node1", 1, 2))
-	mock.ExpectQuery(queryAGFailoverReadiness).
-		WillReturnRows(sqlmock.NewRows([]string{"ag", "replica", "database", "ready", "joined"}).
-			AddRow("TestAG", "Node1", "AppDB", 1, 0))
-	mock.ExpectQuery(queryAGPageRepair).WillReturnRows(pageRepairRows().AddRow("AppDB", 22, 6))
-	mock.ExpectQuery(queryAGThreads).
-		WillReturnRows(sqlmock.NewRows([]string{"ag", "capture", "redo", "parallel"}).AddRow("TestAG", 41, 42, 43))
+	for _, expect := range availabilityGroupQueries {
+		expect(mock)
+	}
 }
 
 func agHealthRows() *sqlmock.Rows {
