@@ -26,12 +26,12 @@ const (
 type Window struct {
 	// Committed contains the IDs of all sample markers in the selection, including idle samples.
 	Committed map[string]bool
+	// Samples is the number of samples that stand for time in the selection.
+	Samples int
 	// Unsampled lists sampling gaps and lost blockers in time order.
 	Unsampled []Unsampled
 
 	expected map[string]expectedHeads
-	// before contains the IDs of the sample markers in the last seconds before the selection.
-	before map[string]bool
 }
 
 type expectedHeads struct {
@@ -64,7 +64,6 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	w := &Window{
 		Committed: make(map[string]bool),
 		expected:  make(map[string]expectedHeads),
-		before:    make(map[string]bool),
 	}
 	samples, endCoverageStart, sampledAfter, err := w.readSamples(ctx, s, gaps, from, to)
 	if err != nil {
@@ -82,6 +81,9 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
 		last = sample.Time
+		if counted > 0 {
+			w.Samples++
+		}
 		// Logs includes the left endpoint and tied timestamps. A marker
 		// with no time to credit still needs its heads verified.
 		if sample.BlockedSessions > 0 {
@@ -134,16 +136,12 @@ func compareUnsampled(a, b Unsampled) int {
 	return cmp.Or(a.From.Compare(b.From), b.To.Compare(a.To), strings.Compare(a.Text, b.Text))
 }
 
-// Agent samples stand for less time than this: a longer time without samples is a gap.
-const maxInterval = 25 * time.Second
-
 // readSamples uses one scan for the window and for checking the totals on closing gap rows. Retention can
 // delete report samples before the closing row, including samples outside the selected part of a gap.
 func (w *Window) readSamples(
 	ctx context.Context, stream *Stream, gaps []Gap, from, to time.Time,
 ) (samples []Sample, endCoverageStart time.Time, sampledAfter bool, err error) {
-	beforeFrom := from.Add(-maxInterval)
-	start := beforeFrom
+	start := from
 	expected := make(map[string]*Gap)
 	for i := range gaps {
 		gap := &gaps[i]
@@ -169,13 +167,7 @@ func (w *Window) readSamples(
 				found[gap]++
 			}
 		}
-		if sample.Time.Before(from) {
-			if !sample.Time.Before(beforeFrom) {
-				w.before[sample.ID] = true
-			}
-			continue
-		}
-		if w.Committed[sample.ID] {
+		if sample.Time.Before(from) || w.Committed[sample.ID] {
 			continue
 		}
 		if sample.Time.After(to) {
@@ -202,8 +194,8 @@ func reportPrefix(id string) string {
 // CheckHeads visits the selected blockers and checks the number of roots against the same sample markers
 // used for coverage. A file can disappear between scans, leaving only part of a sample behind.
 //
-// The duration is the time of the window that a sample stands for. It is zero for a sample at the start of the window and
-// for the samples in the seconds before, which tell what the blockers did when the first interval began.
+// The duration is the time of the window that a sample stands for. Samples that stand for none, such as one at the start of
+// the window, are checked but not visited.
 func (w *Window) CheckHeads(
 	ctx context.Context,
 	stream *Stream,
@@ -221,17 +213,11 @@ func (w *Window) CheckHeads(
 	}
 	reported := make(map[reportHead]bool)
 	found := make(map[string]int, len(w.expected))
-	for row, err := range stream.Heads(ctx, from.Add(-maxInterval)) {
+	for row, err := range stream.Heads(ctx, from) {
 		if err != nil {
 			return err
 		}
 		id := row.Sample.ID
-		if w.before[id] {
-			if visit != nil {
-				visit(&row, 0)
-			}
-			continue
-		}
 		want, ok := w.expected[id]
 		if !ok {
 			continue
@@ -244,7 +230,7 @@ func (w *Window) CheckHeads(
 			reported[key] = true
 		}
 		found[id]++
-		if visit != nil {
+		if visit != nil && want.duration > 0 {
 			visit(&row, want.duration)
 		}
 	}

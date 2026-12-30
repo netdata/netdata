@@ -340,9 +340,9 @@ func TestStream_Window_Committed(t *testing.T) {
 	assert.Contains(t, w.Unsampled[0].Text, "no longer stored", "a duplicate cannot replace a missing report")
 }
 
-// The samples right before the window tell what the blockers did when its first interval began. A sample without its
-// marker is not in the history: the Agent stopped, or the write failed.
-func TestWindow_CheckHeads_SamplesBefore(t *testing.T) {
+// Only samples that stand for time in the window count. A sample without its marker is not in the history: the Agent
+// stopped, or the write failed.
+func TestWindow_CheckHeads_VisitsSamplesWithTime(t *testing.T) {
 	recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
 	from := time.Now().Add(-time.Minute).Truncate(time.Second)
 	add := func(session int, at time.Duration, marker bool) {
@@ -363,9 +363,9 @@ func TestWindow_CheckHeads_SamplesBefore(t *testing.T) {
 			require.NoError(t, recorder.add(t.Context(), &row{sample: &sample, session: &head}))
 		}
 	}
-	add(51, -40*time.Second, true)
-	add(52, -15*time.Second, true)
-	add(53, -5*time.Second, false)
+	add(51, -10*time.Second, true)
+	add(52, 0, true)
+	add(53, 3*time.Second, false)
 	add(54, 5*time.Second, true)
 	require.NoError(t, recorder.Flush(t.Context()))
 
@@ -375,8 +375,9 @@ func TestWindow_CheckHeads_SamplesBefore(t *testing.T) {
 	require.NoError(t, w.CheckHeads(t.Context(), &recorder.Stream, from, func(row *StoredSession, duration time.Duration) {
 		got[row.Session.ID] = duration
 	}))
-	assert.Equal(t, map[int]time.Duration{52: 0, 54: 5 * time.Second}, got)
-	assert.Equal(t, map[string]bool{"54": true}, w.Committed)
+	assert.Equal(t, map[int]time.Duration{54: 5 * time.Second}, got)
+	assert.Equal(t, 1, w.Samples)
+	assert.Equal(t, map[string]bool{"52": true, "54": true}, w.Committed)
 }
 
 // A repeated report has one session per ID. Another copy of a root cannot fill

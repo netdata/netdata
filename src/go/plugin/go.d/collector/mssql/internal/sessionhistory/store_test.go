@@ -112,11 +112,12 @@ func TestStream_Rows(t *testing.T) {
 		return StoredSession{
 			Event: EventSession,
 			Sample: Sample{
-				ID:       sample.ID,
-				Source:   sample.Source,
-				Time:     sample.Time,
-				Interval: sample.Interval,
-				Server:   server,
+				ID:         sample.ID,
+				Source:     sample.Source,
+				Time:       sample.Time,
+				Interval:   sample.Interval,
+				Server:     server,
+				ServerTime: sample.ServerTime,
 			},
 			Session: session,
 		}
