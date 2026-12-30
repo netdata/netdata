@@ -731,7 +731,7 @@ ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str)
     // The check does not bound the length of the guid: uuid_parse_flexi() accepts non-canonical
     // spellings (32 hex digits without hyphens, for example) and the handshake stores what the
     // child sent, so host->machine_guid - and a payload that matches it - can be shorter than
-    // GUID_LEN. The GUID copy in DimensionLookupInfo is bounded for that reason.
+    // GUID_LEN.
     if (strcmp(values[0], host->machine_guid) != 0) {
         const char *target = ml_machine_guid_is_loggable(values[0]) ? values[0] : "(not log-safe)";
         const char *connected =
@@ -745,8 +745,6 @@ ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str)
         json_object_put(root);
         return false;
     }
-
-    DimensionLookupInfo DLI(values[0], values[1], values[2]);
 
     // Parse the kmeans model
     ml_kmeans_inlined_t inlined_km;
@@ -769,38 +767,47 @@ ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str)
         }
     }
 
-    AcquiredDimension AcqDim(DLI);
-    if (!AcqDim.acquired()) {
-        json_object_put(root);
-        return false;
-    }
+    // The connection keeps its node: a node with a receiver is not removed. The dimension is looked up by the names in the
+    // message, and only its record is kept for the training thread.
+    ml_queue_item_t item = {};
+    bool found = false;
 
-    ml_dimension_t *Dim = reinterpret_cast<ml_dimension_t *>(AcqDim.dimension());
-    if (!Dim) {
+    RRDSET_ACQUIRED *rsa = rrdset_acquire(host, values[1]);
+    RRDSET *rs = rrdset_acquired_to_rrdset(rsa);
+    if (rs && !rrdset_flag_check(rs, RRDSET_FLAG_OBSOLETE)) {
+        RRDDIM_ACQUIRED *rda = rrddim_find_and_acquire(rs, values[2], false);
+        if (rda) {
+            found = true;
+            ml_dimension_t *dim = (ml_dimension_t *) rrddim_acquired_to_rrddim(rda)->ml_dimension;
+            if (dim)
+                item.dim = ml_dimension_ref(dim);
+            rrddim_acquired_release(rda);
+        }
+    }
+    rrdset_acquired_release(rsa);
+    json_object_put(root);
+
+    if (!found)
+        return false;
+
+    if (!item.dim) {
         pulse_ml_models_ignored();
-        json_object_put(root);
         return true;
     }
 
-    // ml_host may have been unpublished by ml_host_delete() concurrently;
-    // the pin keeps RH alive but not RH->ml_host.
+    // ml_host may have been unpublished by ml_host_delete() concurrently
     {
-        AcquiredMLHost acquired_host = AcqDim.host();
+        AcquiredMLHost acquired_host(host);
         if (!acquired_host.get()) {
             pulse_ml_models_ignored();
-            json_object_put(root);
+            ml_dimension_unref(item.dim);
             return true;
         }
     }
 
-    ml_queue_item_t item;
     item.type = ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL;
-    item.add_existing_model = {
-        DLI, inlined_km
-    };
+    item.inlined_km = inlined_km;
     ml_queue_push(Cfg.training_queue, item);
-
-    json_object_put(root);
     return true;
 }
 
@@ -1227,6 +1234,112 @@ ml_dimension_predict(ml_dimension_t *dim, calculated_number_t value, bool exists
 }
 
 /*
+ * Records: references, and from a record to the RRD objects
+*/
+
+ml_chart_t *ml_chart_ref(ml_chart_t *chart)
+{
+    __atomic_add_fetch(&chart->refcount, 1, __ATOMIC_RELAXED);
+    return chart;
+}
+
+void ml_chart_unref(ml_chart_t *chart)
+{
+    if (chart && __atomic_sub_fetch(&chart->refcount, 1, __ATOMIC_ACQ_REL) == 0)
+        delete chart;
+}
+
+ml_dimension_t *ml_dimension_ref(ml_dimension_t *dim)
+{
+    __atomic_add_fetch(&dim->refcount, 1, __ATOMIC_RELAXED);
+    return dim;
+}
+
+void ml_dimension_unref(ml_dimension_t *dim)
+{
+    if (__atomic_sub_fetch(&dim->refcount, 1, __ATOMIC_ACQ_REL) != 0)
+        return;
+
+    ml_chart_unref(dim->chart);
+    delete dim;
+}
+
+AcquiredDimension::AcquiredDimension(ml_dimension_t *dim)
+{
+    ml_chart_t *chart = dim->chart;
+    STRING *chart_id = nullptr;
+    char machine_guid[GUID_LEN + 1];
+
+    // no lookup can be done under the record lock, so copy what the lookups need
+    spinlock_lock(&chart->mls_spinlock);
+    if (chart->rs) {
+        chart_id = string_dup(chart->rs->id);
+        memcpy(machine_guid, chart->rs->rrdhost->machine_guid, sizeof(machine_guid));
+    }
+    spinlock_unlock(&chart->mls_spinlock);
+
+    if (!chart_id) {
+        acquire_failure_reason = "chart is deleted";
+        return;
+    }
+
+    rrd_rdlock();
+    RRDHOST *rh = rrdhost_find_by_guid(machine_guid);
+    if (!rh)
+        acquire_failure_reason = "can't find host";
+    else if (rrdhost_flag_check(rh, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED)) {
+        acquire_failure_reason = "host is orphan or archived";
+        temporarily_unavailable = true;
+    }
+    else if (!rrdhost_pin_try(rh)) {
+        // the removal can still give up, so the dimension is not gone yet
+        acquire_failure_reason = "host is being removed";
+        temporarily_unavailable = true;
+    }
+    else
+        PinnedRH = rh;
+    rrd_rdunlock();
+
+    if (PinnedRH) {
+        // obsolete charts are found too, so they are told apart from deleted ones; their access time is left alone,
+        // or the retries of a queued dimension would keep the chart from being freed
+        AcqRS = rrdset_acquire(PinnedRH, string2str(chart_id));
+        RRDSET *rs = rrdset_acquired_to_rrdset(AcqRS);
+
+        // the chart was deleted and created again: the new one has records of its own
+        if (!rs || __atomic_load_n(&rs->ml_chart, __ATOMIC_ACQUIRE) != (rrd_ml_chart_t *) chart)
+            acquire_failure_reason = "can't find chart";
+        else if (rrdset_flag_check(rs, RRDSET_FLAG_OBSOLETE)) {
+            acquire_failure_reason = "chart is obsolete";
+            temporarily_unavailable = true;
+        }
+        else {
+            spinlock_lock(&dim->slock);
+            if (dim->rd)
+                AcqRD = rrddim_acquire_if_not_deleted(rs, dim->rda);
+            spinlock_unlock(&dim->slock);
+
+            if (AcqRD)
+                rrdset_touch_last_accessed_time_s(rs);
+            else
+                acquire_failure_reason = "dimension is deleted";
+        }
+    }
+
+    string_freez(chart_id);
+}
+
+AcquiredDimension::~AcquiredDimension()
+{
+    // each release uses what is released after it
+    rrddim_acquired_release(AcqRD);
+    rrdset_acquired_release(AcqRS);
+
+    if (PinnedRH)
+        rrdhost_pin_release(PinnedRH);
+}
+
+/*
  * Chart
 */
 
@@ -1597,21 +1710,19 @@ static bool ml_flush_pending_models(ml_worker_t *worker) {
     return true;
 }
 
-time_t ml_queue_dimension_pass_key(const ml_request_create_new_model_t &req, void *arg __maybe_unused) {
-    AcquiredDimension AcqDim(req.DLI);
+time_t ml_queue_dimension_pass_key(ml_dimension_t *dim, void *arg __maybe_unused) {
+    time_t to_close_s = -1;
 
-    if (!AcqDim.acquired())
-        return 0;
-
-    RRDDIM *rd = AcqDim.rrddim();
-    if (!rd)
-        return 0;
-
-    // the tier spinlock keeps the collect handle alive across the read (rrddim_free finalizes it under the
-    // same lock); the handle's fields are read atomically (see storage_engine_store_page_time_to_close_s())
-    spinlock_lock(&rd->tiers[0].spinlock);
-    time_t to_close_s = storage_engine_store_page_time_to_close_s(rd->tiers[0].sch);
-    spinlock_unlock(&rd->tiers[0].spinlock);
+    // slock keeps the RRDDIM, and the tier spinlock its collect handle (collection is finalized under it); the
+    // handle's fields are read atomically (see storage_engine_store_page_time_to_close_s())
+    spinlock_lock(&dim->slock);
+    if (dim->rd) {
+        struct rrddim_tier *t = &dim->rd->tiers[0];
+        spinlock_lock(&t->spinlock);
+        to_close_s = storage_engine_store_page_time_to_close_s(t->sch);
+        spinlock_unlock(&t->spinlock);
+    }
+    spinlock_unlock(&dim->slock);
 
     if (to_close_s < 0)
         return 0;
@@ -1621,16 +1732,15 @@ time_t ml_queue_dimension_pass_key(const ml_request_create_new_model_t &req, voi
     return now_realtime_sec() + to_close_s;
 }
 
-enum ml_worker_result ml_worker_create_new_model(ml_worker_t *worker, const ml_request_create_new_model_t &req) {
-    AcquiredDimension AcqDim(req.DLI);
+enum ml_worker_result ml_worker_create_new_model(ml_worker_t *worker, ml_dimension_t *dim) {
+    AcquiredDimension AcqDim(dim);
 
     if (!AcqDim.acquired()) {
         return AcqDim.unavailable_temporarily() ? ML_WORKER_RESULT_DIMENSION_UNAVAILABLE :
                                                   ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION;
     }
 
-    ml_dimension_t *Dim = reinterpret_cast<ml_dimension_t *>(AcqDim.dimension());
-    return ml_dimension_train_model(worker, Dim);
+    return ml_dimension_train_model(worker, dim);
 }
 
 bool ml_dimension_accept_downstream_model(const ml_dimension_t *dim, const ml_kmeans_inlined_t &km)
@@ -1660,17 +1770,11 @@ bool ml_dimension_accept_downstream_model(const ml_dimension_t *dim, const ml_km
     return true;
 }
 
-static enum ml_worker_result ml_worker_add_existing_model(ml_worker_t *worker, const ml_request_add_existing_model_t &req) {
-    AcquiredDimension AcqDim(req.DLI);
+static enum ml_worker_result ml_worker_add_existing_model(ml_worker_t *worker, ml_dimension_t *Dim, const ml_kmeans_inlined_t &km) {
+    AcquiredDimension AcqDim(Dim);
 
     if (!AcqDim.acquired()) {
         return ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION;
-    }
-
-    ml_dimension_t *Dim = reinterpret_cast<ml_dimension_t *>(AcqDim.dimension());
-    if (!Dim) {
-        pulse_ml_models_ignored();
-        return ML_WORKER_RESULT_OK;
     }
 
     if (!ml_running_load(Dim->rd->rrdset->rrdhost)) {
@@ -1685,13 +1789,13 @@ static enum ml_worker_result ml_worker_add_existing_model(ml_worker_t *worker, c
     // cancels both.
     spinlock_lock(&Dim->slock);
 
-    if (!ml_dimension_accept_downstream_model(Dim, req.inlined_km)) {
+    if (!ml_dimension_accept_downstream_model(Dim, km)) {
         spinlock_unlock(&Dim->slock);
         pulse_ml_models_ignored();
         return ML_WORKER_RESULT_OK;
     }
 
-    bool installed = ml_dimension_update_models_locked(worker, Dim, req.inlined_km, Dim->reset_generation, /*from_downstream=*/true);
+    bool installed = ml_dimension_update_models_locked(worker, Dim, km, Dim->reset_generation, /*from_downstream=*/true);
     spinlock_unlock(&Dim->slock);
 
     if (installed)
@@ -1749,14 +1853,17 @@ void ml_train_main(void *arg) {
 
         switch (item.type) {
             case ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL: {
-                worker_res = ml_worker_create_new_model(worker, item.create_new_model);
+                worker_res = ml_worker_create_new_model(worker, item.dim);
                 if (ml_should_requeue_create_new_model(worker_res)) {
                     ml_queue_push(Cfg.training_queue, item);
                 }
+                else
+                    ml_dimension_unref(item.dim);
                 break;
             }
             case ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL: {
-                worker_res = ml_worker_add_existing_model(worker, item.add_existing_model);
+                worker_res = ml_worker_add_existing_model(worker, item.dim, item.inlined_km);
+                ml_dimension_unref(item.dim);
                 break;
             }
             default: {

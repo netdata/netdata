@@ -9,35 +9,32 @@
 #include <deque>
 #include <queue>
 
-typedef struct ml_request_create_new_model {
-    DimensionLookupInfo DLI;
-} ml_request_create_new_model_t;
-
-typedef struct ml_request_add_existing_model {
-    DimensionLookupInfo DLI;
-
-    ml_kmeans_inlined_t inlined_km;
-} ml_request_add_existing_model_t;
-
+// A request to a training thread. It owns a reference to its dimension record: ml_queue_push() gives it to the queue
+// and ml_queue_pop() to the caller. A stop request has no dimension.
 typedef struct ml_queue_item {
     ml_queue_item_type type;
-    ml_request_create_new_model_t create_new_model;
-    ml_request_add_existing_model add_existing_model;
+    ml_dimension_t *dim;
+    ml_kmeans_inlined_t inlined_km;     // the model to add, for ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL
 } ml_queue_item_t;
+
+typedef struct ml_add_model_entry {
+    ml_dimension_t *dim;
+    ml_kmeans_inlined_t inlined_km;
+} ml_add_model_entry_t;
 
 // One entry of the create-model pass containers. `key` is the local time at which the dimension's current tier-0
 // page will complete, estimated when the pass is sorted as the time of the read plus the seconds of data the page
-// still needs (0: no open page, not a dbengine dimension, or the dimension could not be resolved). It is measured
+// still needs (0: no open page, not a dbengine dimension, or the dimension is deleted). It is measured
 // from the dimension's own last stored point, so children whose data lags the parent's clock keep their place.
 typedef struct ml_create_model_entry {
-    ml_request_create_new_model_t req;
+    ml_dimension_t *dim;
     time_t key;
 } ml_create_model_entry_t;
 
 // Called by the queue, without its mutex held, for every create-model entry when a pass is sorted. Returns the
 // key for the entry (see ml_create_model_entry_t). Installed by ml_queue_set_pass_key_fn(); unit tests install
 // their own. Without one every entry gets key 0 and the pass keeps its push order.
-typedef time_t (*ml_queue_pass_key_fn)(const ml_request_create_new_model_t &req, void *arg);
+typedef time_t (*ml_queue_pass_key_fn)(ml_dimension_t *dim, void *arg);
 
 typedef struct {
     size_t create_new_model;
@@ -86,7 +83,7 @@ typedef struct {
 // next one, but no bound is guaranteed. Key-0 entries (no open page) sort first, as one group. Add-model requests
 // keep their own queue and are always served first.
 struct ml_queue_t {
-    std::queue<ml_request_add_existing_model_t> add_model_queue;
+    std::queue<ml_add_model_entry_t> add_model_queue;
     std::deque<ml_create_model_entry_t> create_next;
     std::deque<ml_create_model_entry_t> create_current;
     size_t create_sorting;              // entries swapped out for sorting, counted in ml_queue_size(); not zero
@@ -104,6 +101,7 @@ struct ml_queue_t {
 
 ml_queue_t *ml_queue_init();
 
+// Releases the dimension records of the requests still queued.
 void ml_queue_destroy(ml_queue_t *q);
 
 void ml_queue_push(ml_queue_t *q, const ml_queue_item_t &req);
@@ -121,9 +119,10 @@ void ml_queue_signal(ml_queue_t *q);
 
 void ml_queue_set_pass_key_fn(ml_queue_t *q, ml_queue_pass_key_fn fn, void *arg);
 
-// The key function used by the workers: resolves the dimension and reads, under the tier spinlock, how many seconds
-// of data its current tier-0 page still needs, returning the local time it will complete (src/ml/ml.cc).
-time_t ml_queue_dimension_pass_key(const ml_request_create_new_model_t &req, void *arg);
+// The key function used by the workers: reads how many seconds of data the dimension's current tier-0 page still needs,
+// returning the local time it will complete (src/ml/ml.cc). It looks nothing up and never keeps a dimension, a chart or
+// a node from being deleted.
+time_t ml_queue_dimension_pass_key(ml_dimension_t *dim, void *arg);
 
 // Sort a pass in place by key (key-0 entries first, as one group). Exposed for tests.
 void ml_queue_sort_pass(std::deque<ml_create_model_entry_t> &pass, size_t *key0_entries);

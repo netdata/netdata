@@ -7,11 +7,18 @@
 
 struct ml_dimension_t;
 
+// ML's record of a chart. The RRDSET owns one reference and every dimension record of the chart another, so the record
+// can outlive the chart: ml_chart_delete() detaches it, setting rs to NULL under mls_spinlock. While it is attached
+// under mls_spinlock, the RRDSET and its node are allocated.
 struct ml_chart_t {
     RRDSET *rs;
+    uint32_t refcount;
     ml_machine_learning_stats_t mls;
     SPINLOCK mls_spinlock;
 };
+
+ml_chart_t *ml_chart_ref(ml_chart_t *chart);
+void ml_chart_unref(ml_chart_t *chart);
 
 void ml_chart_reset_stats(ml_chart_t *chart);
 ml_machine_learning_stats_t ml_chart_get_stats(ml_chart_t *chart);

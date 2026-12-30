@@ -17,6 +17,7 @@
 #include <type_traits>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -1339,49 +1340,6 @@ static void test_reset_generation_cancels_model_publish()
     ML_TEST_ASSERT(should_publish, "a downstream install (no training flag to clear) is published");
 }
 
-// Regression: DimensionLookupInfo's ctors used to copy a fixed
-// sizeof(MachineGuid) bytes from their source string, so a machine-guid shorter than GUID_LEN
-// (the streaming ML_MODEL payload supplies it) read past the end of the source allocation.
-// The sources here are sized exactly strlen + 1, the way libjson-c allocates a string value, so
-// an over-read is a heap-buffer-overflow under ASan and not merely a garbage GUID.
-//
-// The expected values are spelled out rather than computed with strncpyz(), so that the test
-// cannot agree with a broken copy by using the same helper to describe it.
-static void test_dimension_lookup_info_short_machine_guid()
-{
-    fprintf(stderr, "  test_dimension_lookup_info_short_machine_guid...\n");
-
-    struct {
-        const char *guid;
-        const char *expected;
-    } cases[] = {
-        // 1-byte source: the shortest possible input
-        { "", "" },
-        { "abc", "abc" },
-        // one character short of GUID_LEN
-        { "00000000-0000-0000-0000-00000000000", "00000000-0000-0000-0000-00000000000" },
-        // exactly GUID_LEN (control: must be copied whole)
-        { "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000" },
-        // longer than GUID_LEN: truncated, never overflowing the array
-        { "00000000-0000-0000-0000-000000000000-and-then-some", "00000000-0000-0000-0000-000000000000" },
-    };
-
-    for (const auto &c : cases) {
-        size_t len = strlen(c.guid);
-        char *src = (char *) mallocz(len + 1);
-        memcpy(src, c.guid, len + 1);
-
-        DimensionLookupInfo DLI(src, "chart", "dimension");
-
-        freez(src);
-
-        ML_TEST_ASSERT(strcmp(DLI.machineGuid(), c.expected) == 0,
-                       "machine guid must be the source truncated to GUID_LEN");
-        ML_TEST_ASSERT(strlen(DLI.machineGuid()) <= GUID_LEN,
-                       "machine guid must stay within GUID_LEN characters");
-    }
-}
-
 // Test: the inline cns ring in ml_dimension_t.
 //
 // The prediction history used to be a std::vector whose size() carried the
@@ -1746,25 +1704,66 @@ static void test_chart_stats_add_covers_every_field()
 
 // ---- create-model queue: pass ordering -------------------------------------------------------------------------
 //
-// The key function used by the workers resolves the dimension and reads its page close; here the dimension id
-// carries the key so the queue can be tested without a running RRD tree: "k:<seconds from now>", "k:none" (no
-// page), or "k:past" (a key earlier than the sort, which the queue must not treat as missing). "stop" makes the key
-// function signal the queue, to test a stop request during the sort.
+// The key function used by the workers reads the dimension's page close; here every request has a record of its own,
+// not attached to a dimension, whose name carries the key: "k:<seconds from now>", "k:none" (no page), or "k:past" (a
+// key earlier than the sort, which the queue must not treat as missing). "stop" makes the key function signal the queue,
+// to test a stop request during the sort.
 
-static ml_queue_item_t ml_test_create_item(const char *dim_id)
+static std::mutex ml_test_records_mutex;
+static std::unordered_map<ml_dimension_t *, std::string> ml_test_records;     // with a reference to each
+
+static ml_queue_item_t ml_test_item(enum ml_queue_item_type type, const char *id)
 {
-    ml_queue_item_t item;
-    item.type = ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL;
-    item.create_new_model.DLI = DimensionLookupInfo("00000000-0000-0000-0000-000000000000", "chart", dim_id);
+    ml_queue_item_t item = {};
+    item.type = type;
+    item.dim = new ml_dimension_t();
+    item.dim->refcount = 2;     // the request's and the one of ml_test_records
+    spinlock_init(&item.dim->slock);
+
+    std::lock_guard<std::mutex> lock(ml_test_records_mutex);
+    ml_test_records[item.dim] = id;
     return item;
+}
+
+static ml_queue_item_t ml_test_create_item(const char *id)
+{
+    return ml_test_item(ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL, id);
+}
+
+static std::string ml_test_record_id(ml_dimension_t *dim)
+{
+    std::lock_guard<std::mutex> lock(ml_test_records_mutex);
+    return ml_test_records.at(dim);
+}
+
+// What a training thread does with a request it does not requeue.
+static std::string ml_test_consume(const ml_queue_item_t &item)
+{
+    std::string id = ml_test_record_id(item.dim);
+    ml_dimension_unref(item.dim);
+    return id;
+}
+
+static void ml_test_queue_destroy(ml_queue_t *q)
+{
+    ml_queue_destroy(q);
+
+    bool released = true;
+    for (auto &p : ml_test_records) {
+        released = released && p.first->refcount == 1;
+        ml_dimension_unref(p.first);
+    }
+    ml_test_records.clear();
+    ML_TEST_ASSERT(released, "the queue releases every request it still holds, once");
 }
 
 static size_t ml_test_key_calls = 0;
 
-static time_t ml_test_pass_key(const ml_request_create_new_model_t &req, void *arg)
+static time_t ml_test_pass_key(ml_dimension_t *dim, void *arg)
 {
     ml_test_key_calls++;
-    const char *id = req.DLI.dimensionId();
+    std::string name = ml_test_record_id(dim);
+    const char *id = name.c_str();
     time_t now = now_realtime_sec();
 
     if (!strcmp(id, "stop")) {
@@ -1788,7 +1787,7 @@ static std::string ml_test_pop_id(ml_queue_t *q, bool *stopped)
         return "";
     }
     *stopped = false;
-    return std::string(item.create_new_model.DLI.dimensionId());
+    return ml_test_consume(item);
 }
 
 static void test_queue_pass_is_sorted_by_key()
@@ -1820,7 +1819,7 @@ static void test_queue_pass_is_sorted_by_key()
     ML_TEST_ASSERT(stats.total_create_new_model_requests_popped == 5, "five entries were popped");
     ML_TEST_ASSERT(ml_queue_size(q).create_new_model == 0, "the queue is empty after the pass");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_once_per_pass_and_mid_pass_arrivals()
@@ -1852,7 +1851,7 @@ static void test_queue_once_per_pass_and_mid_pass_arrivals()
     ML_TEST_ASSERT(stats.passes_sorted == 2, "two passes were sorted");
     ML_TEST_ASSERT(stats.pass_entries == 2, "the last pass had the two arrivals");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_without_key_fn_keeps_push_order()
@@ -1869,7 +1868,7 @@ static void test_queue_without_key_fn_keeps_push_order()
     ML_TEST_ASSERT(ml_test_pop_id(q, &stopped) == "k:100", "without a key function the pass keeps push order (2)");
     ML_TEST_ASSERT(ml_test_pop_id(q, &stopped) == "k:200", "without a key function the pass keeps push order (3)");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_add_model_served_before_create_model()
@@ -1881,18 +1880,19 @@ static void test_queue_add_model_served_before_create_model()
 
     ml_queue_push(q, ml_test_create_item("k:100"));
 
-    ml_queue_item_t add;
-    add.type = ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL;
-    add.add_existing_model.DLI = DimensionLookupInfo("00000000-0000-0000-0000-000000000000", "chart", "streamed");
-    add.add_existing_model.inlined_km = ml_kmeans_inlined_t();
+    ml_queue_item_t add = ml_test_item(ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL, "streamed");
+    add.inlined_km.after = 100;
+    add.inlined_km.before = 200;
     ml_queue_push(q, add);
 
     ml_queue_item_t item = ml_queue_pop(q);
     ML_TEST_ASSERT(item.type == ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL, "add-model requests keep their priority over the pass");
+    ML_TEST_ASSERT(item.inlined_km.after == 100 && item.inlined_km.before == 200 && ml_test_consume(item) == "streamed",
+                   "the request carries its model and its dimension");
     item = ml_queue_pop(q);
-    ML_TEST_ASSERT(item.type == ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL, "then the pass is served");
+    ML_TEST_ASSERT(item.type == ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL && ml_test_consume(item) == "k:100", "then the pass is served");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_stop_during_pass_sort()
@@ -1915,7 +1915,7 @@ static void test_queue_stop_during_pass_sort()
     ml_queue_stats_t stats = ml_queue_stats(q);
     ML_TEST_ASSERT(stats.passes_sorted == 0, "an abandoned pass is not counted as sorted");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_stop_at_last_key()
@@ -1936,7 +1936,7 @@ static void test_queue_stop_at_last_key()
     ml_queue_stats_t stats = ml_queue_stats(q);
     ML_TEST_ASSERT(stats.passes_sorted == 0, "a pass whose last key saw the stop request is not sorted");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_sort_pass_orders_by_key()
@@ -1945,7 +1945,7 @@ static void test_queue_sort_pass_orders_by_key()
 
     std::deque<ml_create_model_entry_t> pass;
     ml_create_model_entry_t e;
-    e.req.DLI = DimensionLookupInfo("00000000-0000-0000-0000-000000000000", "chart", "d");
+    e.dim = nullptr;
     e.key = 1000; pass.push_back(e);
     e.key = 999;  pass.push_back(e);   // an early key is a valid completion time, not an idle page
     e.key = 5000; pass.push_back(e);
@@ -1974,7 +1974,7 @@ struct ml_test_gate {
     bool released = false;
 };
 
-static time_t ml_test_gated_key(const ml_request_create_new_model_t &req, void *arg)
+static time_t ml_test_gated_key(ml_dimension_t *dim, void *arg)
 {
     ml_test_gate *gate = static_cast<ml_test_gate *>(arg);
     {
@@ -1985,8 +1985,7 @@ static time_t ml_test_gated_key(const ml_request_create_new_model_t &req, void *
             gate->cv.wait(lock, [gate] { return gate->released; });
         }
     }
-    const char *id = req.DLI.dimensionId();
-    return now_realtime_sec() + strtol(id + 2, nullptr, 10);
+    return now_realtime_sec() + strtol(ml_test_record_id(dim).c_str() + 2, nullptr, 10);
 }
 
 static bool ml_test_wait_for(const std::function<bool()> &cond)
@@ -2049,12 +2048,13 @@ static void test_queue_consumers_share_one_sort()
                 sorted_by++;
             if (item.type == ML_QUEUE_ITEM_STOP_REQUEST)
                 break;
+            std::string id = ml_test_consume(item);
             if (item.type == ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL) {
                 add_models++;
                 continue;
             }
             std::lock_guard<std::mutex> lock(popped_mutex);
-            popped.emplace_back(item.create_new_model.DLI.dimensionId());
+            popped.emplace_back(id);
         }
         returned++;
     };
@@ -2070,10 +2070,7 @@ static void test_queue_consumers_share_one_sort()
     ML_TEST_ASSERT(parked, "consumers arriving during the sort wait instead of sorting again");
 
     // the sorter is still parked in the key callback: a waiting consumer serves an add-model request meanwhile
-    ml_queue_item_t add;
-    add.type = ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL;
-    add.add_existing_model.DLI = DimensionLookupInfo("00000000-0000-0000-0000-000000000000", "chart", "add");
-    ml_queue_push(q, add);
+    ml_queue_push(q, ml_test_item(ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL, "add"));
     bool served = ml_test_wait_for([&] { return add_models.load() == 1; });
     ML_TEST_ASSERT(served, "an add-model request is served while another consumer sorts the pass");
     bool reparked = ml_test_wait_for([&] { return ml_test_queue_waiters(q) == consumers - 1; });
@@ -2101,7 +2098,7 @@ static void test_queue_consumers_share_one_sort()
     ML_TEST_ASSERT(ml_queue_stats(q).passes_sorted == 1, "one sort serves every consumer");
     ML_TEST_ASSERT(sorted_by.load() == 1, "only the consumer that sorted reports the pass timing");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_queue_stop_during_sort_wakes_every_consumer()
@@ -2150,7 +2147,7 @@ static void test_queue_stop_during_sort_wakes_every_consumer()
     ML_TEST_ASSERT(ml_queue_size(q).create_new_model == entries, "the entries of the abandoned pass are kept");
     ML_TEST_ASSERT(ml_queue_stats(q).passes_sorted == 0, "an abandoned pass is not counted as sorted");
 
-    ml_queue_destroy(q);
+    ml_test_queue_destroy(q);
 }
 
 static void test_dimension_accept_downstream_model()
@@ -2282,8 +2279,8 @@ static void test_pending_models_keep_install_order()
 
 // ---- host-backed ordering test --------------------------------------------------------------------------------
 //
-// Drives the real key function (ml_queue_dimension_pass_key(): resolve the dimension, read how many seconds of data
-// its current tier-0 page still needs) against dbengine-backed charts on a live host. Called from test_dbengine()
+// Drives the real key function (ml_queue_dimension_pass_key(): read how many seconds of data the dimension's current
+// tier-0 page still needs) against dbengine-backed charts on a live host. Called from test_dbengine()
 // with the dbengine unit-test host, because ML's own test entry point has no RRD tree. Two of the charts store data
 // that lags the local clock by 30 and 60 minutes, as a parent's children do when it falls behind: their page closes,
 // in their own timestamps, are already in the local past, and they must still be ordered by when their pages fill.
@@ -2308,20 +2305,22 @@ static RRDDIM *ml_host_test_create(RRDHOST *host, const char *name, time_t first
     return rd;
 }
 
-static ml_queue_item_t ml_host_test_item(RRDHOST *host, const char *chart_id, const char *dim_id)
+static void ml_host_test_push(ml_queue_t *q, ml_dimension_t *dim)
 {
-    ml_queue_item_t item;
+    ml_queue_item_t item = {};
     item.type = ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL;
-    item.create_new_model.DLI = DimensionLookupInfo(host->machine_guid, chart_id, dim_id);
-    return item;
+    item.dim = ml_dimension_ref(dim);
+    ml_queue_push(q, item);
 }
 
-static std::string ml_host_test_pop(ml_queue_t *q)
+// The test keeps references of its own, so a popped record can be compared after its reference is released.
+static ml_dimension_t *ml_host_test_pop(ml_queue_t *q)
 {
     ml_queue_item_t item = ml_queue_pop(q);
     if (item.type != ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL)
-        return "<stop>";
-    return std::string(item.create_new_model.DLI.chartId());
+        return nullptr;
+    ml_dimension_unref(item.dim);
+    return item.dim;
 }
 
 static time_t ml_host_test_to_close(RRDDIM *rd)
@@ -2360,6 +2359,10 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
     // a (20) < b (60) < c (100) < e (140), and the update_every 5 chart d, which needs at least 169 * 5 s, completes
     // last. Filling stores at most 1024 points, so every chart starts far enough back that none is written
     // in the future: a and e end over an hour and over half an hour behind the local clock, b and c a few minutes.
+    auto saved_enabled = Cfg.enable_anomaly_detection;
+    Cfg.enable_anomaly_detection = 1;
+    ml_host_new(host);      // for the charts below to have ML state; ML is not started
+
     time_t now = now_realtime_sec();
     time_t t_a = now - 4800, t_b = now - 1200, t_c = now - 1200, t_e = now - 3000;
     RRDDIM *rd_a = ml_host_test_create(host, "a", t_a, 1);
@@ -2371,8 +2374,18 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
         fprintf(stderr, " >>> ML host-order: could not create dbengine-backed charts\n");
         return 1;
     }
-    const char *id_a = rrdset_id(rd_a->rrdset), *id_b = rrdset_id(rd_b->rrdset), *id_c = rrdset_id(rd_c->rrdset), *id_d = rrdset_id(rd_d->rrdset);
-    std::string id_e = rrdset_id(rd_e->rrdset);      // a copy: the chart's dimension is freed mid-test
+    ml_dimension_t *dims[] = {
+        (ml_dimension_t *) rd_a->ml_dimension, (ml_dimension_t *) rd_b->ml_dimension, (ml_dimension_t *) rd_c->ml_dimension,
+        (ml_dimension_t *) rd_d->ml_dimension, (ml_dimension_t *) rd_e->ml_dimension,
+    };
+    for (ml_dimension_t *dim : dims) {
+        if (!dim) {
+            fprintf(stderr, " >>> ML host-order: a dimension has no ML state\n");
+            return 1;
+        }
+        ml_dimension_ref(dim);
+    }
+    ml_dimension_t *a = dims[0], *b = dims[1], *c = dims[2], *d = dims[3], *e = dims[4];
 
     bool filled = ml_host_test_fill_to(rd_a, &t_a, 20) && ml_host_test_fill_to(rd_b, &t_b, 60) &&
                   ml_host_test_fill_to(rd_c, &t_c, 100) && ml_host_test_fill_to(rd_e, &t_e, 140);
@@ -2382,34 +2395,31 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
                        "every chart's page close, in its own timestamps, is in the local past (an hour and half an hour for a and e)");
 
     // the real key function turns the seconds still needed into a local completion time
-    ml_request_create_new_model_t req_a = { DimensionLookupInfo(host->machine_guid, id_a, "dim") };
     time_t before = now_realtime_sec();
-    time_t key_a = ml_queue_dimension_pass_key(req_a, nullptr);
+    time_t key_a = ml_queue_dimension_pass_key(a, nullptr);
     time_t after = now_realtime_sec();
     ML_HOST_TEST_CHECK(key_a >= before + 20 && key_a <= after + 20, "ml_queue_dimension_pass_key() returns now + the seconds the page still needs, for a lagging chart too");
-    ml_request_create_new_model_t req_missing = { DimensionLookupInfo(host->machine_guid, id_a, "no-such-dim") };
-    ML_HOST_TEST_CHECK(ml_queue_dimension_pass_key(req_missing, nullptr) == 0, "an unresolvable dimension gets key 0");
 
     ml_queue_t *q = ml_queue_init();
     ml_queue_set_pass_key_fn(q, ml_queue_dimension_pass_key, nullptr);
 
     // pass 1: pushed d, c, e, a, b - trained a, b, c, e, d (lagging and current charts, mixed update_every, ordered
     // by when their pages fill)
-    ml_queue_push(q, ml_host_test_item(host, id_d, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_c, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_e.c_str(), "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_a, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_b, "dim"));
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_a, "pass 1: the hour-behind chart whose page fills first is trained first");
+    ml_host_test_push(q, d);
+    ml_host_test_push(q, c);
+    ml_host_test_push(q, e);
+    ml_host_test_push(q, a);
+    ml_host_test_push(q, b);
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == a, "pass 1: the hour-behind chart whose page fills first is trained first");
     // a mid-pass arrival (a requeue of a) belongs to the next pass, whatever its key
-    ml_queue_push(q, ml_host_test_item(host, id_a, "dim"));
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_b, "pass 1: then the next");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_c, "pass 1: then c");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_e, "pass 1: then the half-hour-behind chart e");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_d, "pass 1: the update_every 5 chart fills last and is trained last");
+    ml_host_test_push(q, a);
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == b, "pass 1: then the next");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == c, "pass 1: then c");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == e, "pass 1: then the half-hour-behind chart e");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == d, "pass 1: the update_every 5 chart fills last and is trained last");
     ml_queue_stats_t stats = ml_queue_stats(q);
     ML_HOST_TEST_CHECK(stats.pass_entries == 5 && stats.pass_key0_entries == 0, "pass 1: five entries, none with key 0 although two charts lag the clock");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_a, "pass 2 (the mid-pass arrival alone): a");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == a, "pass 2 (the mid-pass arrival alone): a");
 
     // phase change: chart a collects until its page fills and flushes, and opens a new one; a fresh page needs at
     // least 169 more seconds, so among a, b, c, e it now fills last (still before d's, which is not part of the
@@ -2422,32 +2432,31 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
     // pass 3: a, b, c, e requeued in the old order - the new key moves a to the end. MID-PASS, chart c is
     // obsoleted and chart e's dimension is deleted outright: both entries keep the place their keys earned at
     // the pass start and are still served (the worker's training step is what fails to acquire them, as today)
-    ml_queue_push(q, ml_host_test_item(host, id_a, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_b, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_c, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_e.c_str(), "dim"));
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_b, "pass 3: b first, its page now fills first");
+    ml_host_test_push(q, a);
+    ml_host_test_push(q, b);
+    ml_host_test_push(q, c);
+    ml_host_test_push(q, e);
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == b, "pass 3: b first, its page now fills first");
     rrdset_is_obsolete___safe_from_collector_thread(rd_c->rrdset);
     rrddim_free(rd_e->rrdset, rd_e);
     rd_e = nullptr;
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_c, "pass 3: c is still served in its sorted place after its chart was obsoleted mid-pass");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_e, "pass 3: e is still served in its sorted place after its dimension was deleted mid-pass");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_a, "pass 3: a last, its key was re-read at the pass start (its page now fills after e's)");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == c, "pass 3: c is still served in its sorted place after its chart was obsoleted mid-pass");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == e, "pass 3: e is still served in its sorted place after its dimension was deleted mid-pass");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == a, "pass 3: a last, its key was re-read at the pass start (its page now fills after e's)");
 
-    // pass 4: the obsoleted chart's dimension, the deleted dimension and one that never existed get key 0 and
-    // are trained first, as one group, ahead of every resolvable dimension
-    ml_queue_push(q, ml_host_test_item(host, id_b, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_c, "dim"));
-    ml_queue_push(q, ml_host_test_item(host, "ml-order-never-existed", "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_e.c_str(), "dim"));
-    ml_queue_push(q, ml_host_test_item(host, id_a, "dim"));
-    std::set<std::string> key0_ids = { ml_host_test_pop(q), ml_host_test_pop(q), ml_host_test_pop(q) };
-    std::set<std::string> key0_expected = { std::string(id_c), std::string("ml-order-never-existed"), id_e };
-    ML_HOST_TEST_CHECK(key0_ids == key0_expected, "pass 4: the obsoleted, the deleted and the unknown dimension form the key-0 group at the front");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_b, "pass 4: then b");
-    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == id_a, "pass 4: then a");
+    // pass 4: the deleted dimension gets key 0 and is served (and dropped) first; the obsoleted chart's still has its
+    // page, so it keeps its place
+    ML_HOST_TEST_CHECK(ml_queue_dimension_pass_key(e, nullptr) == 0, "a deleted dimension gets key 0");
+    ml_host_test_push(q, b);
+    ml_host_test_push(q, c);
+    ml_host_test_push(q, e);
+    ml_host_test_push(q, a);
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == e, "pass 4: the deleted dimension first");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == b, "pass 4: then b");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == c, "pass 4: then the obsoleted chart's");
+    ML_HOST_TEST_CHECK(ml_host_test_pop(q) == a, "pass 4: then a");
     stats = ml_queue_stats(q);
-    ML_HOST_TEST_CHECK(stats.passes_sorted == 4 && stats.pass_key0_entries == 3, "pass 4: three key-0 entries reported for the last pass");
+    ML_HOST_TEST_CHECK(stats.passes_sorted == 4 && stats.pass_key0_entries == 1, "pass 4: one key-0 entry reported for the last pass");
     ML_HOST_TEST_CHECK(ml_queue_size(q).create_new_model == 0, "every entry was trained exactly once per pass");
 
     ml_queue_destroy(q);
@@ -2456,22 +2465,19 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
     // obsolete used to be dropped. The dimension keeps create_new_model_queued, so ml_host_start() does not enqueue it
     // again on reconnect and it was never trained again. Such requests are requeued now; only a dimension that is
     // really gone is dropped. (The worker is not used when the dimension cannot be acquired.)
-    ml_request_create_new_model_t req_b = { DimensionLookupInfo(host->machine_guid, id_b, "dim") };
     bool was_orphan = rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN);
     rrdhost_flag_set(host, RRDHOST_FLAG_ORPHAN);
-    enum ml_worker_result res = ml_worker_create_new_model(nullptr, req_b);
+    enum ml_worker_result res = ml_worker_create_new_model(nullptr, b);
     if (!was_orphan)
         __atomic_and_fetch(&host->flags, (RRDHOST_FLAGS)~RRDHOST_FLAG_ORPHAN, __ATOMIC_RELEASE);
     ML_HOST_TEST_CHECK(res == ML_WORKER_RESULT_DIMENSION_UNAVAILABLE && ml_should_requeue_create_new_model(res),
                        "a dimension of a disconnected child is requeued, not dropped");
 
-    ml_request_create_new_model_t req_c = { DimensionLookupInfo(host->machine_guid, id_c, "dim") };
-    res = ml_worker_create_new_model(nullptr, req_c);
+    res = ml_worker_create_new_model(nullptr, c);
     ML_HOST_TEST_CHECK(res == ML_WORKER_RESULT_DIMENSION_UNAVAILABLE && ml_should_requeue_create_new_model(res),
                        "a dimension of an obsolete chart is requeued, not dropped");
 
-    ml_request_create_new_model_t req_e = { DimensionLookupInfo(host->machine_guid, id_e.c_str(), "dim") };
-    res = ml_worker_create_new_model(nullptr, req_e);
+    res = ml_worker_create_new_model(nullptr, e);
     ML_HOST_TEST_CHECK(res == ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION && !ml_should_requeue_create_new_model(res),
                        "a deleted dimension is dropped");
 
@@ -2480,22 +2486,27 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
     storage_engine_store_flush(rd_c->tiers[0].sch);
     storage_engine_store_flush(rd_d->tiers[0].sch);
 
+    ML_HOST_TEST_CHECK(!e->rd && e->refcount == 1, "nothing but this test holds the record of the deleted dimension");
+    for (ml_dimension_t *dim : dims)
+        ml_dimension_unref(dim);
+    ml_host_delete(host);
+    Cfg.enable_anomaly_detection = saved_enabled;
+
     fprintf(stderr, "  ml_queue_host_order_unittest: %zu failures\n", ml_host_test_failures);
     return ml_host_test_failures ? 1 : 0;
 }
 
 // ---- life-cycle tests ------------------------------------------------------------------------------------------
 //
-// Real training threads (ml_train_main()) work on real charts while the tests remove or stop what they work on. No
-// hook in the ML code is needed to stop a thread at a known point, its own locks do it:
+// Real training threads (ml_train_main()) work on real charts while the tests remove or stop what they work on. A thread
+// is stopped at a known point without a hook in the ML code:
 //
-//   sorting   the test holds the dimension's tier-0 spinlock, so ml_queue_dimension_pass_key() parks with the
-//             dimension acquired
+//   sorting   the pass key function of the queue parks the sorter before it reads the dimension. It has only the
+//             request, so the dimension, the chart and the node can all be freed meanwhile
 //   training  the test holds the dimension's slock from a moment it sees training_in_progress, so the training
 //             parks when it finishes, before it uses the node, the chart and the dimension for the last time
 //
-// Every polling wait is bounded. The bound is below the 30 s ml_dimension_delete() polls for a running training, so
-// falling back to that poll fails the test too.
+// Every polling wait is bounded.
 
 extern "C" {
 #include "daemon/commands.h"
@@ -2574,7 +2585,7 @@ struct ml_life_chart {
     RRDHOST *host;
     RRDSET *st;
     RRDDIM *rd;
-    ml_dimension_t *dim;
+    ml_dimension_t *dim;    // with a reference, see ml_life_chart_release()
     std::string id;
 };
 
@@ -2610,6 +2621,7 @@ static ml_life_chart ml_life_chart_create(RRDHOST *host, const char *name)
     c.id = rrdset_id(c.st);
     if (!c.dim)
         fatal("ML life-cycle: chart '%s' has no ML state", c.id.c_str());
+    ml_dimension_ref(c.dim);
 
     uint32_t noise = 1;
     time_t now = now_realtime_sec();
@@ -2621,29 +2633,27 @@ static ml_life_chart ml_life_chart_create(RRDHOST *host, const char *name)
     return c;
 }
 
+static std::atomic<ml_dimension_t *> ml_life_park_sorter_at{nullptr};
+static std::atomic<bool> ml_life_sorter_is_parked{false};
+
+static time_t ml_life_pass_key(ml_dimension_t *dim, void *arg)
+{
+    while (ml_life_park_sorter_at == dim) {
+        ml_life_sorter_is_parked = true;
+        sleep_usec(100);
+    }
+    ml_life_sorter_is_parked = false;
+    return ml_queue_dimension_pass_key(dim, arg);
+}
+
 // Returns with a training thread parked in `phase` on this dimension, which MUST be the only one queued. The caller
 // MUST call ml_life_unpark().
 static void ml_life_park(const ml_life_chart &c, ml_life_phase phase)
 {
     if (phase == ML_LIFE_SORTING) {
-        ml_queue_t *q = Cfg.training_queue;
-        // take the lock while nothing is sorted: a sorter that is already past it would look like a parked one
-        ml_life_require(ml_life_wait_for([&c, q] {
-            spinlock_lock(&c.rd->tiers[0].spinlock);
-            netdata_mutex_lock(&q->mutex);
-            bool sorting = q->create_sorting;
-            netdata_mutex_unlock(&q->mutex);
-            if (sorting)
-                spinlock_unlock(&c.rd->tiers[0].spinlock);
-            return !sorting;
-        }), "no sort is running");
-        ml_life_require(ml_life_wait_for([&c, q] {
-            netdata_mutex_lock(&q->mutex);
-            bool sorting = q->create_sorting && q->waiters == ML_LIFE_WORKERS - 1;
-            netdata_mutex_unlock(&q->mutex);
-            // the sorter takes the pass first and the dimension next: until it has both, the dimension is not in use
-            return sorting && dictionary_referenced_items(c.st->rrddim_root_index) == 1;
-        }), "a training thread is parked sorting the dimension");
+        ml_life_park_sorter_at = c.dim;
+        ml_life_require(ml_life_wait_for([] { return ml_life_sorter_is_parked.load(); }),
+                        "a training thread is parked sorting the dimension");
         return;
     }
 
@@ -2660,7 +2670,10 @@ static void ml_life_park(const ml_life_chart &c, ml_life_phase phase)
 
 static void ml_life_unpark(const ml_life_chart &c, ml_life_phase phase)
 {
-    spinlock_unlock(phase == ML_LIFE_SORTING ? &c.rd->tiers[0].spinlock : &c.dim->slock);
+    if (phase == ML_LIFE_SORTING)
+        ml_life_park_sorter_at = nullptr;
+    else
+        spinlock_unlock(&c.dim->slock);
 }
 
 static bool ml_life_queue_is_idle()
@@ -2687,11 +2700,22 @@ static bool ml_life_chart_is_gone(RRDHOST *host, const std::string &id)
            ml_life_deletes_are_done(host->rrdset_root_index);
 }
 
+// For a chart that is freed: nothing but the test refers to its records any more.
+static void ml_life_chart_release(const ml_life_chart &c)
+{
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "the dimension leaves the training queue");
+    ML_LIFE_CHECK(!c.dim->rd && c.dim->refcount == 1, "the record of the dimension is detached and released");
+    ML_LIFE_CHECK(!c.dim->chart->rs && c.dim->chart->refcount == 1, "the record of the chart is detached and released");
+    ml_dimension_unref(c.dim);
+}
+
+static void ml_life_check_trains_again(const ml_life_chart &c);
+
 static void ml_life_chart_delete(const ml_life_chart &c)
 {
     ml_life_run("delete a chart", [&c] { rrdset_free(c.st); });
     ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_chart_is_gone(c.host, c.id); }), "the chart is freed");
-    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+    ml_life_chart_release(c);
 }
 
 static void ml_life_test_delete_dimension(RRDHOST *host, ml_life_phase phase)
@@ -2702,15 +2726,45 @@ static void ml_life_test_delete_dimension(RRDHOST *host, ml_life_phase phase)
     ml_life_park(c, phase);
     ml_life_run("delete a dimension", [&c] { rrddim_free(c.st, c.rd); });
     ML_LIFE_CHECK(!rrddim_find(c.st, "dim", true), "the deleted dimension cannot be found");
-    ML_LIFE_CHECK(dictionary_referenced_items(c.st->rrddim_root_index) == 1 &&
-                  c.rd->ml_dimension == (rrd_ml_dimension_t *) c.dim,
-                  "the dimension and its ML state stay allocated while the thread uses them");
+    if (phase == ML_LIFE_SORTING)
+        ML_LIFE_CHECK(ml_life_deletes_are_done(c.st->rrddim_root_index) && !c.dim->rd, "a sort does not delay freeing the dimension");
+    else
+        ML_LIFE_CHECK(dictionary_referenced_items(c.st->rrddim_root_index) == 1 && c.dim->rd == c.rd &&
+                      c.rd->ml_dimension == (rrd_ml_dimension_t *) c.dim,
+                      "the dimension stays allocated while the thread trains it");
     ml_life_unpark(c, phase);
 
     ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_deletes_are_done(c.st->rrddim_root_index); }),
                   "the dimension is freed after the thread releases it");
     ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "the deleted dimension leaves the training queue");
 
+    ml_life_chart_delete(c);
+}
+
+// The moment the sorter reads the page of the dimension: the deletion waits for the read, and only for it.
+static void ml_life_test_delete_dimension_while_read(RRDHOST *host)
+{
+    fprintf(stderr, "  delete a dimension while its page is read...\n");
+    ml_life_chart c = ml_life_chart_create(host, "read");
+
+    ml_life_park(c, ML_LIFE_SORTING);
+    SPINLOCK *tier_spinlock = &c.rd->tiers[0].spinlock;
+    spinlock_lock(tier_spinlock);
+    ml_life_unpark(c, ML_LIFE_SORTING);
+    ml_life_require(ml_life_wait_for([&c] {
+        if (!spinlock_trylock(&c.dim->slock))
+            return true;
+        spinlock_unlock(&c.dim->slock);
+        return false;
+    }), "the sorter holds the dimension's record while it reads the page");
+    {
+        ml_life_op del("delete a dimension", [&c] { rrddim_free(c.st, c.rd); });
+        sleep_usec(20 * USEC_PER_MS);
+        ML_LIFE_CHECK(!del.done && c.dim->rd == c.rd, "the dimension is not freed under the sorter");
+        spinlock_unlock(tier_spinlock);
+        del.wait();
+    }
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_deletes_are_done(c.st->rrddim_root_index); }), "the dimension is freed");
     ml_life_chart_delete(c);
 }
 
@@ -2722,14 +2776,38 @@ static void ml_life_test_delete_chart(RRDHOST *host, ml_life_phase phase)
     ml_life_park(c, phase);
     ml_life_run("delete a chart", [&c] { rrdset_free(c.st); });
     ML_LIFE_CHECK(!rrdset_find(host, c.id.c_str(), true), "the deleted chart cannot be found");
-    ML_LIFE_CHECK(dictionary_referenced_items(host->rrdset_root_index) == 1 && c.st->ml_chart &&
-                  c.rd->ml_dimension == (rrd_ml_dimension_t *) c.dim,
-                  "the chart, its dimension and their ML state stay allocated while the thread uses them");
+    if (phase == ML_LIFE_SORTING)
+        ML_LIFE_CHECK(ml_life_chart_is_gone(host, c.id) && !c.dim->rd && !c.dim->chart->rs, "a sort does not delay freeing the chart");
+    else
+        ML_LIFE_CHECK(dictionary_referenced_items(host->rrdset_root_index) == 1 && c.dim->rd == c.rd && c.dim->chart->rs == c.st,
+                      "the chart and its dimension stay allocated while the thread trains it");
     ml_life_unpark(c, phase);
 
     ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_chart_is_gone(c.host, c.id); }),
                   "the chart is freed after the thread releases it");
-    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+    ml_life_chart_release(c);
+}
+
+// The request of a deleted chart finds another chart with the same id: it must not train that one.
+static void ml_life_test_replace_chart(RRDHOST *host)
+{
+    fprintf(stderr, "  delete a chart and create it again while sorting...\n");
+    ml_life_chart c = ml_life_chart_create(host, "replaced");
+
+    ml_life_park(c, ML_LIFE_SORTING);
+    ml_life_run("delete a chart", [&c] { rrdset_free(c.st); });
+    ml_life_chart again = ml_life_chart_create(host, "replaced");
+    ML_LIFE_CHECK(again.id == c.id && again.dim != c.dim, "the new chart has the same id and records of its own");
+
+    enum ml_worker_result res = ml_worker_create_new_model(nullptr, c.dim);
+    ML_LIFE_CHECK(res == ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION, "the request of the deleted chart is dropped");
+    ml_life_unpark(c, ML_LIFE_SORTING);
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return __atomic_load_n(&c.dim->refcount, __ATOMIC_ACQUIRE) == 1; }),
+                  "the training threads drop it too");
+
+    ml_life_check_trains_again(again);
+    ml_life_chart_delete(again);
+    ml_life_chart_release(c);
 }
 
 // the same through the service that frees obsolete charts: it skips a chart in use and retries
@@ -2741,19 +2819,25 @@ static void ml_life_test_obsolete_chart(RRDHOST *host, ml_life_phase phase)
     time_t saved = rrdset_free_obsolete_time_s;
     rrdset_free_obsolete_time_s = -10;      // no idle time needed
 
+    auto freed = [&c] {
+        run_maintenace();
+        return ml_life_chart_is_gone(c.host, c.id);
+    };
+
     ml_life_park(c, phase);
     rrdset_is_obsolete___safe_from_collector_thread(c.st);
     ml_life_run("free obsolete charts", run_maintenace);
-    RRDSET_ACQUIRED *rsa = rrdset_acquire(host, c.id.c_str());
-    ML_LIFE_CHECK(rsa && rrdset_acquired_to_rrdset(rsa) == c.st, "an obsolete chart in use is not freed");
-    rrdset_acquired_release(rsa);
+    if (phase == ML_LIFE_SORTING)
+        ML_LIFE_CHECK(ml_life_wait_for(freed), "a sort does not delay freeing an obsolete chart");
+    else {
+        RRDSET_ACQUIRED *rsa = rrdset_acquire(host, c.id.c_str());
+        ML_LIFE_CHECK(rsa && rrdset_acquired_to_rrdset(rsa) == c.st, "an obsolete chart in use is not freed");
+        rrdset_acquired_release(rsa);
+    }
     ml_life_unpark(c, phase);
 
-    ML_LIFE_CHECK(ml_life_wait_for([&c] {
-        run_maintenace();
-        return ml_life_chart_is_gone(c.host, c.id);
-    }), "the obsolete chart is freed once the thread releases it");
-    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+    ML_LIFE_CHECK(ml_life_wait_for(freed), "the obsolete chart is freed once the thread releases it");
+    ml_life_chart_release(c);
 
     rrdset_free_obsolete_time_s = saved;
 }
@@ -2848,6 +2932,53 @@ static void ml_life_test_restart_node_while_sorting(RRDHOST *host)
     ml_life_chart_delete(c);
 }
 
+static std::string ml_life_model_message(const char *guid, const char *chart, const char *dimension, uint32_t before)
+{
+    ml_kmeans_inlined_t km = {};
+    km.after = before - 1000;
+    km.before = before;
+    km.max_dist = 1;
+
+    BUFFER *wb = buffer_create(0, NULL);
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
+    buffer_json_member_add_string(wb, "version", "1");
+    buffer_json_member_add_string(wb, "machine-guid", guid);
+    buffer_json_member_add_string(wb, "chart", chart);
+    buffer_json_member_add_string(wb, "dimension", dimension);
+    buffer_json_member_add_object(wb, "model");
+    ml_kmeans_serialize(&km, wb);
+    buffer_json_object_close(wb);
+    buffer_json_finalize(wb);
+    std::string message = buffer_tostring(wb);
+    buffer_free(wb);
+    return message;
+}
+
+static void ml_life_test_model_from_child(RRDHOST *host)
+{
+    fprintf(stderr, "  receive a model from a child...\n");
+    ml_life_chart c = ml_life_chart_create(host, "child");
+    const char *guid = host->machine_guid;
+    uint32_t t = (uint32_t) now_realtime_sec();
+
+    ML_LIFE_CHECK(!ml_model_received_from_child(host, ml_life_model_message(guid, c.id.c_str(), "other", t).c_str()),
+                  "a model for an unknown dimension is refused");
+    ML_LIFE_CHECK(!ml_model_received_from_child(host, ml_life_model_message(guid, "mllife.other", "dim", t).c_str()),
+                  "a model for an unknown chart is refused");
+    ML_LIFE_CHECK(ml_model_received_from_child(host, ml_life_model_message(guid, c.id.c_str(), "dim", t).c_str()),
+                  "a model for a known dimension is accepted");
+    ML_LIFE_CHECK(ml_life_wait_for([&c, t] {
+        spinlock_lock(&c.dim->slock);
+        bool installed = c.dim->has_received_downstream_model && !c.dim->km_contexts.empty() &&
+                         c.dim->km_contexts.back().before == t;
+        spinlock_unlock(&c.dim->slock);
+        return installed;
+    }), "a training thread installs it");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "the dimension is not trained locally any more");
+
+    ml_life_chart_delete(c);
+}
+
 static void ml_life_setup()
 {
     Cfg.training_window = ML_LIFE_POINTS;
@@ -2864,7 +2995,7 @@ static void ml_life_setup()
     Cfg.enable_statistics_charts = false;
     Cfg.random_nums.assign(1, 0);
     Cfg.training_queue = ml_queue_init();
-    ml_queue_set_pass_key_fn(Cfg.training_queue, ml_queue_dimension_pass_key, nullptr);
+    ml_queue_set_pass_key_fn(Cfg.training_queue, ml_life_pass_key, nullptr);
     spinlock_init(&Cfg.pending_models_spinlock);
     Cfg.num_worker_threads = ML_LIFE_WORKERS;
     Cfg.workers.resize(ML_LIFE_WORKERS);
@@ -2923,6 +3054,9 @@ extern "C" int ml_lifecycle_unittest(void)
         ml_life_test_delete_chart(host, phase);
         ml_life_test_obsolete_chart(host, phase);
     }
+    ml_life_test_delete_dimension_while_read(host);
+    ml_life_test_replace_chart(host);
+    ml_life_test_model_from_child(host);
     ml_life_test_stop_node(host);
     ml_life_test_restart_node(host);
     ml_life_test_restart_node_while_sorting(host);
@@ -2940,12 +3074,22 @@ extern "C" int ml_lifecycle_unittest(void)
 
     // a collector that outlives the training threads can still create dimensions
     size_t queued = ml_queue_size(Cfg.training_queue).create_new_model;
-    ml_life_chart_create(host, "late");
+    ml_life_chart late = ml_life_chart_create(host, "late");
     ML_LIFE_CHECK(ml_queue_size(Cfg.training_queue).create_new_model == queued + 1,
                   "a dimension created after the stop is queued harmlessly");
+    ML_LIFE_CHECK(ml_model_received_from_child(host, ml_life_model_message(host->machine_guid, late.id.c_str(), "dim",
+                                                                           (uint32_t) now_realtime_sec()).c_str()) &&
+                  ml_queue_size(Cfg.training_queue).add_exisiting_model == 1,
+                  "so is a model received after the stop");
 
+    // the queue goes last, with requests for dimensions that are gone
     ml_life_host_free(host);
+    ML_LIFE_CHECK(!c.dim->rd && !late.dim->rd && late.dim->refcount == 3, "the queued requests keep only the records");
     ml_life_teardown();
+    for (const ml_life_chart &l : { c, late }) {
+        ML_LIFE_CHECK(l.dim->refcount == 1 && l.dim->chart->refcount == 1, "destroying the queue releases the records");
+        ml_dimension_unref(l.dim);
+    }
     return ml_life_result("life-cycle");
 }
 
@@ -3003,9 +3147,12 @@ static void ml_life_test_remove_node(const char *guid, ml_life_phase phase, bool
         ml_life_node_goes_orphan(host);     // ML does not start on orphans: this one was being trained already
 
     ml_life_run("remove a node", remove);
-    ML_LIFE_CHECK(rrdhost_find_by_guid(guid) == host, "a node in use by a training thread is not freed");
+    if (phase == ML_LIFE_SORTING)
+        ML_LIFE_CHECK(!rrdhost_find_by_guid(guid) && !c.dim->rd, "a sort does not delay removing the node");
+    else
+        ML_LIFE_CHECK(rrdhost_find_by_guid(guid) == host, "a node in use by a training thread is not freed");
 
-    // if the node was freed above, this is where the training thread uses it
+    // this is where the training thread would use a node that was freed too early
     ml_life_unpark(c, phase);
 
     ML_LIFE_CHECK(ml_life_wait_for([&] {
@@ -3013,7 +3160,7 @@ static void ml_life_test_remove_node(const char *guid, ml_life_phase phase, bool
             remove();
         return !rrdhost_find_by_guid(guid);
     }), "the node is removed once the thread releases it");
-    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+    ml_life_chart_release(c);
 }
 
 static void ml_life_take_as_remover(RRDHOST *host)
@@ -3028,17 +3175,16 @@ static void ml_life_test_refused_pin(const char *guid)
     fprintf(stderr, "  refuse the node to ML during a removal that gives up...\n");
     RRDHOST *host = ml_life_host_create(guid, "ml-node-pin");
     ml_life_chart c = ml_life_chart_create(host, "refused");
-    DimensionLookupInfo DLI(host->machine_guid, c.st->id, c.rd->id);
 
     ml_life_take_as_remover(host);
     {
-        AcquiredDimension refused(DLI);
+        AcquiredDimension refused(c.dim);
         ML_LIFE_CHECK(!refused.acquired() && refused.unavailable_temporarily() &&
                       strcmp(refused.acquire_failure(), "host is being removed") == 0,
                       "a node being removed is temporarily unavailable, with its own reason");
     }
     // (the worker is not used when the dimension cannot be acquired)
-    ml_worker_result res = ml_worker_create_new_model(nullptr, { DLI });
+    ml_worker_result res = ml_worker_create_new_model(nullptr, c.dim);
     ML_LIFE_CHECK(res == ML_WORKER_RESULT_DIMENSION_UNAVAILABLE && ml_should_requeue_create_new_model(res),
                   "a dimension of a node being removed is requeued, not dropped");
     rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
@@ -3141,7 +3287,6 @@ extern "C" int ml_unittest()
     test_kmeans_model_times();
     test_downstream_model_short_circuit_and_requeue();
     test_reset_generation_cancels_model_publish();
-    test_dimension_lookup_info_short_machine_guid();
     test_queue_pass_is_sorted_by_key();
     test_queue_once_per_pass_and_mid_pass_arrivals();
     test_queue_without_key_fn_keeps_push_order();

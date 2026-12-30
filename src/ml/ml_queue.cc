@@ -21,6 +21,13 @@ ml_queue_t *ml_queue_init()
 
 void ml_queue_destroy(ml_queue_t *q)
 {
+    for (; !q->add_model_queue.empty(); q->add_model_queue.pop())
+        ml_dimension_unref(q->add_model_queue.front().dim);
+    for (const auto &e : q->create_current)
+        ml_dimension_unref(e.dim);
+    for (const auto &e : q->create_next)
+        ml_dimension_unref(e.dim);
+
     netdata_mutex_destroy(&q->mutex);
     netdata_cond_destroy(&q->cond_var);
     delete q;
@@ -40,12 +47,12 @@ void ml_queue_push(ml_queue_t *q, const ml_queue_item_t &req)
 
     switch (req.type) {
         case ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL:
-            q->create_next.push_back(ml_create_model_entry_t { req.create_new_model, 0 });
+            q->create_next.push_back(ml_create_model_entry_t { req.dim, 0 });
             q->stats.total_create_new_model_requests_pushed += 1;
             break;
 
         case ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL:
-            q->add_model_queue.push(req.add_existing_model);
+            q->add_model_queue.push(ml_add_model_entry_t { req.dim, req.inlined_km });
             q->stats.total_add_existing_model_requests_pushed += 1;
             break;
 
@@ -97,7 +104,7 @@ static void ml_queue_start_pass(ml_queue_t *q, ml_queue_pass_timing_t *timing)
         for (auto &e : pass) {
             if (q->exit.load(std::memory_order_relaxed))
                 break;
-            e.key = key_fn(e.req, key_arg);
+            e.key = key_fn(e.dim, key_arg);
         }
     }
 
@@ -152,7 +159,7 @@ ml_queue_item_t ml_queue_pop(ml_queue_t *q, ml_queue_pass_timing_t *timing)
 
     netdata_mutex_lock(&q->mutex);
 
-    ml_queue_item_t req;
+    ml_queue_item_t req = {};
     req.type = ML_QUEUE_ITEM_STOP_REQUEST;
 
     while (true) {
@@ -164,7 +171,8 @@ ml_queue_item_t ml_queue_pop(ml_queue_t *q, ml_queue_pass_timing_t *timing)
         // Prioritize adding model requests
         if (!q->add_model_queue.empty()) {
             req.type = ML_QUEUE_ITEM_TYPE_ADD_EXISTING_MODEL;
-            req.add_existing_model = q->add_model_queue.front();
+            req.dim = q->add_model_queue.front().dim;
+            req.inlined_km = q->add_model_queue.front().inlined_km;
             q->add_model_queue.pop();
             q->stats.total_add_existing_model_requests_popped += 1;
             break;
@@ -172,7 +180,7 @@ ml_queue_item_t ml_queue_pop(ml_queue_t *q, ml_queue_pass_timing_t *timing)
 
         if (!q->create_current.empty()) {
             req.type = ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL;
-            req.create_new_model = q->create_current.front().req;
+            req.dim = q->create_current.front().dim;
             q->create_current.pop_front();
             q->stats.total_create_new_model_requests_popped += 1;
             break;

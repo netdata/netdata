@@ -1,12 +1,10 @@
 #ifndef ML_LOOKUP_H
 #define ML_LOOKUP_H
 
-#include "ml_string_wrapper.h"
 #include "ml_enums.h"
 #include "ml_kmeans.h"
 #include "ml_chart.h"
 
-#include <array>
 
 // Upper bound on the prediction history ring:
 //   diff_n (0..1) + smoothing window (1..5) + lag_n (1..5)
@@ -14,8 +12,21 @@
 // effective n against this.
 #define ML_DIMENSION_MAX_CNS 11
 
+// ML's record of a dimension. The RRDDIM owns one reference and every queued request another, so the record can outlive
+// the dimension: ml_dimension_delete() detaches it, setting rd to NULL under slock, before anything of the RRDDIM is
+// torn down. So:
+//
+//   - the collector and whoever else holds the RRDDIM use the record through rd->ml_dimension, with no reference
+//   - under slock, an attached record has a valid rd; its chart may still be gone, so rd->rrdset MUST NOT be used
+//   - to use the RRDDIM without slock, or its chart or node, acquire them with AcquiredDimension
+//
+// Lock order: rrd_rdlock(), chart->mls_spinlock, slock, the tier spinlocks. The delete callbacks take the record locks,
+// possibly under a dictionary lock, so no dictionary lock can be taken while holding one.
 struct ml_dimension_t {
     RRDDIM *rd;
+    RRDDIM_ACQUIRED *rda;   // the item of rd in the dimensions index, not acquired; valid while rd is set
+    ml_chart_t *chart;      // referenced, never NULL in a record of an RRDDIM
+    uint32_t refcount;
 
     enum ml_metric_type mt;
     enum ml_training_status ts;
@@ -44,6 +55,9 @@ struct ml_dimension_t {
     calculated_number_t cns[ML_DIMENSION_MAX_CNS];
 };
 
+ml_dimension_t *ml_dimension_ref(ml_dimension_t *dim);
+void ml_dimension_unref(ml_dimension_t *dim);
+
 bool
 ml_dimension_predict(ml_dimension_t *dim, calculated_number_t value, bool exists);
 
@@ -56,109 +70,16 @@ bool ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str);
 // early-return so the post-cycle state machine stays in sync.
 void ml_dimension_finalize_constant_state(ml_dimension_t *dim);
 
-class DimensionLookupInfo {
-public:
-    DimensionLookupInfo()
-    {
-        memset(MachineGuid.data(), 0, MachineGuid.size());
-    }
-
-    DimensionLookupInfo(const char *MachineGuid, STRING *ChartId, STRING *DimensionId)
-        : ChartId(ChartId), DimensionId(DimensionId)
-    {
-        // bounded copy: the source is a caller-supplied C string and is not guaranteed to be
-        // GUID_LEN + 1 bytes long. Copying this->MachineGuid.size() unconditionally reads past a
-        // shorter source - reachable from the streaming ML_MODEL payload.
-        strncpyz(this->MachineGuid.data(), MachineGuid, GUID_LEN);
-    }
-
-    DimensionLookupInfo(const char *MachineGuid, const char *ChartId, const char *DimensionId)
-        : ChartId(ChartId), DimensionId(DimensionId)
-    {
-        // bounded copy, for the reason given in the ctor above
-        strncpyz(this->MachineGuid.data(), MachineGuid, GUID_LEN);
-    }
-
-    const char *machineGuid() const
-    {
-        return MachineGuid.data();
-    }
-
-    const char *chartId() const
-    {
-        return ChartId;
-    }
-
-    const char *dimensionId() const
-    {
-        return DimensionId;
-    }
-
-private:
-    std::array<char, GUID_LEN + 1> MachineGuid;
-    StringWrapper ChartId;
-    StringWrapper DimensionId;
-};
-
-// Holds a dimension, its chart and its node for as long as it lives. The node needs a pin: the reference of its index
-// item does not keep the RRDHOST allocated (see metadata_lifetime_lock in rrdhost.h). The pin MUST be released on the
-// thread that took it, so an object MUST be destroyed on the thread that created it.
+// Holds the dimension of a record, its chart and its node for as long as it lives. The caller MUST hold a reference to
+// the record. The node needs a pin: the reference of its index item does not keep the RRDHOST allocated (see
+// metadata_lifetime_lock in rrdhost.h). The pin MUST be released on the thread that took it, so an object MUST be
+// destroyed on the thread that created it.
 class AcquiredDimension {
 public:
-    explicit AcquiredDimension(const DimensionLookupInfo &DLI)
-    {
-        rrd_rdlock();
+    explicit AcquiredDimension(ml_dimension_t *dim);
+    ~AcquiredDimension();
 
-        AcqRH = rrdhost_find_and_acquire(DLI.machineGuid());
-        if (AcqRH) {
-            RRDHOST *RH = rrdhost_acquired_to_rrdhost(AcqRH);
-            if (!RH || rrdhost_flag_check(RH, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED)) {
-                acquire_failure_reason = "host is orphan or archived";
-                temporarily_unavailable = true;
-            }
-            else if (!rrdhost_pin_try(RH)) {
-                // the removal can still give up, so the dimension is not gone yet
-                acquire_failure_reason = "host is being removed";
-                temporarily_unavailable = true;
-            }
-            else {
-                PinnedRH = RH;
-
-                // obsolete charts are found too, so they are told apart from deleted ones below; their access
-                // time is left alone, or the retries of a queued dimension would keep the chart from being freed
-                AcqRS = rrdset_acquire(RH, DLI.chartId());
-                if (AcqRS) {
-                    RRDSET *RS = rrdset_acquired_to_rrdset(AcqRS);
-                    if (RS && !rrdset_flag_check(RS, RRDSET_FLAG_OBSOLETE)) {
-                        AcqRD = rrddim_find_and_acquire(RS, DLI.dimensionId(), false);
-                        if (AcqRD) {
-                            RRDDIM *RD = rrddim_acquired_to_rrddim(AcqRD);
-                            if (RD) {
-                                Dim = reinterpret_cast<ml_dimension_t *>(RD->ml_dimension);
-                                acquire_failure_reason = "ok";
-                            }
-                            else
-                                acquire_failure_reason = "no dimension";
-                        }
-                        else
-                            acquire_failure_reason = "can't find dimension";
-                    }
-                    else {
-                        acquire_failure_reason = "chart is obsolete";
-                        temporarily_unavailable = true;
-                    }
-                }
-                else
-                    acquire_failure_reason = "can't find chart";
-            }
-        }
-        else
-            acquire_failure_reason = "can't find host";
-
-        rrd_rdunlock();
-    }
-
-    // the destructor releases the acquired host, chart and dimension, so the object can be neither copied nor moved
+    // the destructor releases what was acquired, so the object can be neither copied nor moved
     AcquiredDimension(const AcquiredDimension &) = delete;
     AcquiredDimension &operator=(const AcquiredDimension &) = delete;
 
@@ -179,46 +100,12 @@ public:
         return temporarily_unavailable;
     }
 
-    AcquiredMLHost host() const {
-        assert(acquired());
-        return AcquiredMLHost(rrdhost_acquired_to_rrdhost(AcqRH));
-    }
-
-    ml_dimension_t *dimension() const {
-        assert(acquired());
-        return Dim;
-    }
-
-    // the acquired RRDDIM itself, valid whether or not ML state exists for it
-    RRDDIM *rrddim() const {
-        assert(acquired());
-        return rrddim_acquired_to_rrddim(AcqRD);
-    }
-
-    ~AcquiredDimension()
-    {
-        if (AcqRD)
-            rrddim_acquired_release(AcqRD);
-
-        if (AcqRS)
-            rrdset_acquired_release(AcqRS);
-
-        if (AcqRH)
-            rrdhost_acquired_release(AcqRH);
-
-        // last: the releases above use the node
-        if (PinnedRH)
-            rrdhost_pin_release(PinnedRH);
-    }
-
 private:
-    const char *acquire_failure_reason;
+    const char *acquire_failure_reason = "ok";
     bool temporarily_unavailable = false;
     RRDHOST *PinnedRH = nullptr;
-    RRDHOST_ACQUIRED *AcqRH = nullptr;
     RRDSET_ACQUIRED *AcqRS = nullptr;
     RRDDIM_ACQUIRED *AcqRD = nullptr;
-    ml_dimension_t *Dim = nullptr;
 };
 
 #endif /* ML_LOOKUP_H */
