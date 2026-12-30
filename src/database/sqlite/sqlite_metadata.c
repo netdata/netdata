@@ -2898,9 +2898,12 @@ static usec_t metadata_final_flush_deadline_ut(usec_t abort_ut, usec_t now_ut)
     if (!abort_ut)
         return 0;
 
-    usec_t deadline_ut = abort_ut - FINAL_FLUSH_RESERVE_SECONDS * USEC_PER_SEC;
-    usec_t late_ut = MIN(now_ut + FINAL_FLUSH_MIN_SECONDS * USEC_PER_SEC,
-                         abort_ut - FINAL_FLUSH_MIN_RESERVE_SECONDS * USEC_PER_SEC);
+    // the monotonic clock may have just started: do not wrap, and do not return zero
+    const usec_t reserve_ut = FINAL_FLUSH_RESERVE_SECONDS * USEC_PER_SEC;
+    const usec_t min_reserve_ut = FINAL_FLUSH_MIN_RESERVE_SECONDS * USEC_PER_SEC;
+    usec_t deadline_ut = abort_ut > reserve_ut ? abort_ut - reserve_ut : 1;
+    usec_t latest_ut = abort_ut > min_reserve_ut ? abort_ut - min_reserve_ut : 1;
+    usec_t late_ut = MIN(now_ut + FINAL_FLUSH_MIN_SECONDS * USEC_PER_SEC, latest_ut);
 
     return MAX(deadline_ut, late_ut);
 }
@@ -3650,11 +3653,17 @@ int metadata_final_flush_unittest(void)
     FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1115 * s) == 1120 * s);
     FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1123 * s) == 1125 * s);
     FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1130 * s) == 1125 * s);
+    FF_CHECK(metadata_final_flush_deadline_ut(6 * s, 5 * s) == 1);
+    FF_CHECK(metadata_final_flush_deadline_ut(30 * s, 5 * s) == 10 * s);
 
     // no time left: only the host is stored, and the rest is still pending
     FF_CHECK(!store_hosts_metadata_final(&config, now_monotonic_usec() + s));
     FF_CHECK(sqlite3_get_autocommit(db_meta));
-    FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM host") >= 1);
+    char localhost_uuid[UUID_COMPACT_STR_LEN];
+    uuid_unparse_lower_compact(localhost->host_id.uuid, localhost_uuid);
+    char hosts[128];
+    snprintfz(hosts, sizeof(hosts) - 1, "SELECT COUNT(*) FROM host WHERE host_id = X'%s'", localhost_uuid);
+    FF_CHECK(unittest_count_rows(hosts) == 1);
     FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM chart") == 0);
     FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM dimension") == 0);
     FF_CHECK(!rrdhost_flag_check(localhost, RRDHOST_FLAG_METADATA_INFO));
@@ -3673,6 +3682,7 @@ int metadata_final_flush_unittest(void)
 
     // nothing to store: the databases can be closed even after a late start, and a busy database is not waited for
     FF_CHECK(!hosts_have_pending_metadata());
+    FF_CHECK(sqlite3_db_mutex(db_meta)); // NULL when SQLite is not serialized: there would be nothing to wait for
     struct final_flush_holder holder = { 0 };
     ND_THREAD *thread = nd_thread_create("FFHOLDER", NETDATA_THREAD_OPTION_DEFAULT, final_flush_unittest_holder, &holder);
     FF_CHECK(thread);
