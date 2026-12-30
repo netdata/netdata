@@ -66,7 +66,7 @@ modules:
           | Which queries got slower or faster with a new execution plan? | `plan-history`, from Query Store |
           | What runs now, and which session blocks which? | `running-queries` |
           | Which queries did the sessions run in a timeframe, and what did they wait for? | `query-waits`, when `functions.session_history.enabled` is on |
-          | Which session blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
+          | Which session or application blocked others in a timeframe, and for how long? | `blocking-history`, when `functions.session_history.enabled` is on |
           | What did the sessions do in a timeframe? | `session-history`, when `functions.session_history.enabled` is on |
           | Which deadlocks happened in a timeframe, and which ones repeat? | `deadlock-info`, from the events that SQL Server records by default |
           | Which SQL errors were raised? | `error-info`, from an Extended Events session |
@@ -224,8 +224,8 @@ modules:
               and 12 seconds, so that they do not stay in step with jobs that run regularly. A block that ends between
               two samples is not in it. A sample stores up to 200 rows, prioritizing the heads of blocking trees, other
               blockers, blocked requests and then running requests. Totals include rows beyond the limit.
-              `blocking-history` warns when some heads are missing and returns at most 500 blockers. `query-waits` lists
-              the 200 queries with the most time and adds up the others in one row.
+              `blocking-history` warns when some heads are missing and returns at most 500 blockers, or 200 applications,
+              hosts or logins. `query-waits` lists the 200 queries with the most time and adds up the others in one row.
         performance_impact:
           description: |
             Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
@@ -2477,8 +2477,8 @@ modules:
 
             The times differ from those of the other Functions:
 
-            - [Blocking History](#blocking-history) has rows only for blockers that a sample found, and can count less for a
-              blocker in a single sample. So its rows can add up to much less when there are many short blocks.
+            - [Blocking History](#blocking-history) counts less for a blocker in a single sample. So its rows can add up to much
+              less when there are many short blocks. With `View By` set to an application, host or login, it counts as here.
             - [Query History](#query-history) reads Query Store, which leaves out the time that a commit waits for the
               transaction log, also at the end of a single `INSERT`, `UPDATE` or `DELETE`. It can also have a query under
               another hash.
@@ -2722,6 +2722,22 @@ modules:
             Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
             has the application, host and login to contact, and what the session ran.
 
+            To see which application, host or login blocked others most, select it in `View By`:
+
+            - An application with a connection pool can have hundreds of blockers, each in a single sample. This view adds
+              them up in one row, and `Blockers` counts them.
+            - Here each sample counts for the whole time since the sample before it, so the total also stands for short blocks
+              that no sample found. It can be much higher than the sum of the single blockers. `Note` says so.
+            - Dashboards that can draw a chart for a table show when it was bad: the average number of blocked sessions at a
+              time.
+            - In the view by application, the Blockers action of a row lists its blockers. To see on which hosts one
+              application blocked others, select it in `Blocking Application` and view by host.
+            - Blockers that are not sessions have a row of their own in each view, and `[not known]` has the sessions without a
+              value.
+            - A step of a SQL Server Agent job can appear as two applications: one with the ID of the job, and one with its name.
+
+            How to read the rows of single blockers:
+
             - `Total Wait` adds up the time of all sessions that waited, so a blocker that stopped 50 sessions for
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
@@ -2736,7 +2752,8 @@ modules:
             - Only time within the selection counts. Where reports and samples overlap, it counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
             - Blocks that end between two samples are missing. With many short blocks, the rows add up to much less than all
-              sessions waited. For the time that all sessions waited for locks, see [Query Waits](#query-waits).
+              sessions waited. For the time that all sessions waited for locks, see [Query Waits](#query-waits), or use another
+              `View By`.
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 tasks wait for locks.
 
@@ -2744,11 +2761,12 @@ modules:
             A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
             and a threshold or filter change that was reversed during an outage can go undetected.
 
-            To see who waited for a blocker, with the applications, hosts and logins, use the Blocked Sessions action of its
-            row. It opens [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for
-            this blocker, directly or through another session. A sample stores at most 200 rows, so a very large block can have
-            more waiting sessions than the list. The list leaves out what versions of Netdata before this action recorded, and
-            `Note` says so.
+            To see who waited, with the applications, hosts and logins, use the Blocked Sessions action of a row. It opens
+            [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for the blockers of
+            the row, directly or through another session. A sample stores at most 200 rows, so a very large block can have
+            more waiting sessions than the list. The list can leave out what versions of Netdata before this action recorded, and
+            `Note` says so. It is empty for `[not known]` and `[other]`, because Session History cannot select them. For the same
+            reason, it is empty for all sessions while `Blocking Application` is `[not known]` in the views by host and login.
 
             For a session, a row is one login. An application with a connection pool logs in again each time it takes a connection
             from the pool, so it can have many rows with the same session number. Reports of SQL Server have no login time. A blocker
@@ -2761,6 +2779,32 @@ modules:
               required: false
               default: First job with a history
               options: []
+            - id: view
+              name: View By
+              type: select
+              description: List each blocker, or add up the blockers of each application, host or login.
+              required: false
+              default: blocker
+              options:
+                - id: blocker
+                  name: Blocker
+                  default: true
+                - id: application
+                  name: Blocking Application
+                - id: host
+                  name: Blocking Host
+                - id: login
+                  name: Blocking Login
+            - id: application
+              name: Blocking Application
+              type: select
+              description: Show the blockers of a single application. The dashboard lists the 50 applications that caused the most waiting in the timeframe. To call the Function yourself, put `=` before the name.
+              required: false
+              default: all
+              options:
+                - id: all
+                  name: All applications
+                  default: true
             - id: after
               name: After
               description: Start of the timeframe in Unix seconds. The dashboard sends the selected timeframe. A negative value is relative to the end of the timeframe.
@@ -2776,7 +2820,11 @@ modules:
               default: Now
               options: []
           returns:
-            description: One row per blocker, up to 500, after any rows about gaps or missing blockers.
+            description: |
+              One row per blocker, up to 500, after any rows about gaps or missing blockers.
+
+              With another `View By`, one row per application, host or login, up to the 200 that caused the most waiting, then
+              `[other]` with the time of the rest. The columns that only these views have come last.
             columns:
               - name: Blocker
                 type: string
@@ -2785,11 +2833,11 @@ modules:
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted. The rows are in this order."
+                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted. The rows are in this order. In the views by application, host and login, all sessions that waited for one of its blockers, and each sample counts in full."
               - name: Most Blocked
                 type: integer
                 unit: ""
-                description: "Highest number of sessions that waited for the blocker at one time, directly or through another session."
+                description: "Highest number of sessions that waited for the blocker at one time, directly or through another session. In the other views, for all blockers of the row together."
               - name: Application
                 type: string
                 unit: ""
@@ -2833,7 +2881,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "What is known about a time without samples. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded."
+                description: "What is known about a time without samples. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. In the other views, also why the single blockers add up to less."
               - name: Status
                 type: string
                 unit: ""
@@ -2868,7 +2916,31 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "The blocker, as Session History names it under Root Blocker, or the time without samples."
+                description: "The blocker, as Session History names it under Root Blocker, or the time without samples. In the other views, what the row is about."
+              - name: Blocking Application
+                type: string
+                unit: ""
+                description: "Only with this `View By`: application name from the connection string of the blockers. A blocker that is not a session has its own row."
+              - name: Share
+                type: float
+                unit: "%"
+                description: "Not in the view by blocker: part of the total wait of all rows."
+              - name: Blockers
+                type: integer
+                unit: ""
+                description: "Not in the view by blocker: number of rows in that view. Each login of a session counts, so a connection pool can have many."
+              - name: Main Query
+                type: string
+                unit: ""
+                description: "Not in the view by blocker: what the blockers ran while they caused the most waiting. It may not be the statement that took the lock. Statements with other values in the text count as other queries."
+              - name: Blocking Host
+                type: string
+                unit: ""
+                description: "Only with this `View By`: name of the client computer of the blockers, as the client reports it. A blocker that is not a session has its own row."
+              - name: Blocking Login
+                type: string
+                unit: ""
+                description: "Only with this `View By`: SQL Server login that the blockers run as. A blocker that is not a session has its own row."
           performance: |
             Reads only the history on the disk of the Agent: about 0.1 seconds for a week of a busy server, and up to 2 seconds when the files are not in memory. The recording itself is described under Performance Impact.
           security: |

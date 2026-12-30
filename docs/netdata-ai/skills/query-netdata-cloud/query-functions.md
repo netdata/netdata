@@ -338,9 +338,12 @@ number of active sessions for each part of the timeframe, `null` without
 samples. Times are estimates from 10-second samples: `Seen In` tells how
 many samples a row is from.
 `mssql:blocking-history` ranks blockers by estimated blocked session time
-between `after` and `before` (default last hour). Check `Note` on each
-`Not recorded` row for gaps or missing blockers. SQL Server reports are
-best effort, so an empty result cannot rule out blocking.
+between `after` and `before` (default last hour). To find who blocked most,
+set `view` to `application`, `host` or `login`: rows of single blockers add
+up to less. `application` selects one, with an ID from the options in a
+data response. Check `Note` on each `Not recorded` row for gaps or missing
+blockers. SQL Server reports are best effort, so an empty result cannot
+rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
 10 seconds, plus recovered reports. All three use `server` instead of
 `__job` and serve retained history even after a job is disabled or

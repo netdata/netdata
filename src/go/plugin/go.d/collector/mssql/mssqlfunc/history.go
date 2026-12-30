@@ -17,6 +17,24 @@ import (
 // paramServer selects the mssql job whose history a Function reads.
 const paramServer = "server"
 
+// Values of a filter that are not about one query or application. The IDs of those never look like these.
+const (
+	filterAll = "all"
+	// filterNone selects nothing. The dashboard offers a link on every row, and a link without a value opens all.
+	filterNone = "none"
+	// filterChoices is the number of queries or applications that a filter offers.
+	filterChoices = 50
+)
+
+const (
+	// groupRows is the number of rows that add up the time of many sessions. The others are in one more row.
+	groupRows    = 200
+	otherRowID   = "other"
+	otherRowName = "[other]"
+
+	unknownValue = "[not known]" // the name of an empty value
+)
+
 // HistoryMethods returns the Functions over the stored sessions. They belong to the module and not to a job, so they
 // answer while a job or its server is down.
 func HistoryMethods(available func() bool) []funcapi.FunctionConfig {
@@ -154,4 +172,45 @@ func historyReadError(ctx context.Context, err error, timeout time.Duration) *fu
 	default:
 		return funcapi.ErrorResponse(500, "cannot read the session history: %v", err)
 	}
+}
+
+// addLinkColumn adds a column that only row links use, with a value for each row.
+func addLinkColumn(columns map[string]any, data [][]any, name, description string, value func(row int) any) {
+	columns[name] = linkColumn(len(columns), description)
+	for i := range data {
+		data[i] = append(data[i], value(i))
+	}
+}
+
+// addSessionsLink returns a link to the sessions of each row in Session History, and adds the columns that it reads. The
+// fields can be needed for some rows only: selected has those that count for a row, with their values.
+func addSessionsLink(
+	columns map[string]any,
+	data [][]any,
+	name, help string,
+	fields []string,
+	selected []map[string]string,
+) funcapi.RowLink {
+	link := funcapi.RowLink{
+		Name:     name,
+		Help:     help,
+		Function: sessionHistoryFunction,
+		Selections: []funcapi.RowLinkSelection{
+			{
+				Param:     paramServer,
+				Selection: paramServer,
+			},
+		},
+	}
+	for _, field := range fields {
+		column := "sessions:" + field
+		addLinkColumn(columns, data, column, sessionHistoryFieldNames[field]+" of the sessions", func(row int) any {
+			return optional(selected[row][field])
+		})
+		link.Selections = append(link.Selections, funcapi.RowLinkSelection{
+			Param:  field,
+			Column: column,
+		})
+	}
+	return link
 }
