@@ -2224,7 +2224,7 @@ EOF
 send_syslog() {
   local facility=${SYSLOG_FACILITY:-"local6"} level='info' targets="${1}"
   local priority='' message='' server='' port='' prefix=''
-  local temp1='' temp2=''
+  local temp1='' temp2='' options=''
 
   [ "${SEND_SYSLOG}" = "YES" ] || return 1
 
@@ -2242,6 +2242,7 @@ send_syslog() {
     prefix=''
     temp1=''
     temp2=''
+    options="${logger_options}"
 
     prefix=$(echo ${target} | cut -d '/' -f 2)
     temp1=$(echo ${target} | cut -d '/' -f 1)
@@ -2278,13 +2279,13 @@ send_syslog() {
     message="${prefix} ${status} on ${host} at ${date}: ${chart} ${value_string}"
 
     if [ ${server} ]; then
-      logger_options="${logger_options} -n ${server}"
+      options="${options} -n ${server}"
       if [ ${port} ]; then
-        logger_options="${logger_options} -P ${port}"
+        options="${options} -P ${port}"
       fi
     fi
 
-    ${logger} -p ${priority} ${logger_options} "${message}"
+    ${logger} -p ${priority} ${options} "${message}"
   done
 
   return $?
