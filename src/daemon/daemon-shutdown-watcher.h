@@ -48,4 +48,7 @@ void watcher_shutdown_end(void);
 
 void watcher_step_complete(watcher_step_id_t step_id);
 
+// the monotonic time the watcher aborts the agent, or 0 when the agent is not shutting down
+usec_t watcher_shutdown_deadline_ut(void);
+
 #endif /* DAEMON_WATCHER_H */
