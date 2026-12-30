@@ -1245,8 +1245,11 @@ ml_chart_t *ml_chart_ref(ml_chart_t *chart)
 
 void ml_chart_unref(ml_chart_t *chart)
 {
-    if (chart && __atomic_sub_fetch(&chart->refcount, 1, __ATOMIC_ACQ_REL) == 0)
-        delete chart;
+    if (!chart || __atomic_sub_fetch(&chart->refcount, 1, __ATOMIC_ACQ_REL) != 0)
+        return;
+
+    string_freez(chart->machine_guid);
+    delete chart;
 }
 
 ml_dimension_t *ml_dimension_ref(ml_dimension_t *dim)
@@ -1268,14 +1271,11 @@ AcquiredDimension::AcquiredDimension(ml_dimension_t *dim)
 {
     ml_chart_t *chart = dim->chart;
     STRING *chart_id = nullptr;
-    char machine_guid[GUID_LEN + 1];
 
-    // no lookup can be done under the record lock, so copy what the lookups need
+    // no lookup can be done under the record lock, so keep the id for it
     spinlock_lock(&chart->mls_spinlock);
-    if (chart->rs) {
+    if (chart->rs)
         chart_id = string_dup(chart->rs->id);
-        memcpy(machine_guid, chart->rs->rrdhost->machine_guid, sizeof(machine_guid));
-    }
     spinlock_unlock(&chart->mls_spinlock);
 
     if (!chart_id) {
@@ -1284,7 +1284,7 @@ AcquiredDimension::AcquiredDimension(ml_dimension_t *dim)
     }
 
     rrd_rdlock();
-    RRDHOST *rh = rrdhost_find_by_guid(machine_guid);
+    RRDHOST *rh = rrdhost_find_by_guid(string2str(chart->machine_guid));
     if (!rh)
         acquire_failure_reason = "can't find host";
     else if (rrdhost_flag_check(rh, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED)) {

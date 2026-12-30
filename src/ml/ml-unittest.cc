@@ -2788,7 +2788,8 @@ static void ml_life_test_delete_chart(RRDHOST *host, ml_life_phase phase)
     ml_life_chart_release(c);
 }
 
-// The request of a deleted chart finds another chart with the same id: it must not train that one.
+// The request of a deleted chart must not train a new chart with the same id. (The deleted one is detached, which is what
+// refuses it here; the check of the chart found by id covers only a chart replaced during the acquire itself.)
 static void ml_life_test_replace_chart(RRDHOST *host)
 {
     fprintf(stderr, "  delete a chart and create it again while sorting...\n");
@@ -2932,6 +2933,24 @@ static void ml_life_test_restart_node_while_sorting(RRDHOST *host)
     ml_life_chart_delete(c);
 }
 
+// Archiving a node removes its ML state while a chart can still be in use: the chart is freed later.
+static void ml_life_test_chart_outlives_ml_host()
+{
+    fprintf(stderr, "  free a chart after its node lost its ML state...\n");
+    RRDHOST *host = ml_life_host_create("a11ce000-0000-4000-8000-0000000000b2", "ml-life-archived");
+    ml_life_chart c = ml_life_chart_create(host, "archived");
+
+    ml_host_stop(host);
+    ml_host_delete(host);
+    ML_LIFE_CHECK(!host->ml_host && c.st->ml_chart, "the chart has ML state, its node has none");
+    ml_life_chart_delete(c);
+    ml_life_run("free the node", [host] {
+        rrd_wrlock();
+        rrdhost_free___while_having_rrd_wrlock(host);
+        rrd_wrunlock();
+    });
+}
+
 static std::string ml_life_model_message(const char *guid, const char *chart, const char *dimension, uint32_t before)
 {
     ml_kmeans_inlined_t km = {};
@@ -3057,6 +3076,7 @@ extern "C" int ml_lifecycle_unittest(void)
     ml_life_test_delete_dimension_while_read(host);
     ml_life_test_replace_chart(host);
     ml_life_test_model_from_child(host);
+    ml_life_test_chart_outlives_ml_host();
     ml_life_test_stop_node(host);
     ml_life_test_restart_node(host);
     ml_life_test_restart_node_while_sorting(host);

@@ -339,6 +339,7 @@ void ml_chart_new(RRDSET *rs)
     ml_chart_t *chart = new ml_chart_t();
 
     chart->rs = rs;
+    chart->machine_guid = string_strdupz(rs->rrdhost->machine_guid);
     chart->refcount = 1;
     chart->mls = ml_machine_learning_stats_t();
     spinlock_init(&chart->mls_spinlock);
