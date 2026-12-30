@@ -20,7 +20,9 @@ static struct {
 struct file_owner {
     const char *id;
     const char *alias;
+    // Atomic after startup: IDs that escape to one name do not share a guard.
     bool unsafe;
+    bool pending; // the name is reserved, but nothing is saved yet
 };
 
 static void file_owner_insert(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused) {
@@ -92,7 +94,7 @@ static bool file_target(const char *id, const char *canonical, char **name, bool
 
     const DICTIONARY_ITEM *item = inventory.paths ? dictionary_get_and_acquire_item(inventory.paths, canonical) : NULL;
     if(!item && create && inventory.paths) {
-        struct file_owner claim = {.id = id};
+        struct file_owner claim = {.id = id, .pending = true};
         item = dictionary_set_and_acquire_item(inventory.paths, canonical, &claim, sizeof(claim));
         if(!item)
             return false;
@@ -103,11 +105,11 @@ static bool file_target(const char *id, const char *canonical, char **name, bool
         return true;
 
     const struct file_owner *owner = dictionary_acquired_item_value(item);
-    bool safe = !owner->unsafe && !strcmp(owner->id, id);
+    bool safe = !__atomic_load_n(&owner->unsafe, __ATOMIC_RELAXED) && !strcmp(owner->id, id);
     if(safe && owner->alias) {
         const DICTIONARY_ITEM *alias = dictionary_get_and_acquire_item(inventory.paths, owner->alias);
         const struct file_owner *other = alias ? dictionary_acquired_item_value(alias) : NULL;
-        safe = other && !other->unsafe && !strcmp(other->id, id);
+        safe = other && !__atomic_load_n(&other->unsafe, __ATOMIC_RELAXED) && !strcmp(other->id, id);
         dictionary_acquired_item_release(inventory.paths, alias);
     }
     if(safe && name)
@@ -130,7 +132,7 @@ bool dyncfg_file_present(const char *id) {
     if(!item)
         return false;
     const struct file_owner *owner = dictionary_acquired_item_value(item);
-    bool present = !strcmp(owner->id, id);
+    bool present = !__atomic_load_n(&owner->pending, __ATOMIC_RELAXED) && !strcmp(owner->id, id);
     dictionary_acquired_item_release(inventory.paths, item);
     return present;
 }
@@ -140,30 +142,6 @@ static bool file_path(char *filename, size_t size, const char *name) {
     if(len < 0 || (size_t)len >= size) {
         nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: saved configuration path is too long");
         return false;
-    }
-    return true;
-}
-
-bool dyncfg_file_delete(const char *id) {
-    CLEAN_CHAR_P *canonical = canonical_name(id);
-    CLEAN_CHAR_P *name = NULL;
-    char filename[PATH_MAX];
-    if(!file_target(id, canonical, &name, NULL) ||
-       !file_path(filename, sizeof(filename), name ? name : canonical))
-        return false;
-
-    if(inventory.paths && !name) {
-        struct stat st;
-        return lstat(filename, &st) == -1 && errno == ENOENT;
-    }
-
-    if(unlink(filename) != 0 && errno != ENOENT)
-        return false;
-
-    if(inventory.paths) {
-        if(strcmp(name, canonical))
-            dictionary_del(inventory.paths, name);
-        dictionary_del(inventory.paths, canonical);
     }
     return true;
 }
@@ -233,21 +211,37 @@ static bool write_record(FILE *fp, const char *filename, const char *id, const D
     return ok;
 }
 
-static void remove_partial(const char *filename) {
-    if(unlink(filename) != 0)
-        nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove incomplete file '%s'", filename);
+static bool remove_temporary(const char *filename) {
+    if(unlink(filename) == 0)
+        return true;
+    nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot remove temporary file '%s'", filename);
+    return false;
 }
 
-// Exclusive creation never overwrites a record the inventory does not know.
-static bool create_record(const char *filename, const char *id, const DYNCFG *df,
-                          const struct dyncfg_saved_state *state) {
-    FILE *fp = fopen(filename, "wbx");
-    if(!fp)
-        return save_error("create", filename);
-    if(write_record(fp, filename, id, df, state, NULL))
-        return true;
-    remove_partial(filename);
-    return false;
+// Never overwrite a record the inventory does not know, or a dangling symlink.
+// On failure, errno tells why.
+static bool name_is_free(const char *filename) {
+    struct stat st;
+    if(lstat(filename, &st) == 0) {
+        errno = EEXIST;
+        return false;
+    }
+    return errno == ENOENT;
+}
+
+// The name must not depend on the ID, which can use all of NAME_MAX, or
+// end in ".dyncfg", so that a scan ignores what a crash leaves behind.
+static char *temporary_name(const char *target) {
+    ND_UUID uuid;
+    char unique[UUID_COMPACT_STR_LEN], tmp[PATH_MAX];
+    uuid_generate_random(uuid.uuid);
+    uuid_unparse_lower_compact(uuid.uuid, unique);
+    int len = snprintf(tmp, sizeof(tmp), "%.*s/.dyncfg-%s", (int)(strrchr(target, '/') - target), target, unique);
+    if(len < 0 || (size_t)len >= sizeof(tmp)) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    return strdupz(tmp);
 }
 
 // Resolves symlinks, so that the link survives and its target is replaced.
@@ -269,21 +263,15 @@ static bool find_record(const char *filename, char target[PATH_MAX], struct stat
     return !error;
 }
 
-// The old record stays intact until the new one is complete.
-static bool replace_record(const char *target, const struct stat *old, const char *id, const DYNCFG *df,
-                           const struct dyncfg_saved_state *state) {
-    // The name must not depend on the ID, which can use all of NAME_MAX, or
-    // end in ".dyncfg", so that a scan ignores what a crash leaves behind.
-    char tmp[PATH_MAX];
-    int len = snprintf(tmp, sizeof(tmp), "%.*s/.dyncfg-XXXXXX", (int)(strrchr(target, '/') - target), target);
-    if(len < 0 || (size_t)len >= sizeof(tmp)) {
-        errno = ENAMETOOLONG;
-        return save_error("create a temporary file for", target);
+// A replacement stays private until it gets the access of the old record.
+static char *write_temporary(const char *target, const struct stat *old, const char *id, const DYNCFG *df,
+                             const struct dyncfg_saved_state *state) {
+    CLEAN_CHAR_P *tmp = temporary_name(target);
+    int fd = tmp ? open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : 0666) : -1;
+    if(fd == -1) {
+        save_error("create a temporary file for", target);
+        return NULL;
     }
-
-    int fd = mkstemp(tmp);
-    if(fd == -1)
-        return save_error("create a temporary file for", target);
 
     FILE *fp = fdopen(fd, "wb");
     if(!fp) {
@@ -291,23 +279,61 @@ static bool replace_record(const char *target, const struct stat *old, const cha
         close(fd);
     }
     else if(write_record(fp, target, id, df, state, old)) {
-        if(os_rename(tmp, target) == 0)
-            return true;
-        save_error("rename the new file over", target);
+        char *ret = tmp;
+        tmp = NULL;
+        return ret;
     }
-    remove_partial(tmp);
-    return false;
+    remove_temporary(tmp);
+    return NULL;
 }
 
-bool dyncfg_file_save(const char *id, DYNCFG *df) {
-    if(df->dyncfg.invalid_payload)
+// Gives a temporary file a name that must be free. rename() would replace a
+// file that appears after the check, so it is only for storage without hard
+// links. linkat() does not follow a record that is a symlink.
+static bool move_to_free_name(const char *tmp, const char *target) {
+#ifndef OS_WINDOWS
+    if(linkat(AT_FDCWD, tmp, AT_FDCWD, target, 0) == 0) {
+        remove_temporary(tmp);
+        return true;
+    }
+    if(errno == EEXIST)
         return false;
+#endif
+    return name_is_free(target) && os_rename(tmp, target) == 0;
+}
+
+// A change to a saved record in two steps. Everything likely to fail happens
+// in the first, before the record changes. The caller must then commit or abort.
+struct dyncfg_file_edit {
+    char *canonical;
+    char *name;         // the tracked name of the record, NULL when there is none
+    char *target;       // the file to replace, create or delete
+    char *tmp;          // the complete new record, or the old one moved aside
+    bool remove;
+    bool create;
+    bool claimed;
+    uint32_t saves;
+    usec_t created_ut;
+    usec_t modified_ut;
+};
+
+static void file_edit_free(struct dyncfg_file_edit *edit) {
+    freez(edit->canonical);
+    freez(edit->name);
+    freez(edit->target);
+    freez(edit->tmp);
+    freez(edit);
+}
+
+struct dyncfg_file_edit *dyncfg_file_prepare_save(const char *id, const DYNCFG *df) {
+    if(df->dyncfg.invalid_payload)
+        return NULL;
 
     CLEAN_CHAR_P *canonical = canonical_name(id);
     CLEAN_CHAR_P *name = NULL;
     bool claimed = false;
     if(!file_target(id, canonical, &name, &claimed))
-        return false;
+        return NULL;
 
     struct dyncfg_saved_state state = df->dyncfg;
     state.modified_ut = now_realtime_usec();
@@ -315,24 +341,155 @@ bool dyncfg_file_save(const char *id, DYNCFG *df) {
         state.created_ut = state.modified_ut;
     state.saves++;
 
-    char filename[PATH_MAX];
-    bool saved = false;
+    char filename[PATH_MAX], target[PATH_MAX];
+    char *tmp = NULL;
+    bool create = false;
     if(file_path(filename, sizeof(filename), name ? name : canonical)) {
-        char target[PATH_MAX];
         struct stat old;
         if(!claimed && find_record(filename, target, &old))
-            saved = replace_record(target, &old, id, df, &state);
-        else if(claimed || errno == ENOENT) // new, or removed by hand since the last save
-            saved = create_record(filename, id, df, &state);
+            tmp = write_temporary(target, &old, id, df, &state);
+        else if(claimed || errno == ENOENT) { // new, or removed by hand since the last save
+            create = true;
+            strncpyz(target, filename, sizeof(target) - 1);
+            if(name_is_free(target))
+                tmp = write_temporary(target, NULL, id, df, &state);
+            else
+                save_error("create", target);
+        }
         else
             save_error("open for writing", filename);
     }
 
-    if(saved)
-        df->dyncfg = state;
-    else if(claimed)
-        dictionary_del(inventory.paths, canonical);
-    return saved;
+    if(!tmp) {
+        if(claimed)
+            dictionary_del(inventory.paths, canonical);
+        return NULL;
+    }
+
+    struct dyncfg_file_edit *edit = callocz(1, sizeof(*edit));
+    *edit = (struct dyncfg_file_edit){
+        .canonical = canonical,
+        .target = strdupz(target),
+        .tmp = tmp,
+        .create = create,
+        .claimed = claimed,
+        .saves = state.saves,
+        .created_ut = state.created_ut,
+        .modified_ut = state.modified_ut,
+    };
+    canonical = NULL;
+    return edit;
+}
+
+// Moves the record aside. It stays in the inventory until the commit.
+struct dyncfg_file_edit *dyncfg_file_prepare_delete(const char *id) {
+    CLEAN_CHAR_P *canonical = canonical_name(id);
+    CLEAN_CHAR_P *name = NULL;
+    char filename[PATH_MAX];
+    if(!file_target(id, canonical, &name, NULL) ||
+       !file_path(filename, sizeof(filename), name ? name : canonical))
+        return NULL;
+
+    CLEAN_CHAR_P *tmp = NULL;
+    if(!name_is_free(filename)) {
+        if(inventory.paths && !name)
+            return NULL;
+        // rename() also moves directories
+        struct stat st;
+        if(lstat(filename, &st) == 0 && S_ISDIR(st.st_mode)) {
+            errno = EISDIR;
+            save_error("remove", filename);
+            return NULL;
+        }
+        tmp = temporary_name(filename);
+        if(!tmp || os_rename(filename, tmp) != 0) {
+            save_error("remove", filename);
+            return NULL;
+        }
+    }
+
+    struct dyncfg_file_edit *edit = callocz(1, sizeof(*edit));
+    *edit = (struct dyncfg_file_edit){
+        .canonical = canonical,
+        .name = name,
+        .target = strdupz(filename),
+        .tmp = tmp,
+        .remove = true,
+    };
+    canonical = name = tmp = NULL;
+    return edit;
+}
+
+// False when a save did not reach the record, or when a deletion left a copy
+// of the record behind. The deletion itself holds: a scan ignores the copy.
+bool dyncfg_file_commit(struct dyncfg_file_edit *edit, DYNCFG *df) {
+    bool ok = true;
+    if(edit->remove) {
+        if(edit->tmp)
+            ok = remove_temporary(edit->tmp);
+        if(inventory.paths && edit->name) {
+            if(strcmp(edit->name, edit->canonical))
+                dictionary_del(inventory.paths, edit->name);
+            dictionary_del(inventory.paths, edit->canonical);
+        }
+    }
+    else {
+        if(edit->create) {
+            if(!move_to_free_name(edit->tmp, edit->target))
+                ok = save_error("create", edit->target);
+        }
+        else if(os_rename(edit->tmp, edit->target) != 0)
+            ok = save_error("rename the new file over", edit->target);
+
+        if(ok) {
+            df->dyncfg.saves = edit->saves;
+            df->dyncfg.created_ut = edit->created_ut;
+            df->dyncfg.modified_ut = edit->modified_ut;
+            struct file_owner *owner = edit->claimed ? dictionary_get(inventory.paths, edit->canonical) : NULL;
+            if(owner)
+                __atomic_store_n(&owner->pending, false, __ATOMIC_RELAXED);
+        }
+        else {
+            remove_temporary(edit->tmp);
+            if(edit->claimed)
+                dictionary_del(inventory.paths, edit->canonical);
+        }
+    }
+    file_edit_free(edit);
+    return ok;
+}
+
+static void inventory_block(const char *name) {
+    struct file_owner *owner = inventory.paths && name ? dictionary_get(inventory.paths, name) : NULL;
+    if(owner)
+        __atomic_store_n(&owner->unsafe, true, __ATOMIC_RELAXED);
+}
+
+// False when a record that was moved aside could not be put back. What is now
+// under its name is not ours, so block changes until the next scan.
+bool dyncfg_file_abort(struct dyncfg_file_edit *edit) {
+    bool ok = true;
+    if(edit->remove) {
+        if(edit->tmp && !move_to_free_name(edit->tmp, edit->target)) {
+            nd_log(NDLS_DAEMON, NDLP_ERR, "DYNCFG: cannot restore '%s', its content is in '%s'",
+                   edit->target, edit->tmp);
+            inventory_block(edit->name);
+            inventory_block(edit->canonical);
+            ok = false;
+        }
+    }
+    else {
+        remove_temporary(edit->tmp);
+        if(edit->claimed)
+            dictionary_del(inventory.paths, edit->canonical);
+    }
+    file_edit_free(edit);
+    return ok;
+}
+
+bool dyncfg_file_save(const char *id, DYNCFG *df) {
+    struct dyncfg_file_edit *edit = dyncfg_file_prepare_save(id, df);
+    return edit && dyncfg_file_commit(edit, df);
 }
 
 bool dyncfg_file_read_payload(FILE *fp, BUFFER *payload, size_t expected_size) {

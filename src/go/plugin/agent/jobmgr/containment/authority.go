@@ -6,9 +6,11 @@
 package containment
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +22,10 @@ const (
 	DefaultFuse                     = jobmgr.DefaultProcessAttemptFuse
 	DefaultSupersessionGrace        = 2 * time.Second
 	MaximumDiagnosticIdentitySample = 8
+
+	// ShutdownGrace is how long attempts may keep running after the process begins to stop before they are reported
+	// as retained. Netdata gives a plugin 3 seconds to exit before it terminates it, so a later report could be lost.
+	ShutdownGrace = 2 * time.Second
 )
 
 type identityKey struct {
@@ -72,6 +78,8 @@ type Authority struct {
 	census         Census
 	retiredThrough uint64
 	stopping       bool
+	retainedTimer  *time.Timer // set at shutdown if attempts are active
+	retainedLogged bool
 	drained        chan struct{}
 }
 
@@ -344,7 +352,8 @@ func (at *attempt) cutDiagnosticLevel(cause, fenceErr error) jobmgr.DiagnosticLe
 	if fenceErr != nil {
 		return jobmgr.DiagnosticError
 	}
-	if errors.Is(cause, jobmgr.ErrProcessAttemptRetired) {
+	// The end of a run or of the process cuts every attempt. It is how a worker learns that it must stop.
+	if errors.Is(cause, jobmgr.ErrProcessAttemptRetired) || errors.Is(cause, jobmgr.ErrProcessAttemptStopped) {
 		return jobmgr.DiagnosticInfo
 	}
 	// A caller that stops waiting says nothing about the worker. A stop grace reports the worker that does not stop.
@@ -415,6 +424,7 @@ func (a *Authority) finish(attempt *attempt, result error) {
 	a.census.Active--
 	close(attempt.released)
 	if a.stopping && a.census.Active == 0 {
+		a.retainedTimer.Stop()
 		close(a.drained)
 	}
 	identity := attempt.identity
@@ -601,66 +611,73 @@ func (a *Authority) CutTarget(target uint64) int {
 	return cut
 }
 
-// BeginShutdown rejects new work, cancels every live identity, and emits a
-// bounded retained sample. Shutdown performs the bounded wait.
+// BeginShutdown rejects new work and cancels every live identity. Attempts that
+// outlive ShutdownGrace are reported. Shutdown performs the bounded wait.
 func (a *Authority) BeginShutdown() {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
-	first := !a.stopping
-	if first {
-		a.stopping = true
-		if a.census.Active == 0 {
-			close(a.drained)
-		}
-	}
-	attempts := make([]*attempt, 0, len(a.attempts))
-	for _, attempt := range a.attempts {
-		attempts = append(attempts, attempt)
-	}
-	total := a.census.Active
-	a.mu.Unlock()
-
-	if !first {
+	if a.stopping {
+		a.mu.Unlock()
 		return
 	}
-	sort.Slice(attempts, func(left, right int) bool {
-		lhs, rhs := attempts[left].identity, attempts[right].identity
-		if lhs.Namespace != rhs.Namespace {
-			return lhs.Namespace < rhs.Namespace
-		}
-		if lhs.Resource != rhs.Resource {
-			return lhs.Resource < rhs.Resource
-		}
-		return lhs.Key < rhs.Key
-	})
+	a.stopping = true
+	if a.census.Active == 0 {
+		close(a.drained)
+	} else {
+		a.retainedTimer = time.AfterFunc(ShutdownGrace, a.reportRetained)
+	}
+	attempts := a.sortedAttemptsLocked()
+	a.mu.Unlock()
+
 	for _, attempt := range attempts {
 		attempt.Cut(jobmgr.ErrProcessAttemptStopped)
 	}
-	if total > 0 {
+}
+
+// reportRetained logs, once, a bounded sample of the attempts that are still
+// running when the shutdown grace or the shutdown budget has passed.
+func (a *Authority) reportRetained() {
+	a.mu.Lock()
+	if a.retainedLogged || a.census.Active == 0 {
+		a.mu.Unlock()
+		return
+	}
+	a.retainedLogged = true
+	attempts := a.sortedAttemptsLocked()
+	a.mu.Unlock()
+
+	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		Level: jobmgr.DiagnosticError,
+		Name:  "job manager process retained attempts",
+		State: "stopping",
+		Count: len(attempts),
+	})
+	for _, attempt := range attempts[:min(len(attempts), MaximumDiagnosticIdentitySample)] {
 		jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
-			Level: jobmgr.DiagnosticError,
-			Name:  "job manager process retained attempts",
-			State: "stopping",
-			Count: total,
+			Level:      jobmgr.DiagnosticError,
+			Name:       "job manager process retained attempt",
+			Resource:   attempt.identity.Resource,
+			State:      attempt.identity.Namespace.String(),
+			Generation: attempt.target,
+			Age:        time.Since(attempt.started),
 		})
-		limit := min(len(attempts), MaximumDiagnosticIdentitySample)
-		for _, attempt := range attempts[:limit] {
-			jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
-				Level:      jobmgr.DiagnosticWarning,
-				Name:       "job manager process retained attempt",
-				Resource:   attempt.identity.Resource,
-				State:      attempt.identity.Namespace.String(),
-				Generation: attempt.target,
-				Age:        time.Since(attempt.started),
-			})
-		}
 	}
 }
 
-// Shutdown rejects new work, cancels every live identity, emits a bounded
-// retained sample, and waits only the caller's existing shutdown budget.
+func (a *Authority) sortedAttemptsLocked() []*attempt {
+	return slices.SortedFunc(maps.Values(a.attempts), func(left, right *attempt) int {
+		return cmp.Or(
+			cmp.Compare(left.identity.Namespace, right.identity.Namespace),
+			cmp.Compare(left.identity.Resource, right.identity.Resource),
+			cmp.Compare(left.identity.Key, right.identity.Key),
+		)
+	})
+}
+
+// Shutdown rejects new work, cancels every live identity, and waits only the
+// caller's existing shutdown budget. It reports what is still running after that.
 func (a *Authority) Shutdown(ctx context.Context) error {
 	if a == nil || ctx == nil {
 		return errors.New("jobmgr containment: invalid authority shutdown")
@@ -673,6 +690,7 @@ func (a *Authority) Shutdown(ctx context.Context) error {
 	case <-drained:
 		return nil
 	case <-ctx.Done():
+		a.reportRetained()
 		return ctx.Err()
 	}
 }

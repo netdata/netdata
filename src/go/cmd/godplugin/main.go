@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/user"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
@@ -30,13 +29,6 @@ import (
 	"go.uber.org/automaxprocs/maxprocs"
 	"golang.org/x/net/http/httpproxy"
 )
-
-func init() {
-	// https://github.com/netdata/netdata/issues/8949#issuecomment-638294959
-	if v := os.Getenv("TZ"); strings.HasPrefix(v, ":") {
-		_ = os.Unsetenv("TZ")
-	}
-}
 
 func main() {
 	_, _ = maxprocs.Set(maxprocs.Logger(func(s string, args ...any) {}))

@@ -3,10 +3,12 @@
 package mssql
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +45,8 @@ func TestSessionRecorder(t *testing.T) {
 		reads []func(context.Context) (string, error)
 	}
 	tests := map[string]struct {
-		runs []run
+		distance time.Duration // between samples, sampleEvery when it is not set
+		runs     []run
 		// want has the stored rows without the gap at the start of the stream. Times are seconds since the first sample.
 		want []string
 	}{
@@ -54,6 +57,11 @@ func TestSessionRecorder(t *testing.T) {
 		"one missed sample": {
 			runs: []run{{reads: slices.Concat(repeat(1, good("a")), repeat(1, hung), repeat(1, good("a")))}},
 			want: []string{"sample 0 for 10", "failed 10: SQL Server did not answer in time", "sample 20 for 20"},
+		},
+		"one missed sample at the longest distances": {
+			distance: sampleEvery + maxSampleShift,
+			runs:     []run{{reads: slices.Concat(repeat(1, good("a")), repeat(1, hung), repeat(1, good("a")))}},
+			want:     []string{"sample 0 for 10", "failed 12: SQL Server did not answer in time", "sample 24 for 24"},
 		},
 		"an outage": {
 			runs: []run{{reads: slices.Concat(
@@ -120,10 +128,11 @@ func TestSessionRecorder(t *testing.T) {
 						done:  cancel,
 					}
 					recorder := &sessionRecorder{
-						Logger:  logger.New(),
-						sampler: sampler,
-						stream:  stream,
-						maxAge:  maxAge,
+						Logger:   logger.New(),
+						sampler:  sampler,
+						distance: exactly(cmp.Or(test.distance, sampleEvery)),
+						stream:   stream,
+						maxAge:   maxAge,
 						fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 							<-ctx.Done()
 							return nil, ctx.Err()
@@ -151,7 +160,117 @@ func TestSessionRecorder(t *testing.T) {
 	}
 }
 
+// A short job that starts every minute counts as often as it runs. At exact distances its total would be zero or twice
+// too high, however long the history is.
+func TestSessionRecorder_SampleDistance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := &sampleList{
+			Recorder: recordHistory(t),
+		}
+		recorder := &sessionRecorder{
+			Logger:   logger.New(),
+			sampler:  sampleIdleServer(nil),
+			distance: sampleDistance,
+			stream:   stream,
+			maxAge:   time.Hour,
+			fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		const minutes, jobTakes = 120, 5 * time.Second
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), minutes*time.Minute)
+		defer cancel()
+		recorder.run(ctx)
+		synctest.Wait()
+		require.NotEmpty(t, stream.samples)
+
+		var recorded, job time.Duration
+		last, samples := start, stream.samples[1:] // the first one starts the history
+		for _, sample := range samples {
+			distance := sample.Time.Sub(last)
+			last = sample.Time
+			assert.InDelta(t, sampleEvery, distance, float64(maxSampleShift+time.Millisecond))
+			assert.InDelta(t, distance, sample.Interval, float64(time.Millisecond), "the time that it stands for")
+			recorded += sample.Interval
+			// Samples every 10 seconds from the start would never meet it.
+			if at := sample.Time.Sub(start.Add(3*time.Second)) % time.Minute; at < jobTakes {
+				job += sample.Interval
+			}
+		}
+		assert.InDelta(t, last.Sub(start), recorded, float64(len(samples))*float64(time.Millisecond), "no time is lost")
+		// The limits are more than six standard deviations away, so chance does not fail the test.
+		assert.InDelta(
+			t,
+			sampleEvery,
+			recorded/time.Duration(len(samples)),
+			float64(300*time.Millisecond),
+			"on average",
+		)
+		assert.InDelta(t, minutes*jobTakes, job, float64(400*time.Second), "total time of the job")
+	})
+}
+
+// The next sample can still be on its way, also when the last one failed.
+func TestSessionRecorder_WindowUntilNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := recordHistory(t)
+		reads := 0
+		sampler := sampleIdleServer(func() error {
+			reads++
+			switch reads {
+			case 4:
+				return errors.New("dial tcp")
+			case 5:
+				time.Sleep(sampleTimeout - time.Millisecond)
+			}
+			return nil
+		})
+		recorder := &sessionRecorder{
+			Logger:   logger.New(),
+			sampler:  sampler,
+			distance: exactly(sampleEvery + maxSampleShift),
+			stream:   stream,
+			maxAge:   time.Hour,
+			fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		}
+		start := time.Now()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go recorder.run(ctx)
+		last := 2 * (sampleEvery + maxSampleShift) // before the one that fails
+		for _, at := range []time.Duration{
+			last + maxSampleInterval + sampleTimeout - 2*time.Millisecond, // the next one is about to come
+			last + maxSampleInterval + sampleTimeout,
+		} {
+			time.Sleep(at - time.Since(start))
+			window, err := stream.Window(t.Context(), start, time.Now())
+			require.NoError(t, err)
+			assert.Empty(t, window.Unsampled, at)
+		}
+		assert.Equal(t, 5, reads)
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestSessionRecorder_FillsGaps(t *testing.T) {
+	// The samples and the reports find the same blocker.
+	login := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	blocker := sessionhistory.Session{
+		ID:              51,
+		Role:            sessionhistory.RoleRootBlocker,
+		Head:            sessionhistory.HeadSession,
+		RootBlocker:     sessionhistory.RootBlockerSelf,
+		TransactionID:   7,
+		BlockedSessions: 1,
+	}
+	sampledBlocker := blocker
+	sampledBlocker.LoginTime = login
 	type fill = func(context.Context, []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error)
 	reports := func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 		fills := make([]mssqlfunc.GapFill, len(gaps))
@@ -166,6 +285,10 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					Time:       at,
 					ServerTime: at,
 					Interval:   7 * time.Second,
+					Server:     gap.Server,
+				},
+				Sessions: []sessionhistory.Session{
+					blocker,
 				},
 			}}
 		}
@@ -278,7 +401,7 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					Interval:   sampleEvery,
 					Server:     server,
 					ServerTime: ago(3600),
-				}, nil))
+				}, []sessionhistory.Session{sampledBlocker}))
 				require.NoError(t, stream.Flush(t.Context()))
 
 				var began []time.Duration
@@ -297,8 +420,9 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 							}, nil, nil
 						},
 					),
-					stream: stream,
-					maxAge: 30 * 24 * time.Hour,
+					distance: exactly(sampleEvery),
+					stream:   stream,
+					maxAge:   30 * 24 * time.Hour,
 					fill: func(ctx context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 						began = append(began, time.Since(start))
 						next := test.fills[0]
@@ -322,12 +446,27 @@ func TestSessionRecorder_FillsGaps(t *testing.T) {
 					assert.Equal(t, test.want, got)
 				}
 				assert.Equal(t, test.wantAt, began)
+				for top, err := range stream.Heads(t.Context(), ago(4500)) {
+					require.NoError(t, err)
+					assert.Equal(t, sampledBlocker.BlockerID(), top.BlockerID())
+				}
 				open, err := stream.OpenGaps(t.Context(), time.Time{})
 				require.NoError(t, err)
 				assert.Len(t, open, map[bool]int{true: 2}[test.want == nil])
 			})
 		})
 	}
+}
+
+// sampleList keeps the samples in memory, because a test with hundreds of them would take seconds to store them.
+type sampleList struct {
+	*sessionhistory.Recorder
+	samples []sessionhistory.Sample
+}
+
+func (l *sampleList) AddSample(_ context.Context, sample sessionhistory.Sample, _ []sessionhistory.Session) error {
+	l.samples = append(l.samples, sample)
+	return nil
 }
 
 // brokenStream is a history that cannot be written for some time.
@@ -422,8 +561,9 @@ func TestSessionRecorder_HistoryNotWritable(t *testing.T) {
 		start := time.Now()
 		var began []time.Duration
 		recorder := &sessionRecorder{
-			Logger:  logger.New(),
-			sampler: sampleIdleServer(nil),
+			Logger:   logger.New(),
+			sampler:  sampleIdleServer(nil),
+			distance: exactly(sampleEvery),
 			stream: &brokenStream{
 				Recorder: stream,
 				broken: func() bool {
@@ -540,8 +680,9 @@ func TestSessionRecorder_DamagedJournal(t *testing.T) {
 						}
 						return nil
 					}),
-					stream: journal,
-					maxAge: time.Hour,
+					distance: exactly(sampleEvery),
+					stream:   journal,
+					maxAge:   time.Hour,
 					fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 						if len(filled) > 0 {
 							time.Sleep(test.fillTakes)
@@ -594,7 +735,8 @@ func TestSessionRecorder_GapOfFailedWrite(t *testing.T) {
 		start := time.Now()
 		var filled []string
 		recorder := &sessionRecorder{
-			Logger: logger.New(),
+			Logger:   logger.New(),
+			distance: exactly(sampleEvery),
 			sampler: sampleIdleServer(func() error {
 				if elapsed := time.Since(start); elapsed > 5*time.Second && elapsed < 35*time.Second {
 					return errors.New("dial tcp")
@@ -675,6 +817,52 @@ func TestSessionRecorder_FillNotStored(t *testing.T) {
 	})
 }
 
+type unreadableHeads struct{ sessionStream }
+
+func (unreadableHeads) Heads(context.Context, time.Time) iter.Seq2[sessionhistory.StoredSession, error] {
+	return func(yield func(sessionhistory.StoredSession, error) bool) {
+		yield(sessionhistory.StoredSession{}, errors.New("input/output error"))
+	}
+}
+
+// Without the blockers of the samples, the reports would show them as others. So the gap waits for the next read.
+func TestSessionRecorder_BlockersNotRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := recordHistory(t)
+		from := time.Now().Add(-10 * time.Minute)
+		gap := sessionhistory.Gap{
+			From:       from,
+			To:         from.Add(time.Minute),
+			ServerFrom: from,
+			ServerTo:   from.Add(time.Minute),
+			Time:       from.Add(time.Minute),
+			Result:     sessionhistory.GapOpen,
+		}
+		require.NoError(t, stream.AddGap(t.Context(), gap))
+		r := sessionRecorder{
+			Logger:  logger.New(),
+			stream:  unreadableHeads{stream},
+			maxAge:  time.Hour,
+			resumed: true,
+			last: &sessionhistory.Sample{
+				Time: time.Now(),
+			},
+			gaps: []sessionhistory.Gap{gap},
+			fill: func(_ context.Context, gaps []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
+				fill := gaps[0].NotFilled("test")
+				fill.Samples = make([]mssqlfunc.ReportSample, 1)
+				return []mssqlfunc.GapFill{fill}, nil
+			},
+		}
+		require.NoError(t, stream.Flush(t.Context()))
+		r.startFill(t.Context())
+		require.NotNil(t, r.filling)
+		r.finishFill(t.Context(), <-r.filling)
+		assert.Len(t, r.gaps, 1)
+		assert.Equal(t, time.Minute, time.Until(r.nextFill))
+	})
+}
+
 // Only the threshold before and after a gap tells whether SQL Server reported during it.
 func TestSessionRecorder_GapThreshold(t *testing.T) {
 	known := func(d time.Duration) sessionhistory.Threshold {
@@ -711,6 +899,9 @@ func TestSessionRecorder_GapThreshold(t *testing.T) {
 		})
 	}
 }
+
+// exactly is a distance between samples that never changes, so that a test knows their times.
+func exactly(d time.Duration) func() time.Duration { return func() time.Duration { return d } }
 
 type samplerFunc func(context.Context) (sessionhistory.Sample, []sessionhistory.Session, error)
 
@@ -976,9 +1167,10 @@ func TestSessionRecorder_RetryPerGap(t *testing.T) {
 		start := time.Now()
 		attempts := make(map[int][]time.Duration)
 		r := sessionRecorder{
-			Logger: logger.New(),
-			stream: stream,
-			maxAge: time.Hour,
+			Logger:   logger.New(),
+			distance: exactly(sampleEvery),
+			stream:   stream,
+			maxAge:   time.Hour,
 			sampler: sampleIdleServer(func() error {
 				if elapsed := time.Since(start); elapsed >= 8*time.Minute && elapsed < 9*time.Minute {
 					return errors.New("outage")
@@ -1014,8 +1206,8 @@ func TestSessionRecorder_FailedIsolatedRead(t *testing.T) {
 		now := time.Now()
 		db, mock := newMockDB(t)
 		start := now.Add(-time.Hour)
-		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 8)).
-			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0))
+		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(sqlmock.NewRows(make([]string, 9)).
+			AddRow(now, "sql", start, "16.0.1.1", 3, 10, 0, 0, 0))
 		mock.ExpectQuery("sys.server_event_sessions").WillReturnRows(sqlmock.NewRows(make([]string, 9)).
 			AddRow(start, 5000, "events.xel", true, false, start, 0, "events_0_134000000000000000.xel", "blocked"))
 		// The batch times out, then the oldest gap times out on its own.
@@ -1120,10 +1312,11 @@ func TestSessionRecorder_CancelDuringRead(t *testing.T) {
 				started, resume := make(chan struct{}), make(chan struct{})
 				defer close(resume)
 				r := sessionRecorder{
-					Logger:  logger.New(),
-					stream:  stream,
-					maxAge:  time.Hour,
-					sampler: sampleIdleServer(nil),
+					Logger:   logger.New(),
+					distance: exactly(sampleEvery),
+					stream:   stream,
+					maxAge:   time.Hour,
+					sampler:  sampleIdleServer(nil),
 					fill: func(ctx context.Context, _ []mssqlfunc.ReportGap) ([]mssqlfunc.GapFill, error) {
 						close(started)
 						<-resume

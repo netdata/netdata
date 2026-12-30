@@ -875,6 +875,13 @@ static inline usec_t facets_histogram_slot_baseline_ut(FACETS *facets, usec_t ut
     return ut - delta_ut;
 }
 
+static inline uint64_t facets_u64_saturating_add(uint64_t current, uint64_t add) {
+    if(unlikely(add > UINT64_MAX - current))
+        return UINT64_MAX;
+
+    return current + add;
+}
+
 void facets_set_timeframe_and_histogram_by_id(FACETS *facets, const char *key_id, usec_t after_ut, usec_t before_ut) {
     if(after_ut > before_ut) {
         usec_t t = after_ut;
@@ -899,7 +906,8 @@ void facets_set_timeframe_and_histogram_by_id(FACETS *facets, const char *key_id
 
     facets->histogram.slot_width_ut = calculate_histogram_bar_width(after_ut, before_ut);
     facets->histogram.after_ut = facets_histogram_slot_baseline_ut(facets, after_ut);
-    facets->histogram.before_ut = facets_histogram_slot_baseline_ut(facets, before_ut) + facets->histogram.slot_width_ut;
+    facets->histogram.before_ut = facets_u64_saturating_add(
+        facets_histogram_slot_baseline_ut(facets, before_ut), facets->histogram.slot_width_ut);
     facets->histogram.slots = (facets->histogram.before_ut - facets->histogram.after_ut) / facets->histogram.slot_width_ut + 1;
 
     internal_fatal(after_ut < facets->histogram.after_ut, "histogram after_ut is not less or equal to wanted after_ut");
@@ -918,26 +926,18 @@ void facets_set_timeframe_and_histogram_by_name(FACETS *facets, const char *key_
     facets_set_timeframe_and_histogram_by_id(facets, hash_str, after_ut, before_ut);
 }
 
-static inline uint64_t facets_u64_saturating_add(uint64_t current, uint64_t add) {
-    if(unlikely(add > UINT64_MAX - current))
-        return UINT64_MAX;
-
-    return current + add;
-}
-
 static inline uint32_t facets_histogram_slot_at_time_ut(FACETS *facets, usec_t usec, FACET_VALUE *v) {
     if(unlikely(!v->histogram))
         v->histogram = callocz(facets->histogram.slots, sizeof(*v->histogram));
 
-    usec_t base_ut = facets_histogram_slot_baseline_ut(facets, usec);
+    if(unlikely(usec < facets->histogram.after_ut))
+        usec = facets->histogram.after_ut;
 
-    if(unlikely(base_ut < facets->histogram.after_ut))
-        base_ut = facets->histogram.after_ut;
+    if(unlikely(usec > facets->histogram.before_ut))
+        usec = facets->histogram.before_ut;
 
-    if(unlikely(base_ut > facets->histogram.before_ut))
-        base_ut = facets->histogram.before_ut;
-
-    uint32_t slot = (base_ut - facets->histogram.after_ut) / facets->histogram.slot_width_ut;
+    // slots start at after_ut, which is not a multiple of slot_width_ut when the number of slots is capped
+    uint32_t slot = (usec - facets->histogram.after_ut) / facets->histogram.slot_width_ut;
 
     if(unlikely(slot >= facets->histogram.slots))
         slot = facets->histogram.slots - 1;
@@ -1048,7 +1048,7 @@ void facets_update_estimations(FACETS *facets, usec_t from_ut, usec_t to_ut, siz
     size_t slot = facets_histogram_slot_at_time_ut(facets, from_ut, v);
     for(; slot < facets->histogram.slots ;slot++) {
         usec_t slot_start_ut = facets->histogram.after_ut + slot * facets->histogram.slot_width_ut;
-        usec_t slot_end_ut = slot_start_ut + facets->histogram.slot_width_ut;
+        usec_t slot_end_ut = facets_u64_saturating_add(slot_start_ut, facets->histogram.slot_width_ut);
 
         if(slot_start_ut > to_ut)
             break;

@@ -7,6 +7,7 @@
 #include "stream-thread.h"
 #include "stream-parents.h"
 #include "stream-circular-buffer.h"
+#include "nrpc/nrpc-lifetime.h"
 
 static inline bool stream_sender_parse_replay_endpoint(const char *value, time_t *endpoint) {
     if(!value || !endpoint || value[0] < '0' || value[0] > '9')
@@ -91,6 +92,7 @@ struct sender_state {
     WAITQ waitq;
     ND_SOCK sock;
     RRDHOST *host;
+    struct stream_function_replies *function_replies; // the function calls of the parent reply through this
 
     time_t last_state_since_t;                  // the timestamp of the last state (online/offline) change
     STREAM_CIRCULAR_BUFFER *scb;                // sender buffer
@@ -180,6 +182,20 @@ struct sender_state {
 #define stream_sender_pending_replication_requests_zero(sender) __atomic_store_n(&((sender)->replication.atomic.pending_requests), 0, __ATOMIC_RELAXED)
 
 void stream_sender_add_to_connector_queue(RRDHOST *host);
+
+// The functions the parent calls are asynchronous, and a call may complete after its host and sender are gone:
+// the calls to a vnode are owned by its plugin, which outlives the vnode. So a pending call never holds the
+// sender. It holds an entry ref to this object, and uses the sender only under a dispatcher ref.
+struct stream_function_replies {
+    NRPC_LIFETIME lifetime;
+    struct sender_state *sender; // valid only while holding a dispatcher ref
+};
+
+struct stream_function_replies *stream_function_replies_create(struct sender_state *s);
+
+// Waits for the replies being sent now; the later ones are dropped. The sender must be stopped, so that no new
+// calls start. The caller may hold the rrd lock: sending a reply does not take it.
+void stream_function_replies_retire(struct stream_function_replies *fr);
 
 void stream_sender_execute_commands_cleanup(struct sender_state *s);
 bool stream_sender_execute_commands(struct sender_state *s);

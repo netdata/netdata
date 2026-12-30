@@ -118,7 +118,7 @@
         "match": {
           "ui:widget": "textarea",
           "ui:placeholder": "{{ eq .Comm \"nginx\" }}",
-          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.Protocol` | TCP, TCP6, UDP, UDP6 |\n| `.IPAddress` | IP address |\n| `.Port` | Port number |\n| `.Address` | IP:Port combined |\n| `.Comm` | Process name |\n| `.Cmdline` | Full command line |\n| `.TUID` | Unique target ID (`protocol_port_hash`) |\n\n**Functions:** eq, ne, glob, regexp, and, or, not"
+          "ui:help": "| Field | Description |\n|-------|-------------|\n| `.Protocol` | TCP, TCP6, UDP, UDP6 |\n| `.IPAddress` | IP address |\n| `.Port` | Port number |\n| `.Address` | IP:Port combined |\n| `.Comm` | Process name |\n| `.Cmdline` | Full command line |\n| `.TUID` | Unique target ID (`protocol_port_hash`) |\n\n**Functions:** eq, ne, glob, match, and, or, not\n\n**Examples:**\n\n- `{{ glob .Cmdline \"*tomcat*\" \"*jetty*\" }}`: any of the glob patterns\n- `{{ match \"re\" .Comm \"^(nginx|httpd)$\" }}`: a regular expression\n- `{{ eq .Port \"80\" \"8080\" }}`: any of the ports, always in quotes"
         },
         "config_template": {
           "ui:widget": "textarea",

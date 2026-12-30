@@ -2,7 +2,7 @@
 
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Next unused error code: I0019
+# Next unused error code: I0021
 
 export PATH="${PATH}:/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin"
 uniquepath() {
@@ -238,6 +238,9 @@ USAGE: ${PROGRAM} [options]
   --disable-plugin-wmi       Explicitly disable the remote Windows WMI plugin.
   --enable-plugin-ipmi       Enable the Go IPMI plugin (Linux). Default: enabled on Linux.
   --disable-plugin-ipmi      Explicitly disable the Go IPMI plugin.
+  --enable-plugin-java       Build experimental live Java monitoring (Linux x86-64 glibc). Default: disabled.
+                             Installation does not grant permission to instrument JVMs.
+  --disable-plugin-java      Skip building the Java monitoring plugin.
   --enable-exporting-prometheus-remote-write Enable Prometheus remote write exporting connector. Default: enable it
                              when libprotobuf and libsnappy are available.
   --disable-exporting-prometheus-remote-write Explicitly disable Prometheus remote write exporting connector.
@@ -286,6 +289,7 @@ ENABLE_WMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_WMI=1
 ENABLE_IPMI=0
 [ "$(uname -s)" = "Linux" ] && ENABLE_IPMI=1
+ENABLE_JAVA=0
 ENABLE_DEM=0
 [ "$(uname -s)" = Linux ] && ENABLE_DEM=1
 FORCE_LEGACY_CXX=0
@@ -327,6 +331,7 @@ while [ -n "${1}" ]; do
       ENABLE_HA=0
       ENABLE_WMI=0
       ENABLE_IPMI=0
+      ENABLE_JAVA=0
       ENABLE_DEM=0
       ;;
     "--enable-plugin-python") ENABLE_PYTHON=1 ;;
@@ -358,6 +363,8 @@ while [ -n "${1}" ]; do
     "--disable-plugin-wmi") ENABLE_WMI=0 ;;
     "--enable-plugin-ipmi") ENABLE_IPMI=1 ;;
     "--disable-plugin-ipmi") ENABLE_IPMI=0 ;;
+    "--enable-plugin-java") ENABLE_JAVA=1 ;;
+    "--disable-plugin-java") ENABLE_JAVA=0 ;;
     "--enable-exporting-kinesis" | "--enable-backend-kinesis" | "--disable-exporting-kinesis" | "--disable-backend-kinesis")
       warning "The AWS Kinesis exporting connector has been removed. Ignoring ${1}."
       ;;
@@ -612,7 +619,7 @@ trap build_error EXIT
 # -----------------------------------------------------------------------------
 # If we’re building any Go-based component, ensure a working Go toolchain exists.
 NEED_GO_TOOLCHAIN=0
-if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
+if [ "${ENABLE_GO}" -eq 1 ] || [ "${ENABLE_IBM}" -eq 1 ] || [ "${ENABLE_SCRIPTS}" -eq 1 ] || [ "${ENABLE_STATSD}" -eq 1 ] || [ "${ENABLE_HA}" -eq 1 ] || [ "${ENABLE_WMI}" -eq 1 ] || [ "${ENABLE_IPMI}" -eq 1 ] || [ "${ENABLE_JAVA}" -eq 1 ] || [ "${ENABLE_DEM}" -eq 1 ] || [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
   NEED_GO_TOOLCHAIN=1
 fi
 
@@ -627,6 +634,10 @@ if [ "${NEED_GO_TOOLCHAIN}" -eq 1 ]; then
 
   progress "Checking for a usable Go toolchain and attempting to install one to /usr/local/go if needed."
   if ! ensure_go_toolchain; then
+    if [ "${ENABLE_JAVA}" -eq 1 ]; then
+      trap - EXIT
+      fatal "The explicitly enabled java.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0019
+    fi
     if [ "${ENABLE_EBPF_DEV}" -eq 1 ]; then
       trap - EXIT
       fatal "The explicitly enabled ebpf-dev.plugin requires Go ${GOLANG_MIN_VERSION}: ${GOLANG_FAILURE_REASON}." I0016
@@ -892,6 +903,23 @@ if ! cmake_install "${NETDATA_BUILD_DIR}"; then
 fi
 
 # -----------------------------------------------------------------------------
+# CMake leaves the files of an earlier build with java.plugin. The plugin cannot work with an Agent without it. An
+# earlier run can have been interrupted at any point.
+java_bundle="${DESTDIR:-}${NETDATA_PREFIX}/usr/share/netdata/java"
+if [ "${ENABLE_JAVA}" -eq 0 ]; then
+  if [ -x "${java_bundle}/remove.sh" ]; then
+    progress "Remove java.plugin"
+    run "${java_bundle}/remove.sh" || fatal "Failed to remove java.plugin." I0020
+  fi
+  for java_file in usr/libexec/netdata/plugins.d/java.plugin usr/libexec/netdata/plugins.d/nd-java-monitor \
+    usr/lib/netdata/conf.d/java.conf usr/lib/netdata/conf.d/java; do
+    if [ -e "${DESTDIR:-}${NETDATA_PREFIX}/${java_file}" ]; then
+      run rm -rf "${DESTDIR:-}${NETDATA_PREFIX}/${java_file}"
+    fi
+  done
+fi
+
+# -----------------------------------------------------------------------------
 progress "Creating standard user and groups for netdata"
 
 NETDATA_ADDED_TO_GROUPS=""
@@ -1001,6 +1029,16 @@ if [ "$(id -u)" -eq 0 ]; then
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*plugin -exec chown :${NETDATA_GROUP} {} \;
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*plugin -exec chmod 0750 {} \;
   run find "${NETDATA_PREFIX}/usr/libexec/netdata" -type f -a -name \*.sh -exec chmod 0755 {} \;
+
+  if [ "${ENABLE_JAVA}" -eq 1 ]; then
+    # The helper re-executes itself after dropping to the application UID.
+    run chmod 0755 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/nd-java-monitor" || exit 1
+    # The receiver uses a port that ordinary accounts cannot open. The plugin raises
+    # the capability itself, so it also starts where the capability is not allowed.
+    if ! run setcap cap_net_bind_service=p "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/java.plugin"; then
+      warning "Could not grant java.plugin permission to bind its reserved port, so it cannot monitor Java applications."
+    fi
+  fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" ]; then
     run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/apps-jvm-reader" || exit 1

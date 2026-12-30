@@ -50,6 +50,7 @@ type JobV2Config struct {
 	Publication             *hostoutput.Publisher
 	FunctionOnly            bool
 	StoreFirst              bool
+	UseTickTime             bool // stamp completed intervals at the whole second of the tick
 	RuntimeService          runtimecomp.Service
 	LifecycleErrorSanitizer func(error) error
 }
@@ -75,6 +76,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		isStock:                 cfg.IsStock,
 		functionOnly:            cfg.FunctionOnly,
 		storeFirst:              cfg.StoreFirst,
+		useTickTime:             cfg.UseTickTime,
 		module:                  cfg.Module,
 		labels:                  cloneLabels(cfg.Labels),
 		out:                     cfg.Out,
@@ -124,6 +126,7 @@ type JobV2 struct {
 	isStock         bool
 	functionOnly    bool
 	storeFirst      bool
+	useTickTime     bool
 	labels          map[string]string
 
 	*logger.Logger
@@ -357,13 +360,13 @@ func (j *JobV2) autoDetection(ctx context.Context) (err error) {
 			j.disableAutoDetection()
 		}
 		err = sanitizeLifecycleError(j.lifecycleErrorSanitizer, rawErr)
-		j.Errorf("init failed: %v", err)
+		logDetectionFailure(ctx, j.Logger, "init", err)
 		j.Unmute()
 		return err
 	}
 	if rawErr := j.check(ctx); rawErr != nil {
 		err = sanitizeLifecycleError(j.lifecycleErrorSanitizer, rawErr)
-		j.Errorf("check failed: %v", err)
+		logDetectionFailure(ctx, j.Logger, "check", err)
 		j.Unmute()
 		return err
 	}
@@ -447,7 +450,7 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 			}
 		}
 		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-		j.runOnce()
+		j.runOnceAt(tick.at)
 		lastRunStopped = time.Now()
 		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
@@ -570,19 +573,29 @@ func (j *JobV2) postCheck() error {
 	return nil
 }
 
-func (j *JobV2) runOnce() {
+func (j *JobV2) runOnceAt(tick time.Time) {
 	defer j.ResetAllOnce()
 	defer j.flushRuntimeAggregator()
 
 	j.refreshVnodeSnapshot()
 
 	curTime := time.Now()
-	sample := netdataapi.NewSampleTime(curTime)
+	start := netdataapi.NewSampleTime(curTime)
+	sample := start
+	if j.useTickTime {
+		// The Agent scheduler wakes on second boundaries. Drop wake-up jitter
+		// so adjacent completed intervals occupy distinct storage slots.
+		sample = netdataapi.NewSampleTime(tick.Truncate(time.Second))
+	}
 	prepared, ok := j.collectAndEmit(sample)
 	elapsed := int64(durationTo(time.Since(curTime), time.Millisecond))
 	if ok && !j.panicked.Load() {
 		if err := j.finishPreparedEmission(prepared); err != nil {
-			j.Warningf("finalize emission failed: %v", err)
+			if outputDropped(err) {
+				j.Debugf("collection output dropped: %v", err)
+			} else {
+				j.Warningf("finalize emission failed: %v", err)
+			}
 			ok = false
 		}
 	}
@@ -593,10 +606,10 @@ func (j *JobV2) runOnce() {
 	}
 	j.buf.Reset()
 	if !j.panicked.Load() {
-		self := j.selfMetrics.prepare(j.api, sample, elapsed, ok, false)
+		self := j.selfMetrics.prepare(j.api, start, elapsed, ok, false)
 		if _, err := commitHostOutput(j.out, hostoutput.Request{
 			Payload: j.buf.Bytes(),
-		}, self); err != nil {
+		}, self); err != nil && !outputDropped(err) {
 			j.Warningf("self-metrics output failed: %v", err)
 		}
 		j.buf.Reset()
@@ -640,11 +653,16 @@ func (j *JobV2) collectAndEmit(sample netdataapi.SampleTime) (prepared jobV2Prep
 
 	j.cycle.BeginCycle()
 	cycleOpen = true
-	if err := j.module.Collect(j.moduleContext()); err != nil {
+	ctx := j.moduleContext()
+	if err := j.module.Collect(ctx); err != nil {
 		j.cycle.AbortCycle()
 		cycleOpen = false
 		err = sanitizeLifecycleError(j.lifecycleErrorSanitizer, err)
-		j.Warningf("collect failed: %v", err)
+		if ctx.Err() != nil {
+			j.Infof("collect canceled: %v", err)
+		} else {
+			j.Warningf("collect failed: %v", err)
+		}
 		return jobV2PreparedEmission{}, false
 	}
 	candidate, err := j.chartTemplates.Capture()
@@ -719,7 +737,9 @@ func (j *JobV2) finishPreparedEmission(prepared jobV2PreparedEmission) error {
 		if err != nil {
 			failures++
 			finalErr = errors.Join(finalErr, err)
-			j.Warningf("finalize emission for host scope %q failed: %v", scope.scope.scopeKey, err)
+			if !outputDropped(err) {
+				j.Warningf("finalize emission for host scope %q failed: %v", scope.scope.scopeKey, err)
+			}
 			continue
 		}
 		if publication.Conflict != nil {

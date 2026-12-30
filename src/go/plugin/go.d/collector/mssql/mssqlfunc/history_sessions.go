@@ -17,6 +17,7 @@ import (
 
 const (
 	sessionHistoryMethodID = "session-history"
+	sessionHistoryFunction = "mssql:" + sessionHistoryMethodID
 	sessionChartLimit      = 1000
 	sessionHistoryHelp     = "Running requests and blockers from retained 10-second samples, including idle blockers. " +
 		"Live samples have one row per request. Failed samples and gaps show when recording stopped. " +
@@ -66,7 +67,9 @@ var sessionHistoryFieldNames = map[string]string{
 	sessionhistory.FieldWaitCategory:         "Wait Category",
 	sessionhistory.FieldWaitTime:             "Wait Time (ms)",
 	sessionhistory.FieldWaitResource:         "Wait Resource",
+	sessionhistory.FieldWorkerActivity:       "Worker Activity",
 	sessionhistory.FieldBlockedBy:            "Blocked By",
+	sessionhistory.FieldRootBlocker:          "Root Blocker",
 	sessionhistory.FieldRootSession:          "Root Blocker Session",
 	sessionhistory.FieldRootApplication:      "Root Blocker Application",
 	sessionhistory.FieldRootHost:             "Root Blocker Host",
@@ -102,7 +105,7 @@ func sessionHistoryLogs(stream *sessionhistory.Stream) *eventjournal.LogsHandler
 	return eventjournal.NewLogsHandler(eventjournal.LogsConfig{
 		Dir:                stream.Dir(),
 		Method:             sessionHistoryMethodID,
-		FunctionName:       "mssql:" + sessionHistoryMethodID,
+		FunctionName:       sessionHistoryFunction,
 		Subject:            "MSSQL session history",
 		Help:               sessionHistoryHelp,
 		ObservedTimePaging: true, // a stream has one writer
@@ -158,6 +161,14 @@ func sessionHistory(ctx context.Context, req historyRequest) *funcapi.FunctionRe
 		// A terminal has no writer service to confirm a cursor. Offer a single snapshot only.
 		delete(raw, "last_modified")
 		raw["pagination"] = map[string]any{"enabled": false}
+	}
+	// Queries have many lines. The opened row shows the whole text.
+	if columns, ok := raw["columns"].(map[string]any); ok {
+		for _, column := range columns {
+			if column, ok := column.(map[string]any); ok {
+				column["wrap"] = false
+			}
+		}
 	}
 	if accepted, ok := raw["accepted_params"].([]any); ok {
 		accepted = slices.DeleteFunc(accepted, func(param any) bool { return param == paramJournalSources })

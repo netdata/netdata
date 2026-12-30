@@ -95,7 +95,11 @@ var queryColumns = slices.Concat(
 		},
 		totalTimeColumn(queryColumnTotalTime, "Total Time", "Total Time").of("avg_duration", "total_elapsed_time"),
 		totalTimeColumn("totalCpu", "Total CPU", "Total CPU Time").of("avg_cpu_time", "total_worker_time"),
-		totalTimeColumn(queryColumnLockWait, "Lock Wait", "Total Lock Wait Time").ofWaits("rs.lock_wait_ms"),
+		totalTimeColumn(
+			queryColumnLockWait,
+			"Lock Wait",
+			"Time spent waiting for locks. Every thread of a parallel query counts, so this can exceed the total time.",
+		).ofWaits("rs.lock_wait_ms"),
 		totalCountColumn("totalReads", "Total Reads", "Total Logical Reads").
 			of("avg_logical_io_reads", "total_logical_reads").
 			as("CONVERT(BIGINT, ROUND(SUM(rs.avg_logical_io_reads * rs.count_executions), 0))"),

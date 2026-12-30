@@ -380,6 +380,7 @@ set(PLUGINSD_PLUGIN_FILES
         src/plugins.d/pluginsd_functions-unittest.c
         src/plugins.d/pluginsd_vnodes-unittest.c
         src/plugins.d/pluginsd_sample_times-unittest.c
+        src/plugins.d/pluginsd_obsolete_dimension-unittest.c
         src/plugins.d/pluginsd_functions.h
         src/plugins.d/pluginsd_internals.c
         src/plugins.d/pluginsd_internals.h

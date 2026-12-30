@@ -222,6 +222,7 @@ static void web_client_reset_allocations(struct web_client *w, bool free_all) {
                              WEB_CLIENT_FLAG_ACCEPT_SSE |
                              WEB_CLIENT_FLAG_ACCEPT_TEXT);
     web_client_reset_path_flags(w);
+    w->host_selections = 0;
 }
 
 void web_client_log_completed_request(struct web_client *w, bool update_web_stats) {
@@ -958,6 +959,32 @@ static inline ssize_t web_client_send_data(struct web_client *w,const void *buf,
     return bytes;
 }
 
+// for API responses whose body comes from a plugin or a child: they are data,
+// a browser that navigates to them must not treat them as a document of the dashboard
+void web_client_add_data_response_headers(struct web_client *w) {
+    buffer_strcat(w->response.header,
+                  "X-Content-Type-Options: nosniff\r\n"
+                  "Content-Security-Policy: sandbox\r\n");
+}
+
+// HTTP clients do not read a body after these statuses: anything sent after the header
+// would be taken as the beginning of the next response on the same connection
+static void web_client_drop_body_if_not_allowed(struct web_client *w) {
+    if(w->response.code != HTTP_RESP_NO_CONTENT &&
+       w->response.code != HTTP_RESP_RESET_CONTENT &&
+       w->response.code != HTTP_RESP_NOT_MODIFIED)
+        return;
+
+    buffer_flush(w->response.data);
+
+    // no body to compress or to send in chunks
+    w->response.zoutput = false;
+    web_client_flag_clear(w, WEB_CLIENT_CHUNKED_TRANSFER);
+
+    // the connection is closed after a response without a body
+    web_client_disable_keepalive(w);
+}
+
 void web_client_build_http_header(struct web_client *w) {
     if(unlikely(w->response.code != HTTP_RESP_OK))
         buffer_no_cacheable(w->response.data);
@@ -1205,11 +1232,13 @@ static inline const struct web_client_url_hashes *web_client_url_hashes_get(void
 }
 
 static inline int web_client_switch_host(RRDHOST *host, struct web_client *w, char *url, bool nodeid, int (*func)(RRDHOST *, struct web_client *, char *)) {
-    if(host != localhost) {
+    // localhost can also be selected by name, so comparing the host alone does not limit the nesting
+    if(host != localhost || w->host_selections >= WEB_CLIENT_MAX_HOST_SELECTIONS) {
         buffer_flush(w->response.data);
         buffer_strcat(w->response.data, "Nesting of hosts is not allowed.");
         return HTTP_RESP_BAD_REQUEST;
     }
+    w->host_selections++;
 
     char *tok = strsep_skip_consecutive_separators(&url, "/");
     if(tok && *tok) {
@@ -1537,6 +1566,7 @@ void web_client_process_request_from_web_server(struct web_client *w) {
                     }
 
                     web_client_reset_path_flags(w);
+                    w->host_selections = 0;
 
                     // find if the URL path has a filename extension
                     char path[FILENAME_MAX + 1];
@@ -1652,6 +1682,7 @@ void web_client_process_request_from_web_server(struct web_client *w) {
 
     w->response.sent = 0;
 
+    web_client_drop_body_if_not_allowed(w);
     web_client_send_http_header(w);
 
     // enable sending immediately if we have data

@@ -51,6 +51,20 @@ func formatUTC(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
+// formatAge is a time for a text that the dashboard does not convert to the time zone of the user.
+func formatAge(age time.Duration) string {
+	switch {
+	case age < time.Minute:
+		return "just now"
+	case age < 2*time.Hour:
+		return fmt.Sprintf("%d min ago", age/time.Minute)
+	case age < 48*time.Hour:
+		return fmt.Sprintf("%d hours ago", age/time.Hour)
+	default:
+		return fmt.Sprintf("%d days ago", age/(24*time.Hour))
+	}
+}
+
 // formatPeriod leaves out what the end repeats from the start.
 func formatPeriod(first, last time.Time) string {
 	first, last = first.UTC().Truncate(time.Minute), last.UTC().Truncate(time.Minute)

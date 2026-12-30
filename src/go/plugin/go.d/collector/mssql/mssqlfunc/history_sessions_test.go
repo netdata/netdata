@@ -72,6 +72,8 @@ func TestSessionHistory(t *testing.T) {
 		WaitTime:             time.Second,
 		WaitResource:         "KEY: 5:1",
 		BlockedBy:            "51",
+		WorkerActivity:       "PAGEIOLATCH_SH",
+		RootBlocker:          "Session 51 (transaction 7)",
 		Root: &sessionhistory.Root{
 			Session:     51,
 			Application: "report",
@@ -170,7 +172,7 @@ func TestSessionHistory(t *testing.T) {
 	})
 
 	t.Run("rows at the time they are about", func(t *testing.T) {
-		blocked := "Session 52 waits 1s for 51"
+		blocked := "Session 52 (orders, web) waits 1s for 51"
 		assert.Equal(t, []string{"1 sessions, 1 blocked", blocked}, messages(call(t, window(45, 55, ""))))
 		all := messages(call(t, window(0, 200, "")))
 		require.Len(t, all, 9)
@@ -259,7 +261,9 @@ func TestSessionHistory(t *testing.T) {
 			sessionhistory.FieldWaitCategory:         full.WaitCategory,
 			sessionhistory.FieldWaitResource:         full.WaitResource,
 			sessionhistory.FieldBlockedBy:            full.BlockedBy,
+			sessionhistory.FieldWorkerActivity:       full.WorkerActivity,
 			sessionhistory.FieldGroupBlockedSessions: "1",
+			sessionhistory.FieldRootBlocker:          full.RootBlocker,
 			sessionhistory.FieldRootSession:          "51",
 			sessionhistory.FieldRootApplication:      full.Root.Application,
 			sessionhistory.FieldRootHost:             full.Root.Host,

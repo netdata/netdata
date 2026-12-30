@@ -27,6 +27,7 @@ type sessionRow struct {
 
 	wait     sessionWait
 	blockers []sessionBlocker // the one that decides the wait and the parent first
+	workers  string           // what the workers of a parallel query do, for the session history
 
 	cpuTime        time.Duration
 	logicalReads   int64

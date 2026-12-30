@@ -76,6 +76,7 @@ WHERE session_id = @id AND blocking_session_id <> session_id AND wait_type LIKE 
 			assert.Equal(t, want.role, s.Role, app)
 			assert.Equal(t, want.blockedBy, s.BlockedBy, app)
 			assert.Equal(t, "Lock", s.WaitCategory, app)
+			assert.Equal(t, sessions[0].BlockerID(), s.RootBlocker, app)
 			require.NotNil(t, s.Root, app)
 			assert.Equal(t, root.id, s.Root.Session, app)
 			assert.Equal(t, "root", s.Root.Application, app)
@@ -91,9 +92,12 @@ WHERE session_id = @id AND blocking_session_id <> session_id AND wait_type LIKE 
 OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 		lab.waitBlocked(t, reader)
 
-		_, sessions, err := sampler.Read(t.Context())
-		require.NoError(t, err)
-		got := byApp(sessions)
+		var got map[string]sessionhistory.Session
+		require.Eventually(t, func() bool {
+			_, sessions, err := sampler.Read(t.Context())
+			got = byApp(sessions)
+			return err == nil && got["parallel"].WorkerActivity == "LCK_M_S"
+		}, 15*time.Second, 50*time.Millisecond, "the other workers read what is not locked, and then wait for this one")
 		assert.Equal(t, sessionhistory.HeadSession, got["holder"].Head)
 		assert.Equal(t, holder.spid(), got["parallel"].BlockedBy)
 
@@ -106,7 +110,7 @@ OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 		rows, err := sessionReader{
 			db:     granted.db,
 			server: lab.info,
-		}.readSessionRows(t.Context(), waits, false)
+		}.readSessionRows(t.Context(), waits, nil, false)
 		require.NoError(t, err)
 		tree, err := linkBlockingTree(t.Context(), rows)
 		require.NoError(t, err)
@@ -118,6 +122,27 @@ OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 			}
 		}
 		assert.Equal(t, []string{"parallel: unknown session, LCK_M_S"}, heads)
+	})
+
+	t.Run("a parallel query that uses the CPU", func(t *testing.T) {
+		lab.requireNothingOpen(t)
+		parallel, serial := lab.open(t, "parallel"), lab.open(t, "serial")
+		for session, hint := range map[*labSession]string{
+			parallel: "MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE')",
+			serial:   "MAXDOP 1",
+		} {
+			session.start(`SELECT SUM(CAST(CHECKSUM(a.pad, b.id) AS bigint)) FROM dbo.big AS a CROSS JOIN dbo.big AS b
+OPTION (` + hint + ")")
+			lab.eventually(t, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = @id AND cpu_time > 500", session)
+		}
+
+		_, sessions, err := sampler.Read(t.Context())
+		require.NoError(t, err)
+		got := byApp(sessions)
+		assert.Equal(t, "Parallelism", got["parallel"].WaitCategory)
+		assert.Equal(t, "CPU", got["parallel"].WorkerActivity)
+		require.Contains(t, got, "serial")
+		assert.Empty(t, got["serial"].WorkerActivity)
 	})
 
 	t.Run("a login without the grant", func(t *testing.T) {

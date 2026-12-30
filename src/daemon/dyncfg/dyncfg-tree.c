@@ -282,17 +282,24 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
                         goto cleanup;
                     }
 
-                    if(!dyncfg_file_delete(id)) {
+                    // an inline Remove unregisters the job before it completes
+                    bool running = dyncfg_inline_edit_running(id);
+                    struct dyncfg_file_edit *file = running ? NULL : dyncfg_file_prepare_delete(id);
+                    if(!file) {
                         dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                         code = dyncfg_default_response(req->result.wb, HTTP_RESP_SERVICE_UNAVAILABLE,
+                                                       running ? DYNCFG_EDIT_RUNNING_MSG :
                                                        "could not safely remove the saved configuration");
                         goto cleanup;
                     }
+                    bool clean = dyncfg_file_commit(file, NULL);
                     dictionary_del(dyncfg_globals.nodes, id);
                     dictionary_acquired_item_release(dyncfg_globals.nodes, item);
                     item = NULL;
                     dictionary_garbage_collect(dyncfg_globals.nodes);
-                    code = dyncfg_default_response(req->result.wb, 200, "");
+                    code = clean ? dyncfg_default_response(req->result.wb, HTTP_RESP_OK, "")
+                                 : dyncfg_default_response(req->result.wb, HTTP_RESP_INTERNAL_SERVER_ERROR,
+                                                           DYNCFG_COPY_LEFT_MSG);
                     goto cleanup;
                 }
             }

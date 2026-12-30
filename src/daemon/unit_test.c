@@ -2179,6 +2179,85 @@ static int test_rrdset_context_switch_releases_old_instance(void) {
     return rc;
 }
 
+// A context with nothing left after sanitizing is treated as not given: a new chart gets its id as context and
+// an existing chart keeps the context it has. Either way the chart is linked to an instance and takes dimensions.
+static int test_rrdset_blank_context_is_not_used(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+
+    // long enough to push everything else out of the truncated chart id
+    char blank_type[RRD_ID_LENGTH_MAX + 10];
+    memset(blank_type, '_', sizeof(blank_type) - 1);
+    blank_type[sizeof(blank_type) - 1] = '\0';
+
+    static const char *blanks[] = { NULL, "", " ", " \t ", "\x01", "_", "___", " _ " };
+
+    for(size_t i = 0; i < _countof(blanks) * 2; i++) {
+        const char *blank = blanks[i / 2];
+        bool blank_id = i % 2;
+
+        RRDSET *st = rrdset_create_localhost(
+            blank_id ? blank_type : "netdata", "unittest-blank-context", NULL, "netdata", blank,
+            "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+
+        const char *expected = blank_id ? "unknown" : "netdata.unittest-blank-context";
+        if(strcmp(rrdset_context(st), expected) != 0 || !st->rrdcontexts.rrdinstance) {
+            fprintf(stderr, "%s: new chart, blank context %zu, blank id %d: context is '%s' instead of '%s'%s\n",
+                    __FUNCTION__, i / 2, blank_id, rrdset_context(st), expected,
+                    st->rrdcontexts.rrdinstance ? "" : ", without an instance");
+            rc = 1;
+        }
+        else {
+            RRDDIM *rd = rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+            if(!rd->rrdcontexts.rrdmetric) {
+                fprintf(stderr, "%s: new chart, blank context %zu: the dimension has no metric\n", __FUNCTION__, i / 2);
+                rc = 1;
+            }
+        }
+
+        rrdset_free(st);
+        dictionary_garbage_collect(localhost->rrdset_root_index_name);
+        dictionary_garbage_collect(localhost->rrdset_root_index);
+    }
+
+    RRDSET *st = rrdset_create_localhost(
+        "netdata", "unittest-blank-context", NULL, "netdata", "unittest.blank_context",
+        "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+    rrddim_add(st, "d", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    RRDINSTANCE *ri = rrdinstance_acquired_value(st->rrdcontexts.rrdinstance);
+    uint32_t version = rrdset_metadata_version(st);
+
+    for(size_t i = 0; i < _countof(blanks); i++) {
+        rrdset_create_localhost(
+            "netdata", "unittest-blank-context", NULL, "netdata", blanks[i],
+            "Unit Testing", "x", "unittest", NULL, 1, nd_profile.update_every, RRDSET_TYPE_LINE);
+
+        if(strcmp(rrdset_context(st), "unittest.blank_context") != 0 ||
+           rrdinstance_acquired_value(st->rrdcontexts.rrdinstance) != ri) {
+            fprintf(stderr, "%s: existing chart, blank context %zu: the context changed to '%s'\n",
+                    __FUNCTION__, i, rrdset_context(st));
+            rc = 1;
+        }
+
+        if(rrdset_metadata_version(st) != version) {
+            fprintf(stderr, "%s: existing chart, blank context %zu: reported as a metadata change\n", __FUNCTION__, i);
+            rc = 1;
+            version = rrdset_metadata_version(st);
+        }
+    }
+
+    rrdset_free(st);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 // Health acquires the chart of every alert on every pass. That acquire must not touch last_accessed,
 // or an obsolete chart with an alert never ages past "cleanup obsolete charts after" and is never freed
 // (regressed by #23081). Real readers (rrdset_find_and_acquire()) must still touch it.
@@ -3842,6 +3921,137 @@ static int test_query_window_resampling_boundaries(void) {
     return errors;
 }
 
+// ----------------------------------------------------------------------------
+// extreme cardinality protection: a storage engine with only the retention of the metrics of the test
+
+#define EC_TIERS 2
+#define EC_INSTANCES 1102 // enough to exceed the default "extreme cardinality keep instances"
+#define EC_KEEP 1000
+
+static struct ec_metric {
+    UUIDMAP_ID id;
+    time_t last_time_s[EC_TIERS]; // 0 = no retention
+} ec_metrics[EC_INSTANCES + 2];
+static size_t ec_metrics_used = 0;
+
+static struct ec_metric *ec_metric_find(UUIDMAP_ID id) {
+    for(size_t i = 0; i < ec_metrics_used; i++)
+        if(ec_metrics[i].id == id)
+            return &ec_metrics[i];
+
+    return NULL;
+}
+
+// the storage instance is the tier number, plus one
+static bool ec_metric_retention_by_id(STORAGE_INSTANCE *si, UUIDMAP_ID id, time_t *first_entry_s, time_t *last_entry_s) {
+    struct ec_metric *m = ec_metric_find(id);
+    if(!m)
+        return false;
+
+    *last_entry_s = m->last_time_s[(uintptr_t)si - 1];
+    *first_entry_s = *last_entry_s ? 1000 : 0;
+    return true;
+}
+
+static void ec_metric_retention_delete_by_id(STORAGE_INSTANCE *si, UUIDMAP_ID id) {
+    struct ec_metric *m = ec_metric_find(id);
+    if(m)
+        m->last_time_s[(uintptr_t)si - 1] = 0;
+}
+
+static struct ec_metric *ec_metric_add(RRDSET *st, const char *id, time_t tier0_last_s, time_t tier1_last_s) {
+    RRDDIM *rd = rrddim_add(st, id, NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    struct ec_metric *m = &ec_metrics[ec_metrics_used++];
+    *m = (struct ec_metric){ .id = rd->uuid, .last_time_s = { tier0_last_s, tier1_last_s } };
+    return m;
+}
+
+// Metrics without any retention must not decide if their instance is cleared: an instance that still has tier 0
+// retention was cleared again and again without any effect, and the retention scan never ended.
+static int test_extreme_cardinality_ignores_metrics_without_retention(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    RRD_DB_MODE old_default_rrd_memory_mode = default_rrd_memory_mode;
+    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
+
+    int rc = 0;
+#define EC_CHECK(cond, msg) do { if(!(cond)) { fprintf(stderr, "%s: %s\n", __FUNCTION__, msg); rc = 1; } } while(0)
+
+    const char *context = "unittest.extreme_cardinality";
+    struct ec_metric *with_tier0 = NULL, *without_tier0 = NULL;
+    ec_metrics_used = 0;
+
+    RRDSET **charts = callocz(EC_INSTANCES, sizeof(*charts));
+    for(size_t i = 0; i < EC_INSTANCES; i++) {
+        char id[64];
+        snprintfz(id, sizeof(id), "unittest-extreme-cardinality-%zu", i);
+        charts[i] = rrdset_create_localhost(
+            "netdata", id, NULL, "netdata", context,
+            "Unit Testing", "x", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+
+        // the first two, which are examined first, have also a metric without any retention
+        struct ec_metric *m = ec_metric_add(charts[i], "stored", i == 0 ? 2000 : 0, 2000);
+        if(i < 2)
+            ec_metric_add(charts[i], "empty", 0, 0);
+
+        if(i == 0) with_tier0 = m;
+        if(i == 1) without_tier0 = m;
+    }
+
+    // archive them
+    for(size_t i = 0; i < EC_INSTANCES; i++)
+        rrdset_free(charts[i]);
+    freez(charts);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+
+    size_t old_storage_tiers = nd_profile.storage_tiers;
+    typeof(localhost->db[0]) old_db[EC_TIERS];
+    STORAGE_ENGINE eng = *localhost->db[0].eng;
+    eng.api.metric_retention_by_id = ec_metric_retention_by_id;
+    eng.api.metric_retention_delete_by_id = ec_metric_retention_delete_by_id;
+    for(size_t tier = 0; tier < EC_TIERS; tier++) {
+        old_db[tier] = localhost->db[tier];
+        localhost->db[tier].eng = &eng;
+        localhost->db[tier].si = (STORAGE_INSTANCE *)(uintptr_t)(tier + 1);
+    }
+    nd_profile.storage_tiers = EC_TIERS;
+    rrdcontext_count_db_rotation(); // the protection waits for the first rotation
+
+    RRDCONTEXT_ACQUIRED *rca =
+        (RRDCONTEXT_ACQUIRED *)dictionary_get_and_acquire_item(localhost->rrdctx.contexts, context);
+    RRDCONTEXT *rc_ctx = rrdcontext_acquired_value(rca);
+
+    // what rrdcontext_recalculate_context_retention() does, but not forever
+    size_t passes = 0;
+    while(rrdcontext_post_process_updates(rc_ctx, true, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false) && ++passes < 10) ;
+
+    size_t kept = 0;
+    for(size_t i = 0; i < ec_metrics_used; i++)
+        if(!ec_metrics[i].last_time_s[0] && ec_metrics[i].last_time_s[1])
+            kept++;
+
+    EC_CHECK(passes == 1, "the instances were not cleared in exactly one pass");
+    EC_CHECK(with_tier0->last_time_s[0] && with_tier0->last_time_s[1], "a metric with tier 0 retention was cleared");
+    EC_CHECK(!without_tier0->last_time_s[1], "an instance without tier 0 retention was not eligible");
+    EC_CHECK(kept == EC_KEEP, "the number of instances kept without tier 0 retention is wrong");
+#undef EC_CHECK
+
+    // nothing has retention any more: remove the instances and their metrics
+    ec_metrics_used = 0;
+    rrdcontext_post_process_updates(rc_ctx, true, RRD_FLAG_UPDATE_REASON_DB_ROTATION, false);
+    rrdcontext_release(rca);
+
+    for(size_t tier = 0; tier < EC_TIERS; tier++)
+        localhost->db[tier] = old_db[tier];
+    nd_profile.storage_tiers = old_storage_tiers;
+
+    rrdcontext_garbage_collect_single_host(localhost, false);
+
+    default_rrd_memory_mode = old_default_rrd_memory_mode;
+    return rc;
+}
+
 int run_all_mockup_tests(void)
 {
     fprintf(stderr, "%s() running...\n", __FUNCTION__ );
@@ -3901,6 +4111,15 @@ int run_all_mockup_tests(void)
         return 1;
 
     if(test_rrdset_context_switch_releases_old_instance())
+        return 1;
+
+    if(test_rrdset_blank_context_is_not_used())
+        return 1;
+
+    if(test_extreme_cardinality_ignores_metrics_without_retention())
+        return 1;
+
+    if(metadata_final_flush_unittest())
         return 1;
 
     if(test_health_acquire_keeps_obsolete_chart_unaccessed())

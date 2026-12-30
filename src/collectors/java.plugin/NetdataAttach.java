@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import com.sun.tools.attach.VirtualMachine;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.function.Predicate;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.netdata.start.Eligibility;
+import org.netdata.start.Memory;
+import sun.tools.attach.HotSpotVirtualMachine;
+
+/** Runs only as the target user. Policy and identity grants come from the supervisor. */
+public final class NetdataAttach {
+    /** The application can start with the launch option. */
+    private static final String READY = "READY";
+    /** The application has started with the launch option. */
+    private static final String PRESENT = "PRESENT";
+    /** With the launch option, the application would not start on this runtime. */
+    private static final String INSTRUMENT = "INSTRUMENT";
+    /**
+     * The JVM writes a class data archive. With the launch option it would not start. After a load, the
+     * archive can contain changed classes, which break the next start without the agent.
+     */
+    private static final String ARCHIVE = "ARCHIVE";
+    private static final String BLOCKED = "BLOCKED";
+
+    // The last two name files that can contain such options. With the agent, Java 25 does not start with
+    // -XX:AOTMode=on. The other AOT options and -Xshare:on are refused as a precaution.
+    private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
+            + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
+            + "|Flags|VMOptionsFile).*");
+
+    /** Java takes at least about this much, although a quarter of the memory can be less. */
+    private static final long SMALLEST_DEFAULT_HEAP = 124L << 20;
+    private static final Pattern HEAP_ADDRESS = Pattern.compile("\\[0x([0-9a-f]+)");
+    private static final Pattern MAPPING = Pattern.compile("([0-9a-f]+)-([0-9a-f]+) .*");
+
+    static String agentOptions(String agent, String config) {
+        String options = "otel.javaagent.configuration-file=" + config;
+        // The HotSpot listener receives the agent and its options as one argument.
+        if ((agent + "=" + options).getBytes(StandardCharsets.UTF_8).length > 1024) {
+            throw new IllegalArgumentException();
+        }
+        return options;
+    }
+
+    private static String readBounded(Path file, int maximum) throws IOException {
+        try (InputStream input = Files.newInputStream(file)) {
+            byte[] data = input.readNBytes(maximum + 1);
+            if (data.length > maximum) throw new IOException();
+            return new String(data, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Parses the environment of a process. Its values can be secrets, so never print or keep them. */
+    static List<Map.Entry<String, String>> parseEnvironment(String environment) throws IOException {
+        List<Map.Entry<String, String>> variables = new ArrayList<>();
+        for (int start = 0; start < environment.length();) {
+            int end = environment.indexOf('\0', start);
+            if (end < 0) throw new IOException();
+            int separator = environment.indexOf('=', start);
+            if (separator <= start || separator >= end) throw new IOException();
+            variables.add(Map.entry(
+                    environment.substring(start, separator), environment.substring(separator + 1, end)));
+            start = end + 1;
+        }
+        return variables;
+    }
+
+    private static List<Map.Entry<String, String>> environment(Path proc) throws IOException {
+        return parseEnvironment(readBounded(proc.resolve("environ"), 8 * 1024 * 1024));
+    }
+
+    private static List<String> commandLine(Path proc) throws IOException {
+        return Arrays.asList(readBounded(proc.resolve("cmdline"), 64 * 1024).split("\u0000"));
+    }
+
+    // Inspect an open JAR, not just a pathname that could have been replaced
+    // since launch. Application arguments following -jar are never interpreted.
+    private static String supportedApplication(Path proc) throws IOException {
+        List<String> argv = commandLine(proc);
+        for (int i = 1; i + 1 < argv.size(); i++) {
+            if (!argv.get(i).equals("-jar")) continue;
+            String launch = argv.get(i + 1);
+            Path jar = launch.startsWith("/") ? proc.resolve("root" + launch) : proc.resolve("cwd").resolve(launch);
+            try (Stream<Path> descriptors = Files.list(proc.resolve("fd"))) {
+                for (var it = descriptors.iterator(); it.hasNext();) {
+                    Path fd = it.next();
+                    try {
+                        if (!Files.isSameFile(jar, fd)) continue;
+                    } catch (IOException ignored) {
+                        continue; // An unrelated descriptor may have closed.
+                    }
+                    return Eligibility.supportedJar(fd) ? launch : null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean maps(Path proc, Predicate<String> library) throws IOException {
+        try (Stream<String> maps = Files.lines(proc.resolve("maps"))) {
+            return maps.anyMatch(library);
+        }
+    }
+
+    private static boolean hasDebugger(String mapping) {
+        return mapping.contains("/libjdwp.so");
+    }
+
+    // A dynamically installed Java agent need not leave a launch option
+    // or set a version property. Treat an existing instrumentation VM as owned.
+    private static boolean hasAgent(String mapping) {
+        return mapping.contains("/libinstrument.so") || hasDebugger(mapping);
+    }
+
+    private static boolean compatibleProcess(Path proc, Properties system) throws IOException {
+        return Eligibility.compatibleProperties(system) && Eligibility.refuseVariables(environment(proc), null) == null
+                && !maps(proc, NetdataAttach::hasAgent);
+    }
+
+    /** Reads what the runtime says about itself in its release file. A runtime made by jlink names no vendor. */
+    static boolean supportedRuntime(String release) throws IOException {
+        Properties runtime = new Properties();
+        runtime.load(new StringReader(release));
+        String version = runtime.getProperty("JAVA_VERSION", "").replace("\"", "").split("[^0-9]", 2)[0];
+        String vendor = runtime.getProperty("IMPLEMENTOR");
+        return Eligibility.supportedVersion(version)
+                && (vendor == null || Eligibility.supportedVendor(vendor.replace("\"", ""), version));
+    }
+
+    /** Returns the options in front of -jar. */
+    private static List<String> launchOptions(Path proc) throws IOException {
+        List<String> arguments = commandLine(proc);
+        return arguments.subList(1, arguments.indexOf("-jar"));
+    }
+
+    private static boolean writesArchive(List<String> options) {
+        return options.stream().anyMatch(ARCHIVE_OPTION.asMatchPredicate());
+    }
+
+    /** Returns why the application cannot have the launch option in its environment, or null. */
+    static String refuseLaunch(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
+        String refusal = Eligibility.refuseVariables(environment, launcher);
+        if (refusal != null) return refusal;
+        if (writesArchive(options)) return ARCHIVE;
+        Properties system = new Properties();
+        for (String option : options) {
+            if (option.startsWith("-D")) {
+                String[] property = option.substring(2).split("=", 2);
+                system.setProperty(property[0], property.length == 2 ? property[1] : "");
+            }
+        }
+        return Eligibility.compatibleProperties(system) && !Eligibility.hasOtherAgent(options, launcher)
+                ? null : Eligibility.CONFIG;
+    }
+
+    private static boolean hasLaunchOption(List<String> options, List<Map.Entry<String, String>> environment,
+                                           Path launcher) {
+        return Stream.concat(options.stream(), environment.stream()
+                .filter(variable -> variable.getKey().equals(Eligibility.LAUNCH_VARIABLE)).map(Map.Entry::getValue))
+                .anyMatch(option -> Eligibility.isLaunchOption(option, launcher));
+    }
+
+    /**
+     * Says whether the application would start with the launch option and get the agent. It only reads
+     * files. The launcher cannot protect an application from a JVM that does not start with it, so this
+     * must find these cases. The supervisor has checked that the application can see the launcher.
+     *
+     * <p>Without a launcher, it says whether a load into the running JVM would work.
+     */
+    static String examine(Path proc, Path launcher) throws IOException {
+        Path java = Files.readSymbolicLink(proc.resolve("exe"));
+        Path home = proc.resolve("root" + java.getParent().getParent());
+        try {
+            if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
+        } catch (NoSuchFileException e) {
+            if (launcher != null) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
+        }
+        if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
+        if (supportedApplication(proc) == null) return Eligibility.STACK;
+        List<String> options = launchOptions(proc);
+        var environment = environment(proc);
+        String refusal = refuseLaunch(options, environment, launcher);
+        if (refusal != null) return refusal;
+        boolean present = hasLaunchOption(options, environment, launcher);
+        // The launcher itself needs libinstrument.so.
+        if (maps(proc, present ? NetdataAttach::hasDebugger : NetdataAttach::hasAgent)) return Eligibility.CONFIG;
+        return present ? PRESENT : READY;
+    }
+
+    /** Returns the maximum heap that Java chooses with these options and this much memory. */
+    static long maximumHeap(List<String> options, long memory) {
+        String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
+        if (maximum != null) return bytes(maximum);
+        String assumed = lastValue(options, "-XX:MaxRAM=");
+        long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
+        String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
+        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+    }
+
+    private static String lastValue(List<String> options, String... names) {
+        String value = null;
+        for (String option : options) {
+            for (String name : names) {
+                if (option.startsWith(name)) value = option.substring(name.length());
+            }
+        }
+        return value;
+    }
+
+    private static long bytes(String size) {
+        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(size.length() - 1))));
+        return Long.parseLong(shift == 0 ? size : size.substring(0, size.length() - 1)) << shift;
+    }
+
+    /** Returns how much of this heap is in memory, or 0 when the JVM does not tell its address. */
+    static long residentHeap(String heapInfo, Stream<String> smaps, long maximum) {
+        long start = HEAP_ADDRESS.matcher(heapInfo).results().map(MatchResult::group)
+                .mapToLong(address -> Long.parseLong(address.substring(3), 16)).min().orElse(0);
+        if (start == 0) return 0;
+        long resident = 0;
+        long outside = 0;
+        boolean inHeap = false;
+        for (String line : (Iterable<String>) smaps::iterator) {
+            var mapping = MAPPING.matcher(line);
+            if (mapping.matches()) {
+                long from = Long.parseUnsignedLong(mapping.group(1), 16);
+                long to = Long.parseUnsignedLong(mapping.group(2), 16);
+                long overlap = Math.min(to, start + maximum) - Math.max(from, start);
+                inHeap = from >= 0 && overlap > 0;
+                outside = to - from - overlap;
+            } else if (inHeap && line.startsWith("Rss:")) {
+                // In a mapping that is not only heap, the other part can be the one in memory.
+                resident += Math.max((Long.parseLong(line.replaceAll("[^0-9]", "")) << 10) - outside, 0);
+            }
+        }
+        return Math.min(resident, maximum);
+    }
+
+    private static String reply(InputStream reply) throws IOException {
+        try (reply) {
+            return new String(reply.readNBytes(64 * 1024), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Memory memory(String pid) {
+        return new Memory(Path.of("/proc"), pid, Path.of("/sys/fs/cgroup"));
+    }
+
+    /** Answers like the launcher at the next start, or as far as possible like a load into the running JVM. */
+    static String examineMemory(Path process, Memory memory, boolean running) throws IOException {
+        List<String> options = launchOptions(process);
+        long visible;
+        try {
+            visible = memory.visible();
+        } catch (IOException e) {
+            return e.getMessage(); // The word for what cannot be read.
+        }
+        long maximum = maximumHeap(options, visible);
+        double share = Memory.heapShare(options);
+        String refusal = running ? memory.refuseLoad(maximum, share) : memory.refuseStart(maximum, share);
+        return refusal == null ? READY : refusal;
+    }
+
+    private static String examineLoad(HotSpotVirtualMachine vm, String pid) throws IOException {
+        Path proc = Path.of("/proc", pid);
+        long maximum = Long.parseLong(reply(vm.printFlag("MaxHeapSize")).trim().split("=")[1]);
+        long resident;
+        try (Stream<String> smaps = Files.lines(proc.resolve("smaps"))) {
+            resident = residentHeap(reply(vm.executeJCmd("GC.heap_info")), smaps, maximum);
+        }
+        return memory(pid).refuseLoad(maximum, resident, Memory.heapShare(launchOptions(proc)));
+    }
+
+    private static void requestGrant(BufferedReader in, String stage) throws IOException {
+        System.out.println(stage);
+        System.out.flush();
+        if (!stage.equals(in.readLine())) throw new IOException();
+    }
+
+    private static String attach(String pid, String agent, String config) {
+        String outcome = BLOCKED;
+        try {
+            String options = agentOptions(agent, config);
+            Path proc = Path.of("/proc", pid);
+            String launch = supportedApplication(proc);
+            if (launch == null) return Eligibility.STACK;
+            if (writesArchive(launchOptions(proc))) return ARCHIVE;
+            if (!compatibleProcess(proc, new Properties())) return Eligibility.CONFIG;
+            var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
+            requestGrant(in, "CONTACT");
+            VirtualMachine vm = VirtualMachine.attach(pid);
+            try {
+                Properties system = vm.getSystemProperties();
+                if (!Eligibility.supportedJVM(system)) {
+                    outcome = Eligibility.JDK;
+                } else if (!compatibleProcess(proc, system)) {
+                    outcome = Eligibility.CONFIG;
+                } else if (!launch.equals(system.getProperty("java.class.path"))
+                        || !launch.equals(supportedApplication(proc))) {
+                    outcome = Eligibility.STACK;
+                } else {
+                    String refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
+                    if (refusal != null) return refusal;
+                    requestGrant(in, "LOAD");
+                    outcome = "UNKNOWN";
+                    vm.loadAgent(agent, options);
+                    outcome = "ACK";
+                }
+            } finally {
+                vm.detach();
+            }
+        } catch (Throwable ignored) {
+            // Diagnostics may contain target-controlled data or configuration.
+        }
+        return outcome;
+    }
+
+    /**
+     * Takes "attach", a process, the agent and its settings, or "examine", a process and the launcher.
+     * Without the launcher, it examines a load into the running JVM.
+     */
+    public static void main(String[] args) {
+        String outcome = BLOCKED;
+        try {
+            for (int i = 2; i < args.length; i++) {
+                if (!args[i].matches("/[A-Za-z0-9._/-]+")) throw new IllegalArgumentException();
+            }
+            if (!args[1].matches("[1-9][0-9]*")) throw new IllegalArgumentException();
+            if (args[0].equals("attach") && args.length == 4) {
+                outcome = attach(args[1], args[2], args[3]);
+            } else if (args[0].equals("examine") && args.length <= 3) {
+                Path process = Path.of("/proc", args[1]);
+                boolean running = args.length == 2;
+                String launch = examine(process, running ? null : Path.of(args[2]));
+                // An error in the second part must not look like a success.
+                outcome = launch.equals(READY) ? examineMemory(process, memory(args[1]), running) : launch;
+            }
+        } catch (Throwable ignored) {
+            // As above.
+        }
+        System.out.println(outcome);
+    }
+}

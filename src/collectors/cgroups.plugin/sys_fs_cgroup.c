@@ -947,14 +947,19 @@ memory_next:
         mem->updated_usage_in_bytes = !read_single_number_file(mem->filename_usage_in_bytes, &mem->usage_in_bytes);
     }
 
-    if (likely(mem->updated_usage_in_bytes && mem->updated_detailed)) {
-        mem->usage_in_bytes =
-            (mem->usage_in_bytes > mem->total_inactive_file) ? (mem->usage_in_bytes - mem->total_inactive_file) : 0;
-    }
-
     if (likely(mem->filename_msw_usage_in_bytes)) {
         mem->updated_msw_usage_in_bytes =
             !read_single_number_file(mem->filename_msw_usage_in_bytes, &mem->msw_usage_in_bytes);
+
+        // v1 memsw is memory+swap: keep only the swap, before the inactive file memory is removed from the usage
+        if (!parent_cg_is_unified && mem->updated_msw_usage_in_bytes && mem->updated_usage_in_bytes)
+            mem->msw_usage_in_bytes =
+                (mem->msw_usage_in_bytes > mem->usage_in_bytes) ? (mem->msw_usage_in_bytes - mem->usage_in_bytes) : 0;
+    }
+
+    if (likely(mem->updated_usage_in_bytes && mem->updated_detailed)) {
+        mem->usage_in_bytes =
+            (mem->usage_in_bytes > mem->total_inactive_file) ? (mem->usage_in_bytes - mem->total_inactive_file) : 0;
     }
 
     if (likely(mem->filename_failcnt)) {
@@ -1156,7 +1161,7 @@ void update_cgroup_systemd_services_charts() {
         if (likely(cg->cpuacct_stat.updated)) {
             update_cpu_utilization_chart(cg);
         }
-        if (likely(cg->memory.updated_msw_usage_in_bytes)) {
+        if (likely(cg->memory.updated_usage_in_bytes)) {
             update_mem_usage_chart(cg);
         }
         if (likely(cg->memory.updated_failcnt)) {

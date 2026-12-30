@@ -191,6 +191,7 @@ func (mg *methodGeneration) invokeResolved(
 			Method:      method.ID,
 			Info:        slices.Contains(input.Args, "info"),
 			Args:        slices.Clone(input.Args),
+			HasPayload:  input.HasPayload,
 			Payload:     slices.Clone(input.Payload),
 			ContentType: input.ContentType,
 			Timeout:     input.Timeout,
@@ -442,6 +443,12 @@ func (mg *methodGeneration) responseResult(
 			return functionErrorResult(500, "module returned invalid row links: %v", err)
 		}
 		payload["row_links"] = response.RowLinks
+	}
+	if response.TimeChart != nil {
+		if err := funcapi.ValidateTimeChart(response.TimeChart); err != nil {
+			return functionErrorResult(500, "module returned an invalid time chart: %v", err)
+		}
+		payload["histogram"] = response.TimeChart
 	}
 	return functionJSONResult(status, payload)
 }

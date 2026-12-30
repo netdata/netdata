@@ -54,7 +54,8 @@ type RunningQueriesConfig struct {
 	Timeout  confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
 }
 
-// SessionHistoryConfig belongs to two Functions, Blocking History and Session History, which read what the job stores.
+// SessionHistoryConfig belongs to the Functions Query Waits, Blocking History and Session History, which read what the
+// job stores.
 type SessionHistoryConfig struct {
 	Enabled          bool                          `yaml:"enabled"                      json:"enabled"`
 	EventSessionName string                        `yaml:"event_session_name,omitempty" json:"event_session_name"`

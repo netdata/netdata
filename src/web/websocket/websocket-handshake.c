@@ -22,6 +22,7 @@ void websocket_threads_init(void) {
         websocket_threads[i].clients_current = 0;
         spinlock_init(&websocket_threads[i].clients_spinlock);
         websocket_threads[i].clients = NULL;
+        websocket_threads[i].clients_to_remove = NULL;
         websocket_threads[i].ndpl = NULL;
         websocket_threads[i].cmd.pipe[PIPE_READ] = -1;
         websocket_threads[i].cmd.pipe[PIPE_WRITE] = -1;

@@ -183,7 +183,7 @@ func expectInstanceViews(mock sqlmock.Sqlmock, version string, started time.Time
 func requiredCounterRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"object", "counter", "instance", "value"}).
 		AddRow("MSSQL$PROD:SQL Statistics", "Batch Requests/sec", "", 502).
-		AddRow("MSSQL$PROD:SQL Errors", "Errors/sec", "_Total", 52).
+		AddRow("MSSQL$PROD:SQL Errors", "Errors/sec", "User Errors", 52).
 		AddRow("MSSQL$PROD:Access Methods", "Page Splits/sec", "", 161)
 }
 
@@ -199,7 +199,9 @@ func allCounterRows() *sqlmock.Rows {
 		{"SQL Statistics", "Auto-Param Attempts/sec", "", 15},
 		{"SQL Statistics", "Safe Auto-Params/sec", "", 12},
 		{"SQL Statistics", "Failed Auto-Params/sec", "", 3},
-		{"SQL Errors", "Errors/sec", "User Errors", 51},
+		{"SQL Errors", "Errors/sec", "Info Errors", 630},
+		{"SQL Errors", "Errors/sec", "DB Offline Errors", 4},
+		{"SQL Errors", "Errors/sec", "Kill Connection Errors", 2},
 		{"Buffer Manager", "Page reads/sec", "", 15},
 		{"Buffer Manager", "Page writes/sec", "", 22},
 		{"Buffer Manager", "Buffer cache hit ratio", "", 43},
