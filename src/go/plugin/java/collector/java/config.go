@@ -17,23 +17,16 @@ type Config struct {
 	Name        string `yaml:"name,omitempty"         json:"-"`
 	UpdateEvery int    `yaml:"update_every,omitempty" json:"-"`
 
-	Application string                 `yaml:"application"       json:"application"`
-	Service     string                 `yaml:"service,omitempty" json:"service,omitempty"`
-	Account     string                 `yaml:"account,omitempty" json:"account,omitempty"`
-	Load        confopt.Enum[loadSpec] `yaml:"load,omitempty"    json:"load"`
+	Application string                      `yaml:"application"       json:"application"`
+	Service     string                      `yaml:"service,omitempty" json:"service,omitempty"`
+	Account     string                      `yaml:"account,omitempty" json:"account,omitempty"`
+	Load        confopt.Enum[host.LoadSpec] `yaml:"load,omitempty"    json:"load"`
 }
-
-type loadSpec struct{}
-
-func (loadSpec) Values() []string {
-	return []string{string(host.LoadNever), string(host.LoadStartup), string(host.LoadRuntime)}
-}
-func (loadSpec) Default() string { return string(host.LoadNever) }
 
 func defaultConfig() Config {
-	var load loadSpec
+	var load host.LoadSpec
 	return Config{
-		Load: confopt.Enum[loadSpec](load.Default()),
+		Load: confopt.Enum[host.LoadSpec](load.Default()),
 	}
 }
 

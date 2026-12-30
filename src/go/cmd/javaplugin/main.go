@@ -85,7 +85,7 @@ func main() {
 		RunModePolicy:    policy.Agent(false),
 		DiscoveryProviders: []discovery.ProviderFactory{
 			discoveryproviders.File(),
-			discoveryproviders.SD(jvmsd.Registry(apps, javaHost.Probe)),
+			discoveryproviders.SD(jvmsd.Registry(apps, javaHost.List)),
 		},
 		MinUpdateEvery: 1,
 		DisableVnodes:  true,

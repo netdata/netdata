@@ -30,7 +30,7 @@ const (
 )
 
 // Applications decides which applications have a target. There is one for the whole
-// plugin, because pipelines come and go with every change of their rules, and none
+// plugin, because pipelines come and go with every change of their settings, and none
 // of that may shorten the life of a target.
 type Applications struct {
 	log *logger.Logger
@@ -205,15 +205,17 @@ func (a *Applications) logLimit(account uint32) {
 		account, maxPerAccount)
 }
 
-// targets returns one target for each known application. It reports false before
-// the first list, when no targets mean nothing.
-func (a *Applications) targets() ([]model.Target, bool) {
+// targets returns one target for each known application, with the load that the
+// settings of the pipeline give it. It reports false before the first list, when no
+// targets mean nothing.
+func (a *Applications) targets(loadOf func(application string) string) ([]model.Target, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	targets := make([]model.Target, 0, len(a.known))
 	for _, known := range a.known {
 		// A rule can change a target, and each pipeline has its own.
 		t := known.target
+		t.Load = loadOf(t.Application)
 		targets = append(targets, &t)
 	}
 	return targets, a.listed

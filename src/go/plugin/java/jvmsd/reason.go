@@ -22,8 +22,9 @@ func (a *Applications) WhyNoJob(app, holder jvm.Application) string {
 		return fmt.Sprintf(`Another application, "%s" of %s, has the same job name %s. `+
 			"Rename the JAR or the service of one of them to monitor both.", holder.Name, owner(holder), app.JobName())
 	case off:
-		return "No running job, because the service discovery jvm is off. " +
-			"To monitor the application, enable the discovery or " + addJob(app)
+		return "No running job, because the service discovery jvm is off or has wrong settings, " +
+			"which the Netdata log explains. " +
+			"To monitor the application, enable or correct the discovery, or " + addJob(app)
 	case creating:
 		return fmt.Sprintf("Netdata creates the job %s now. This takes a few seconds.", app.JobName())
 	case obstacle.kind == tooYoung:

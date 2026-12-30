@@ -201,39 +201,56 @@ func stockRule(t *testing.T) string {
 	return string(data)
 }
 
-// documentedExceptions returns the stock rule after the change that its comment
-// describes. It loads the agent into all applications except billing* and ledger.
+// documentedExceptions returns the stock file with the example of its comment. It loads
+// the agent into all applications except billing* and ledger.
 func documentedExceptions(t *testing.T) string {
 	t.Helper()
-	stock := stockRule(t)
-	line := regexp.MustCompile(`"load" \(.*\)`).FindString(stock)
-	require.NotEmpty(t, line)
-	for _, file := range []string{"../../jvmsd/config_schema_jvm.json", "../../README.md"} {
-		data, err := os.ReadFile(file)
-		require.NoError(t, err)
-		text := strings.ReplaceAll(string(data), `\"`, `"`)
-		require.Contains(t, text, line, "%s describes the same change", file)
+	rule := stockRule(t)
+	example := regexp.MustCompile(`include: '!.*'`).FindString(rule)
+	require.NotEmpty(t, example)
+	for line, change := range map[string]string{
+		"load: never":  "load: runtime",
+		"include: '*'": example,
+	} {
+		line, change = "\n    "+line+"\n", "\n    "+change+"\n"
+		require.Equal(t, 1, strings.Count(rule, line))
+		rule = strings.Replace(rule, line, change, 1)
 	}
-	require.Equal(t, 1, strings.Count(stock, `"load" "never"`))
-	return strings.Replace(stock, `"load" "never"`, line, 1)
+	return rule
 }
 
-// ruleForm returns a rule file as the dashboard sends it.
+// ruleForm returns a file of the discovery as the dashboard sends it.
 func ruleForm(t *testing.T, rule string) string {
 	t.Helper()
 	var file struct {
+		Discoverer struct {
+			JVM struct {
+				Load    string `yaml:"load"    json:"load"`
+				Include string `yaml:"include" json:"include"`
+			} `yaml:"jvm" json:"jvm"`
+		} `yaml:"discoverer" json:"discoverer"`
 		Services []struct {
 			ID       string `yaml:"id"              json:"id"`
 			Match    string `yaml:"match"           json:"match"`
 			Template string `yaml:"config_template" json:"config_template"`
-		} `yaml:"services"`
+		} `yaml:"services" json:"services"`
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(rule), &file))
-	require.Len(t, file.Services, 1)
-	data, err := json.Marshal(map[string]any{
-		"discoverer": map[string]any{"jvm": map[string]any{}},
-		"services":   file.Services,
-	})
+	data, err := json.Marshal(file)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// discoveryForm returns the settings of the discovery as the dashboard sends them.
+func discoveryForm(t *testing.T, load host.Load, include string) string {
+	t.Helper()
+	form := make(map[string]any)
+	require.NoError(t, json.Unmarshal([]byte(ruleForm(t, stockRule(t))), &form))
+	form["discoverer"] = map[string]any{"jvm": map[string]any{
+		"load":    load,
+		"include": include,
+	}}
+	data, err := json.Marshal(form)
 	require.NoError(t, err)
 	return string(data)
 }
@@ -512,4 +529,61 @@ func TestApplicationsWithOneJobName(t *testing.T) {
 	d.advance(10 * time.Minute)
 	d.waitForStatus("a_b", "Waiting for data")
 	require.Equal(t, "a_b", d.options("a_b@shop")["application"])
+}
+
+// A typo in an exclusion must be found before the agent is in the wrong application.
+func TestTestFindsAMistakeInThePattern(t *testing.T) {
+	t.Parallel()
+	d := startDiscovery(t, fakehost.New(t), stockRule(t))
+	d.waitForJobs(map[string]string{"checkout@checkout": "running"})
+	code, reason := d.call("config "+pipelineID+" test", discoveryForm(t, host.LoadRuntime, "!Checkout *"))
+	require.Equal(t, "422", code, reason)
+	require.Contains(t, reason, "no running application matches pattern 1 of include")
+	code, reason = d.call("config "+pipelineID+" test", discoveryForm(t, host.LoadRuntime, "!checkout *"))
+	require.Equal(t, "200", code, reason)
+}
+
+func TestWrongSettingsOfTheDiscovery(t *testing.T) {
+	t.Parallel()
+	d := startDiscovery(t, fakehost.New(t), stockRule(t))
+	d.waitForJobs(map[string]string{"checkout@checkout": "running"})
+	offset := d.mark()
+	for include, want := range map[string]string{
+		" ":           "include is empty",
+		"!checkout":   "include only excludes applications",
+		"check[out *": "pattern 1 of include has a syntax error",
+		"* !checkout": "pattern 1 of include matches every application",
+	} {
+		for command, wantCode := range map[string]string{"test": "400", "update": "422"} {
+			code, reason := d.call("config "+pipelineID+" "+command, discoveryForm(t, host.LoadRuntime, include))
+			require.Equal(t, wantCode, code, reason)
+			require.Contains(t, reason, want, command)
+		}
+	}
+	code, reason := d.call("config "+pipelineID+" update", discoveryForm(t, "runtim", "*"))
+	require.Equal(t, "422", code, reason)
+	require.Contains(t, reason, "load must be")
+	d.passes()
+	d.requireUntouched(offset, "checkout@checkout")
+}
+
+func TestWrongSettingInTheFileOfTheDiscovery(t *testing.T) {
+	t.Parallel()
+	f := fakehost.New(t)
+	d := startDiscovery(t, f, strings.Replace(stockRule(t), "load: never\n", "load: runtim\n", 1))
+	d.wait(0, regexp.QuoteMeta("CONFIG "+pipelineID+" status failed"))
+	d.waitForStatus("checkout", "Not monitored")
+	require.Empty(t, d.jobs())
+	d.command(pipelineID+" update", discoveryForm(t, host.LoadRuntime, "*"))
+	d.waitForStatus("checkout", "Waiting for data")
+}
+
+func TestTestOfAJobNeedsItsApplication(t *testing.T) {
+	t.Parallel()
+	d := startDiscovery(t, fakehost.New(t), stockRule(t))
+	d.waitForJobs(map[string]string{"checkout@checkout": "running"})
+	missing := newConfig("missing.jar", host.LoadRuntime)
+	code, reason := d.call("config "+testTemplateID+" test "+missing.Name, payload(t, missing))
+	require.Equal(t, "422", code, reason)
+	require.Contains(t, reason, "no running application")
 }

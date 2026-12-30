@@ -51,7 +51,8 @@ type System struct {
 	NewPeerLookup func() (peercred.Lookup, error)
 	// Attach loads the agent into one JVM.
 	Attach func(context.Context, protocol.Request) protocol.Result
-	// Check tells whether the application of a JVM can start with the launch option.
+	// Check tells whether the application of a JVM can start with the launch option, or
+	// whether the agent can be loaded into the running JVM. It loads nothing.
 	Check func(context.Context, protocol.Request) protocol.Result
 }
 

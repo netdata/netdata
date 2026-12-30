@@ -16,7 +16,8 @@ const (
 	// AttachCommand loads the agent into a running JVM.
 	AttachCommand = "java-attach-v2"
 	// CheckCommand examines a JVM without contacting it. It answers whether the
-	// application would start with the launch option of Netdata and get the agent.
+	// application would start with the launch option of Netdata and get the agent, or
+	// whether a load into the running JVM would work.
 	CheckCommand = "java-check-v2"
 )
 
@@ -46,6 +47,9 @@ type Request struct {
 	GID       uint32 `json:"gid"`
 	// JAR is the file name of the application.
 	JAR string `json:"application"`
+	// Running asks CheckCommand about a load into the running JVM, instead of a start
+	// with the launch option.
+	Running bool `json:"running,omitempty"`
 }
 
 func (r Request) ID() procfs.ID {

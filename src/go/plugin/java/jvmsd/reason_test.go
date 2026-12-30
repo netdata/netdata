@@ -16,7 +16,7 @@ import (
 func TestWhyNoJob(t *testing.T) {
 	const (
 		add      = `add the job orders@shop with application "orders", service "shop" and load "startup" or "runtime".`
-		off      = "No running job, because the service discovery jvm is off. To monitor the application, enable the discovery or "
+		off      = "No running job, because the service discovery jvm is off or has wrong settings, which the Netdata log explains. To monitor the application, enable or correct the discovery, or "
 		creates  = "Netdata creates the job orders@shop now. This takes a few seconds."
 		exists   = "No running job. If the job orders@shop exists, enable or restart it. Otherwise "
 		nameGone = `Another application, "a.b" of the service "shop", has the same job name a_b@shop. ` +

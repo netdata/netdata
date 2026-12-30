@@ -85,26 +85,40 @@ func runAttachWorker(input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pid := strconv.Itoa(req.PID)
-	if !sees(procfs.Root, req.PID, agentJar, agentExtension, agentProperties) {
-		return refuse(output, protocol.RefusedHidden)
-	}
-	if _, unified := cgroupPath(procfs.Root, req.PID); !unified {
-		return refuse(output, protocol.RefusedCgroups)
+	if reason := hiddenFromLoad(procfs.Root, req.PID); reason != "" {
+		return refuse(output, reason)
 	}
 	// Only the two one-word grants remain on stdin.
-	return runClient("attach", pid, bundlePath(agentJar), bundlePath(agentProperties))
+	return runClient("attach", strconv.Itoa(req.PID), bundlePath(agentJar), bundlePath(agentProperties))
 }
 
 func runCheckWorker(input io.Reader, output io.Writer) error {
-	req, err := readWorkerRequest(input, checkLaunchable)
+	req, err := readWorkerRequest(input, checkRequested)
 	if err != nil {
 		return err
+	}
+	if req.Running {
+		if reason := hiddenFromLoad(procfs.Root, req.PID); reason != "" {
+			return refuse(output, reason)
+		}
+		return runClient("examine", strconv.Itoa(req.PID))
 	}
 	if reason := hiddenFrom(procfs.Root, req.PID); reason != "" {
 		return refuse(output, reason)
 	}
 	return runClient("examine", strconv.Itoa(req.PID), bundlePath(launcherJar))
+}
+
+// hiddenFromLoad looks for what a load into the running JVM needs. The Java client reads
+// the memory limits itself then, so the target need not see them.
+func hiddenFromLoad(procRoot string, pid int) string {
+	if !sees(procRoot, pid, agentJar, agentExtension, agentProperties) {
+		return protocol.RefusedHidden
+	}
+	if _, unified := cgroupPath(procRoot, pid); !unified {
+		return protocol.RefusedCgroups
+	}
+	return ""
 }
 
 // hiddenFrom looks for everything that systemd, the JVM and the launcher read because

@@ -2,7 +2,8 @@
 
 // Package monitor implements nd-java-monitor, the root helper that java.plugin
 // runs through ndsudo. It loads the OpenTelemetry Java agent into one JVM, or checks
-// whether the application of a JVM can start with the launch option of Netdata.
+// whether that would work, or whether the application of a JVM can start with the launch
+// option of Netdata.
 //
 // Root never contacts a JVM. The helper starts itself again as an unprivileged
 // worker with the identity of the application. The worker becomes the Java client.

@@ -76,14 +76,40 @@ public final class Memory {
     /** Answers for a load into the running process, which has this much of its heap in memory. */
     public String refuseLoad(long maximumHeap, long residentHeap, double share) {
         long growth = maximumHeap - residentHeap;
-        // An application that is still starting has most of its classes and threads before it.
-        long outside = Math.max(OUTSIDE_HEAP - Math.max(ownMemory() - residentHeap, 0), AFTER_LOAD);
+        long outside = growthOutside(ownMemory() - residentHeap);
         try {
             return refuse(withTables(growth) + outside, withTables(Math.min(growth, HEAP_ON_HOST)) + outside,
                     maximumHeap, share);
         } catch (IOException e) {
             return e.getMessage();
         }
+    }
+
+    /**
+     * Answers for the same load without contact to the JVM, which alone knows how much of its heap is in memory.
+     * It takes the least that the load can need. So a refusal is certain, but without one, the load can still be
+     * refused.
+     */
+    public String refuseLoad(long maximumHeap, double share) {
+        long own = ownMemory();
+        long heap = own == 0 ? maximumHeap : Math.min(own, maximumHeap);
+        long growth = maximumHeap - heap;
+        try {
+            // Less heap in memory means more need below a limit. The host counts only a part of the heap, so there
+            // it can also mean less.
+            return refuse(withTables(growth) + growthOutside(own - heap),
+                    withTables(Math.min(growth, HEAP_ON_HOST)) + growthOutside(own), maximumHeap, share);
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
+
+    /**
+     * Returns what a running JVM can still need outside its heap. An application that is still starting has most
+     * of its classes and threads before it.
+     */
+    private static long growthOutside(long used) {
+        return Math.max(OUTSIDE_HEAP - Math.max(used, 0), AFTER_LOAD);
     }
 
     /** Returns the share of a higher limit that Java takes for the heap, or 0 when an option sets its maximum. */

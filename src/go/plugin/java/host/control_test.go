@@ -330,6 +330,8 @@ func TestReceiverFailurePausesLoads(t *testing.T) {
 		slow := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, "slow.jar")
 		_, withdraw = register(t, h, slow.Application, LoadRuntime)
 		defer withdraw()
+		// The first list can be older than the jobs. Then the next one follows after the pause.
+		time.Sleep(h.sys.ListPause)
 		synctest.Wait()
 		require.Len(t, f.Attached(), 1)
 		f.Proc.Add(slow)

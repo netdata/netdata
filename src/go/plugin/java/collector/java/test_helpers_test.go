@@ -45,7 +45,7 @@ func newConfig(jar string, load host.Load) Config {
 		Application: app.Name,
 		Service:     app.Service,
 		Account:     app.Account,
-		Load:        confopt.Enum[loadSpec](load),
+		Load:        confopt.Enum[host.LoadSpec](load),
 	}
 }
 

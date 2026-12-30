@@ -66,6 +66,11 @@ func (c *Collector) Init(context.Context) error { return c.validate() }
 // Check has nothing to try. An application without JVMs is a valid job.
 func (c *Collector) Check(context.Context) error { return nil }
 
+// Test is stricter than Check. The user wants to know whether the job will work.
+func (c *Collector) Test(ctx context.Context) error {
+	return c.host.Test(ctx, c.target(), host.Load(c.Load.Normalized()))
+}
+
 func (c *Collector) Run(ctx context.Context, ready func()) error { return c.run(ctx, ready) }
 
 func (c *Collector) Collect(ctx context.Context) error { return c.collect(ctx) }

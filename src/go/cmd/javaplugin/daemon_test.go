@@ -204,7 +204,7 @@ func TestDaemonDiscoversByDefault(t *testing.T) {
 	d.request(t, "enable", "config "+pipelineID+" enable", 202)
 	d.wait(t, "CONFIG "+pipelineID+" status running")
 	form := d.request(t, "rule", "config "+pipelineID+" get", 200)
-	require.Contains(t, form, `\"load\" \"never\"`)
+	require.Contains(t, form, `"discoverer":{"jvm":{"include":"*","load":"never"}}`)
 	status, answer := d.call(t, "test", "config "+pipelineID+" test", form)
 	if status != "200" {
 		// It depends on the host whether its JVMs can be listed.

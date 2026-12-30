@@ -19,6 +19,8 @@ type target struct {
 	Application string
 	Service     string
 	Account     string
+	// Load is what the settings of the pipeline say about the application.
+	Load string
 
 	hash uint64
 }
