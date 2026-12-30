@@ -4130,6 +4130,9 @@ int run_all_mockup_tests(void)
     if(test_query_target_pins_its_hosts())
         return 1;
 
+    if(metadata_expired_dimensions_unittest())
+        return 1;
+
     // These cover one invariant between them, so run them all and report every failure rather than
     // short-circuiting on the first - a partial result here is hard to read. Deliberately no count
     // in this comment: it went stale the first time a test was added.
