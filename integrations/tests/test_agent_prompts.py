@@ -1525,8 +1525,9 @@ class OtelPromptTest(unittest.TestCase):
         '`endpoint.tls_cert_path` in older files), it accepts only TLS, even on `127.0.0.1`: tell me, and change '
         'nothing about that listener. Then stop and wait until I give you the address that the certificate is valid '
         'for, and the paths of any certificate files that the sender needs. Never open these files. In the steps '
-        'below, use what I gave you in place of the address without TLS and of `tls.insecure: true`. In step 8, write '
-        'that address with `https://`, even if it is `localhost`.'
+        'below, use what I gave you in place of the address without TLS and of `tls.insecure: true`. If the '
+        'application sends directly to Netdata, write that address in step 8 with `https://`, even if it is '
+        '`localhost`.'
     )
 
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
@@ -1696,6 +1697,7 @@ class OtelPromptTest(unittest.TestCase):
                 self.assertIn('If the application sends directly to Netdata and I gave you another address in step 2 '
                               'or 4, use that one.', prompt)
                 self.assertNotIn('If I gave you another address', prompt)
+                self.assertNotIn('In step 8, write that address', prompt)
 
     def test_guide_link_works_outside_the_repository(self):
         path = 'docs/opentelemetry/securing-the-otlp-endpoint.md'
