@@ -772,8 +772,7 @@ static void unittest_dict_thread(void *arg) {
     }
 }
 
-static int dictionary_unittest_threads() {
-    time_t seconds_to_run = 5;
+static int dictionary_unittest_threads(unsigned stress_ms) {
     enum { DICTIONARY_UNITTEST_THREADS = 2 };
 
     struct thread_unittest tu[DICTIONARY_UNITTEST_THREADS];
@@ -781,9 +780,9 @@ static int dictionary_unittest_threads() {
 
     fprintf(
         stderr,
-        "\nChecking dictionary concurrency with %d threads for %lld seconds...\n",
+        "\nChecking dictionary concurrency with %d threads for %u ms...\n",
         DICTIONARY_UNITTEST_THREADS,
-        (long long)seconds_to_run);
+        stress_ms);
 
     // threads testing of dictionary
     struct dictionary_stats stats = {};
@@ -800,7 +799,7 @@ static int dictionary_unittest_threads() {
         tu[i].thread = nd_thread_create(buf, NETDATA_THREAD_OPTION_DONT_LOG, unittest_dict_thread, &tu[i]);
     }
 
-    sleep_usec(seconds_to_run * USEC_PER_SEC);
+    sleep_usec(stress_ms * USEC_PER_MS);
 
     for (int i = 0; i < DICTIONARY_UNITTEST_THREADS; i++) {
         __atomic_store_n(&tu[i].join, 1, __ATOMIC_RELAXED);
@@ -862,8 +861,17 @@ static int dictionary_unittest_threads() {
     );
 #endif
 
+    // each thread deletes every item it adds and releases every reference it takes
+    int errors = 0;
+    size_t entries = dictionary_entries(tu[0].dict), referenced = dictionary_referenced_items(tu[0].dict);
+    if(!tu[0].stats.ops.traversals || entries || referenced) {
+        fprintf(stderr, "ERROR: dictionary concurrency: %zu traversals, %zu entries left, %zu referenced items left\n",
+                tu[0].stats.ops.traversals, entries, referenced);
+        errors++;
+    }
+
     dictionary_destroy(tu[0].dict);
-    return 0;
+    return errors;
 }
 
 struct thread_view_unittest {
@@ -872,6 +880,7 @@ struct thread_view_unittest {
     DICTIONARY *view;
     DICTIONARY_ITEM *item_master;
     int dups;
+    size_t handoffs;
 };
 
 static void unittest_dict_master_thread(void *arg) {
@@ -941,13 +950,14 @@ static void unittest_dict_view_thread(void *arg) {
         }
 
         dictionary_acquired_item_release(tv->view, v_item);
+        tv->handoffs++;
     }
 }
 
 static struct dictionary_stats stats_master = { 0 };
 static struct dictionary_stats stats_view = { 0 };
 
-static int dictionary_unittest_view_threads() {
+static int dictionary_unittest_view_threads(unsigned stress_ms) {
     struct thread_view_unittest tv = {
         .join = 0,
         .master = NULL,
@@ -961,11 +971,10 @@ static int dictionary_unittest_view_threads() {
     tv.view = dictionary_create_view(tv.master);
     tv.view->stats = &stats_view;
 
-    time_t seconds_to_run = 5;
     fprintf(
         stderr,
-        "\nChecking dictionary concurrency with 1 master and 1 view threads for %lld seconds...\n",
-        (long long)seconds_to_run);
+        "\nChecking dictionary concurrency with 1 master and 1 view threads for %u ms...\n",
+        stress_ms);
 
     ND_THREAD *master_thread, *view_thread;
     tv.join = 0;
@@ -974,7 +983,7 @@ static int dictionary_unittest_view_threads() {
 
     view_thread = nd_thread_create("view", NETDATA_THREAD_OPTION_DONT_LOG, unittest_dict_view_thread, &tv);
 
-    sleep_usec(seconds_to_run * USEC_PER_SEC);
+    sleep_usec(stress_ms * USEC_PER_MS);
 
     __atomic_store_n(&tv.join, 1, __ATOMIC_RELAXED);
     nd_thread_join(view_thread);
@@ -1033,10 +1042,28 @@ static int dictionary_unittest_view_threads() {
     );
 #endif
 
+    // the master may have stopped just after offering an item that the view did not take
+    if(tv.item_master)
+        dictionary_acquired_item_release(tv.master, tv.item_master);
+
+    // deleted view items hold their master items until they are garbage collected
+    dictionary_garbage_collect(tv.view);
+    dictionary_garbage_collect(tv.master);
+
+    int errors = 0;
+    size_t master_entries = dictionary_entries(tv.master), master_referenced = dictionary_referenced_items(tv.master);
+    size_t view_entries = dictionary_entries(tv.view), view_referenced = dictionary_referenced_items(tv.view);
+    if(!tv.handoffs || master_entries || master_referenced || view_entries || view_referenced) {
+        fprintf(stderr, "ERROR: dictionary view concurrency: %zu items viewed, left in master: %zu entries, "
+                        "%zu referenced, left in view: %zu entries, %zu referenced\n",
+                tv.handoffs, master_entries, master_referenced, view_entries, view_referenced);
+        errors++;
+    }
+
     dictionary_destroy(tv.master);
     dictionary_destroy(tv.view);
 
-    return 0;
+    return errors;
 }
 
 // ----------------------------------------------------------------------------
@@ -2502,7 +2529,7 @@ int dictionary_unittest_benchmark(void) {
     return 0;
 }
 
-int dictionary_unittest(size_t entries) {
+int dictionary_unittest(size_t entries, unsigned stress_ms) {
     if(entries < 10) entries = 10;
 
     DICTIONARY *dict;
@@ -2655,8 +2682,8 @@ int dictionary_unittest(size_t entries) {
     errors += dictionary_unittest_reject_unrepresentable_lengths();
 
     errors += dictionary_unittest_views();
-    errors += dictionary_unittest_threads();
-    errors += dictionary_unittest_view_threads();
+    errors += dictionary_unittest_threads(stress_ms);
+    errors += dictionary_unittest_view_threads(stress_ms);
 
     if(!dictionary_traverse_or_destroy_unittest()) {
         fprintf(stderr, "Destroy on traversal test failed\n");

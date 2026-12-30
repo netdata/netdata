@@ -428,6 +428,7 @@ typedef struct thread_stats {
     size_t dups;
     size_t frees;
     size_t cycles;
+    size_t errors;
 } THREAD_STATS;
 
 typedef struct uuidmap_delete_gate {
@@ -657,6 +658,7 @@ static void concurrent_test_thread(void *arg) {
         nd_uuid_t *uuid_ptr = uuidmap_uuid_ptr(id);
         if(!uuid_ptr) {
             fprintf(stderr, "ERROR: Cannot find UUID we just created\n");
+            stats->errors++;
             break;
         }
         stats->finds++;
@@ -665,6 +667,7 @@ static void concurrent_test_thread(void *arg) {
         UUIDMAP_ID id2 = uuidmap_dup(id);
         if(!id2) {
             fprintf(stderr, "ERROR: Cannot dup UUID\n");
+            stats->errors++;
             break;
         }
         stats->dups++;
@@ -677,6 +680,7 @@ static void concurrent_test_thread(void *arg) {
         uuid_ptr = uuidmap_uuid_ptr(id2);
         if(!uuid_ptr) {
             fprintf(stderr, "ERROR: Cannot find UUID after first free\n");
+            stats->errors++;
             break;
         }
         stats->finds++;
@@ -689,9 +693,9 @@ static void concurrent_test_thread(void *arg) {
     }
 }
 
-static int uuidmap_concurrent_unittest(void) {
-    enum { UUIDMAP_UNITTEST_THREADS = 4, UUIDMAP_UNITTEST_SECONDS = 5 };
-    fprintf(stderr, "\nTesting concurrent UUID Map access with %d threads for %d seconds...\n", UUIDMAP_UNITTEST_THREADS, UUIDMAP_UNITTEST_SECONDS);
+static int uuidmap_concurrent_unittest(unsigned stress_ms) {
+    enum { UUIDMAP_UNITTEST_THREADS = 4 };
+    fprintf(stderr, "\nTesting concurrent UUID Map access with %d threads for %u ms...\n", UUIDMAP_UNITTEST_THREADS, stress_ms);
     int errors = 0;
 
     THREAD_STATS stats[UUIDMAP_UNITTEST_THREADS];
@@ -712,8 +716,7 @@ static int uuidmap_concurrent_unittest(void) {
             &stats[i]);
     }
 
-    // Let it run for 5 seconds
-    sleep_usec(UUIDMAP_UNITTEST_SECONDS * USEC_PER_SEC);
+    sleep_usec(stress_ms * USEC_PER_MS);
 
     // Stop threads
     __atomic_store_n(&stop_flag, true, __ATOMIC_RELEASE);
@@ -739,11 +742,17 @@ static int uuidmap_concurrent_unittest(void) {
                 stats[i].frees);
 
         total_cycles += stats[i].cycles;
+        errors += (int)stats[i].errors;
     }
 
     fprintf(stderr, "\nTotal cycles completed: %zu (%.2f cycles/sec)\n",
             total_cycles,
-            (double)total_cycles / 5.0);
+            (double)total_cycles * MSEC_PER_SEC / stress_ms);
+
+    if(!total_cycles) {
+        fprintf(stderr, "ERROR: no UUID Map cycle completed\n");
+        errors++;
+    }
 
     return errors;
 }
@@ -824,14 +833,14 @@ static int uuidmap_peek_id_unittest(void) {
     return errors;
 }
 
-int uuidmap_unittest(void) {
+int uuidmap_unittest(unsigned stress_ms) {
     fprintf(stderr, "\nTesting UUID Map...\n");
 
     const size_t ENTRIES = 100000;
     int errors = uuidmap_destroy_referenced_entry_unittest();
     errors += uuidmap_peek_id_unittest();
     errors += uuidmap_locked_lookup_delete_interleaving_unittest();
-    errors += uuidmap_concurrent_unittest();
+    errors += uuidmap_concurrent_unittest(stress_ms);
 
     struct test_entry {
         nd_uuid_t uuid;

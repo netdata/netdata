@@ -504,7 +504,11 @@ STRING *string_2way_merge(STRING *a, STRING *b) {
 struct thread_unittest {
     int join;
     int dups;
+    size_t loops;
+    size_t wrong;
 };
+
+#define STRING_UNITTEST_THREADS_TEXT "string thread checking 1234567890"
 
 static void string_thread(void *arg) {
     struct thread_unittest *tu = arg;
@@ -513,7 +517,7 @@ static void string_thread(void *arg) {
         if(__atomic_load_n(&tu->join, __ATOMIC_RELAXED))
             break;
 
-        STRING *s = string_strdupz("string thread checking 1234567890");
+        STRING *s = string_strdupz(STRING_UNITTEST_THREADS_TEXT);
 
         for(int i = 0; i < tu->dups ; i++)
             string_dup(s);
@@ -521,7 +525,11 @@ static void string_thread(void *arg) {
         for(int i = 0; i < tu->dups ; i++)
             string_freez(s);
 
+        if(strcmp(string2str(s), STRING_UNITTEST_THREADS_TEXT) != 0)
+            __atomic_add_fetch(&tu->wrong, 1, __ATOMIC_RELAXED);
+
         string_freez(s);
+        __atomic_add_fetch(&tu->loops, 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -764,7 +772,7 @@ static size_t unittest_string_spins(void) {
 
 #endif // NETDATA_INTERNAL_CHECKS
 
-int string_unittest(size_t entries) {
+int string_unittest(size_t entries, unsigned stress_ms) {
     size_t errors = 0;
 
     fprintf(stderr, "Generating %zu names and values...\n", entries);
@@ -956,13 +964,12 @@ int string_unittest(size_t entries) {
         size_t oinserts, odeletes, osearches, oentries, oreferences, omemory, omemory_index, oduplications, oreleases;
         string_statistics(&oinserts, &odeletes, &osearches, &oentries, &oreferences, &omemory, &omemory_index, &oduplications, &oreleases);
 
-        time_t seconds_to_run = 5;
         enum { STRING_UNITTEST_THREADS = 2 };
         fprintf(
             stderr,
-            "Checking string concurrency with %d threads for %lld seconds...\n",
+            "Checking string concurrency with %d threads for %u ms...\n",
             STRING_UNITTEST_THREADS,
-            (long long)seconds_to_run);
+            stress_ms);
         // check string concurrency
         ND_THREAD *threads[STRING_UNITTEST_THREADS];
         tu.join = 0;
@@ -971,11 +978,20 @@ int string_unittest(size_t entries) {
             snprintf(buf, 100, "string%d", i);
             threads[i] = nd_thread_create(buf, NETDATA_THREAD_OPTION_DONT_LOG, string_thread, &tu);
         }
-        sleep_usec(seconds_to_run * USEC_PER_SEC);
+        sleep_usec(stress_ms * USEC_PER_MS);
 
         __atomic_store_n(&tu.join, 1, __ATOMIC_RELAXED);
         for (int i = 0; i < STRING_UNITTEST_THREADS; i++)
             nd_thread_join(threads[i]);
+
+        // the threads released all their references, so this is the only one
+        STRING *last = string_strdupz(STRING_UNITTEST_THREADS_TEXT);
+        if(!tu.loops || tu.wrong || last->refcount != 1) {
+            fprintf(stderr, "ERROR: string concurrency: %zu loops, %zu wrong strings, %d references left (expected 1)\n",
+                    tu.loops, tu.wrong, last->refcount);
+            errors++;
+        }
+        string_freez(last);
 
         size_t inserts, deletes, searches, sentries, references, memory, memory_index, duplications, releases;
         string_statistics(&inserts, &deletes, &searches, &sentries, &references, &memory, &memory_index, &duplications, &releases);

@@ -61,6 +61,6 @@ void waitq_acquire_with_trace(WAITQ *waitq, WAITQ_PRIORITY priority, const char 
 // Mark that we are done - wakes up the next in line
 void waitq_release(WAITQ *waitq);
 
-int unittest_waiting_queue(void);
+int unittest_waiting_queue(unsigned stress_ms);
 
 #endif // NETDATA_WAITQ_H
