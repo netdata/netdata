@@ -414,7 +414,8 @@ jobs:
       # build failure for one version doesn't prevent us from publishing
       # successfully built and tested packages for another version.
       fail-fast: false
-      # Pull requests start the whole matrix at once. Other runs also upload the packages, so they keep the lower limit.
+      # Pull requests start the whole matrix at once. Nightly and release runs also upload the packages, so keep the
+      # lower limit there.
       max-parallel: ${{ github.event_name == 'pull_request' && 50 || 24 }}
     steps:
       - name: Checkout
