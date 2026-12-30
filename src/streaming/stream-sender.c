@@ -415,19 +415,8 @@ void stream_sender_remove(struct sender_state *s, STREAM_HANDSHAKE reason) {
     // when it gives up on a certain node
 
     stream_sender_lock(s);
-
     if(reason == STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP && s->exit.reason)
         reason = s->exit.reason;
-
-    s->exit.reason = 0;
-
-    __atomic_store_n(&s->exit.shutdown, false, __ATOMIC_RELAXED);
-    rrdhost_flag_clear(s->host, RRDHOST_FLAG_STREAM_SENDER_ADDED | RRDHOST_FLAG_STREAM_SENDER_CONNECTED | RRDHOST_FLAG_STREAM_SENDER_READY_4_METRICS);
-
-    s->last_state_since_t = now_realtime_sec();
-    stream_parent_set_host_disconnect_reason(s->host, reason, s->last_state_since_t);
-    s->connector.id = -1;
-
     stream_sender_unlock(s);
 
     stream_parents_host_reset(s->host, reason);
@@ -442,6 +431,20 @@ void stream_sender_remove(struct sender_state *s, STREAM_HANDSHAKE reason) {
     s->log.received = NULL;
     spinlock_unlock(&s->log.spinlock);
 #endif
+
+    stream_sender_lock(s);
+
+    s->exit.reason = 0;
+    __atomic_store_n(&s->exit.shutdown, false, __ATOMIC_RELAXED);
+
+    s->last_state_since_t = now_realtime_sec();
+    stream_parent_set_host_disconnect_reason(s->host, reason, s->last_state_since_t);
+    s->connector.id = -1;
+
+    // Clear ADDED last: once it is cleared and the lock is released, the sender and its host may be freed.
+    rrdhost_flag_clear(s->host, RRDHOST_FLAG_STREAM_SENDER_ADDED | RRDHOST_FLAG_STREAM_SENDER_CONNECTED | RRDHOST_FLAG_STREAM_SENDER_READY_4_METRICS);
+
+    stream_sender_unlock(s);
 }
 
 static void stream_sender_log_disconnection(struct stream_thread *sth, struct sender_state *s, STREAM_HANDSHAKE reason, STREAM_HANDSHAKE receiver_reason) {
