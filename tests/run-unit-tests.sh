@@ -15,8 +15,7 @@ install_netdata() {
     --install-prefix "$HOME" \
     --dont-wait \
     --dont-start-it \
-    --disable-lto \
-    --use-system-protobuf
+    --disable-lto
 }
 
 c_unit_tests() {
