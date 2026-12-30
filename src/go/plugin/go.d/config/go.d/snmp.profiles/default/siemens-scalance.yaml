@@ -1,0 +1,96 @@
+extends:
+  - _system-base.yaml
+  - _std-if-mib.yaml
+
+selector:
+  - sysobjectid:
+      include:
+        - 1.3.6.1.4.1.4329.6.1.2.*
+
+metadata:
+  device:
+    fields:
+      vendor:
+        value: "Siemens"
+
+# - SN-MSPS-SCX200-MIB (SCALANCE switches and firewalls with MSPS firmware)
+#   https://github.com/librenms/librenms/blob/master/mibs/siemens/SN-MSPS-SCX200-MIB
+
+metrics:
+  - MIB: SN-MSPS-SCX200-MIB
+    symbol:
+      name: snMspsFaultState
+      OID: 1.3.6.1.4.1.4329.20.1.1.1.1.28.1.0
+      chart_meta:
+        family: 'Hardware/Fault/Status'
+        description: Whether the switch signals a fault, as its fault LED does.
+        unit: "{status}"
+      mapping:
+        1: no_fault
+        2: fault
+  - MIB: SN-MSPS-SCX200-MIB
+    symbol:
+      name: snMspsPowerSupply1State
+      OID: 1.3.6.1.4.1.4329.20.1.1.1.1.28.4.0
+      chart_meta:
+        family: 'Hardware/Power/Supply/1/Status'
+        description: State of power input 1.
+        unit: "{status}"
+      mapping:
+        1: inactive
+        2: active
+  - MIB: SN-MSPS-SCX200-MIB
+    symbol:
+      name: snMspsPowerSupply2State
+      OID: 1.3.6.1.4.1.4329.20.1.1.1.1.28.5.0
+      chart_meta:
+        family: 'Hardware/Power/Supply/2/Status'
+        description: State of power input 2.
+        unit: "{status}"
+      mapping:
+        1: inactive
+        2: active
+  - MIB: SN-MSPS-SCX200-MIB
+    symbol:
+      name: snMspsRingRedundancyOperState
+      OID: 1.3.6.1.4.1.4329.20.1.1.1.1.24.1.10.0
+      chart_meta:
+        family: 'Network/Redundancy/Ring/Role'
+        description: Role of the switch in its HRP or MRP ring.
+        unit: "{status}"
+      mapping:
+        1: disabled
+        2: hrp_client
+        3: hrp_manager
+        4: mrp_client
+        5: mrp_manager
+  - MIB: SN-MSPS-SCX200-MIB
+    table:
+      name: snMspsDiagnosticsTemperatureTable
+      OID: 1.3.6.1.4.1.4329.20.1.1.1.1.79.7
+    symbols:
+      - name: snMspsDiagnosticsTemperatureValue
+        OID: 1.3.6.1.4.1.4329.20.1.1.1.1.79.7.1.16
+        chart_meta:
+          family: 'Hardware/Sensor/Temperature/Value'
+          description: Temperature of the component.
+          unit: "Cel"
+      - name: snMspsDiagnosticsTemperatureStatus
+        OID: 1.3.6.1.4.1.4329.20.1.1.1.1.79.7.1.10
+        chart_meta:
+          family: 'Hardware/Sensor/Temperature/Status'
+          description: Temperature compared with the limits of the component.
+          unit: "{status}"
+        mapping:
+          1: ok
+          2: warning
+          3: critical
+          4: invalid
+          5: initial
+    metric_tags:
+      - tag: sensor_index
+        index: 1
+      - tag: sensor_name
+        symbol:
+          name: snMspsDiagnosticsTemperatureName
+          OID: 1.3.6.1.4.1.4329.20.1.1.1.1.79.7.1.7
