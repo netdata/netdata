@@ -40,6 +40,18 @@ RULES = '\n'.join((
     '- Ask me for any credential you need. Put secrets only in the file or command this prompt names, and never repeat '
     'them back to me.',
 ))
+# The step that restarts Netdata. The plugins that do not run on Windows leave that line out.
+RESTART = '\n'.join((
+    'Ask me, then restart Netdata in the way that fits this installation:',
+    '- Linux with systemd: `sudo systemctl restart netdata`',
+    '- Linux without systemd, or FreeBSD: `sudo service netdata restart`',
+    '- macOS with Homebrew: `brew services restart netdata`',
+    '- macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer '
+    'answers, then `sudo launchctl start com.github.netdata`',
+    '- Windows: `Restart-Service Netdata`',
+    '- Container: restart the container that runs Netdata',
+))
+RESTART_NOT_ON_WINDOWS = RESTART.replace('- Windows: `Restart-Service Netdata`\n', '')
 # In the step that creates a configuration file. The hand-written prompts have that step without it.
 WINDOWS_SHELL = (' On Windows, run it in the MSYS2 shell that Netdata installs, `C:\\Program '
                  'Files\\Netdata\\msys2.exe`; if you cannot, tell me and wait.')
@@ -431,16 +443,14 @@ class CollectorPromptTest(unittest.TestCase):
 
 
 class OtherTypesPromptTest(unittest.TestCase):
-    RESTART = ('\n5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` '
-               'without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without '
-               'Homebrew, `Restart-Service Netdata` on Windows, or restart its container.\n\n## Verify\n')
+    RESTART = '\n5. ' + RESTART.replace('\n', '\n   ') + '\n\n## Verify\n'
 
     CONFIGURED = {
         'prerequisites': {'list': [{'title': 'Create a token', 'description': 'Do it.'}]},
         'configuration': {
             'file': {'name': 'example.conf'},
             'options': {'description': '', 'list': [
-                {'name': 'target', 'description': 'Where to.', 'default_value': 'localhost', 'required': True},
+                {'name': 'target', 'description': 'Where to.', 'default_value': 'default.example', 'required': True},
             ]},
             'examples': {'list': [{'name': 'Basic', 'description': '', 'config': 'target: 0.0.0.0'}]},
         },
@@ -463,7 +473,7 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertIn('\n- Create a token\n\n## Steps\n', text)
         self.assertEqual(['1', '2', '3', '4'], re.findall(r'^(\d)\. ', text, re.MULTILINE)[:4])
         self.assertIn('\n   - `target`: Where to.\n4. Write the values to `example.conf`. Keep', text)
-        for unvetted in ('Do it.', 'localhost', '0.0.0.0'):
+        for unvetted in ('Do it.', 'default.example', '0.0.0.0'):
             self.assertNotIn(unvetted, text)
         self.assertNotIn('saved from the Netdata UI', text)
         return text
@@ -484,7 +494,9 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertRegex(verify, r'real test messages will be sent.* ask me first\. Then')
         self.assertIn('Then, as the `netdata` user (my own user with Homebrew), run `./alarm-notify.sh test` in '
                       '`/usr/libexec/netdata/plugins.d/`, `/opt/netdata/usr/libexec/netdata/plugins.d/` (static '
-                      'install) or, elsewhere, the plugins directory that `netdata -W buildinfo` shows.', verify)
+                      'install), `/usr/local/netdata/usr/libexec/netdata/plugins.d/` (macOS), '
+                      '`/usr/local/usr/libexec/netdata/plugins.d/` (FreeBSD) or, elsewhere, the plugins directory '
+                      'that `netdata -W buildinfo` shows.', verify)
 
     def test_agent_notification_names_the_optional_command_path(self):
         for method, command, setting in (('smstools3', 'sendsms', 'SEND_SMS'), ('awssns', 'aws', 'SEND_AWSSNS'),
@@ -597,11 +609,7 @@ class TemplateSafetyTest(unittest.TestCase):
         'find.',
         'Write the values to `example.conf`. Keep everything else in the file as it is.',
     )
-    RESTART = (
-        'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
-        'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, '
-        '`Restart-Service Netdata` on Windows, or restart its container.',
-    )
+    RESTART = (' '.join(RESTART.split()),)
     CLOUD = (
         'It is written for a person: use it to guide me, and do not carry out its steps yourself.',
         'Take me through the Example side one step at a time.',
@@ -1288,6 +1296,7 @@ class TrapPromptTest(unittest.TestCase):
             'If it is not, tell me what to change and stop.',
             'If Netdata cannot bind the port, show me the error and stop.',
         ),
+        'the restart': (' '.join(RESTART.split()),),
         'other jobs and settings': (
             'Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is.',
             'Do not uncomment the stock example, because it accepts every sender.',
@@ -1481,11 +1490,19 @@ class TrapPromptTest(unittest.TestCase):
         shared = [re.search(rf'^{number}\. .+$', collector, re.MULTILINE)[0] for number in (1, 2)]
         self.assertIn(WINDOWS_SHELL, shared[1])
         shared[1] = shared[1].replace(WINDOWS_SHELL, '')
-        shared.append(re.search(r'^5\. (.+)$', collector, re.MULTILINE)[1])
+        self.assertIn('\n5. ' + RESTART.replace('\n', '\n   '), collector)
+        shared = [' '.join(sentence.split()) for sentence in (*shared, RESTART)]
         self.assertEqual(4, len(self.distinct))
         for prompt in self.distinct:
             for sentence in shared:
-                self.assertIn(sentence, prompt)
+                self.assertIn(sentence, ' '.join(prompt.split()))
+
+    def test_the_restart_list_is_nested_in_its_step(self):
+        self.assertEqual(4, len(self.distinct))
+        for prompt in self.distinct:
+            number = re.search(r'^(\d+)\. Show me the job without', prompt, re.MULTILINE)[1]
+            for line in RESTART.split('\n')[1:]:
+                self.assertIn(f'\n{" " * len(number)}  {line}\n', prompt)
 
     def test_finished_prompt_ends_with_the_rules_once(self):
         self.assertEqual(4, len(self.distinct))
@@ -1501,6 +1518,15 @@ class OtelPromptTest(unittest.TestCase):
     SCOPE = ('In scope for this task: the code and configuration of my own application that I name, only to make it '
              'send telemetry to Netdata.')
     ENTRIES = {'otel', 'logs-opentelemetry'}
+    # The only passage about the certificate of a listener. The agent never sets one.
+    TLS_LISTENER = (
+        'If the file or a variable sets a certificate for the listener to use (`tls.cert_file`, or '
+        '`endpoint.tls_cert_path` in older files), it accepts only TLS, even on `127.0.0.1`: tell me, and change '
+        'nothing about that listener. Then stop and wait until I give you the address that the certificate is valid '
+        'for, and the paths of any certificate files that the sender needs. Never open these files. In the steps '
+        'below, use what I gave you in place of the address without TLS and of `tls.insecure: true`. In step 8, write '
+        'that address with `https://`, even if it is `localhost`.'
+    )
 
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
     SAFETY = {
@@ -1526,11 +1552,7 @@ class OtelPromptTest(unittest.TestCase):
             "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
             'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change '
             'nothing about that listener.',
-            'If the file or a variable sets a certificate for the listener to use (`tls.cert_file`, or '
-            '`endpoint.tls_cert_path` in older files), it accepts only TLS, even on `127.0.0.1`: tell me, and change '
-            'nothing about that listener. Then stop and wait until I give you the address that the certificate is '
-            'valid for, and the paths of any certificate files that the sender needs. Never open these files. In the '
-            'steps below, use what I gave you in place of the address without TLS and of `tls.insecure: true`.',
+            TLS_LISTENER,
             "It can only when both run on this machine and share its network, so not from another machine, and not "
             "when one of them is in a container that does not use the host's network.",
             'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts '
@@ -1554,8 +1576,9 @@ class OtelPromptTest(unittest.TestCase):
             'it on, check all of these:',
             'The address of the OTLP/HTTP listener must be `127.0.0.1`, in `otel.yaml` and in the variables of step 2. '
             'If it is another address, do not turn on OTLP/HTTP: tell me and stop.',
-            '`NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_HTTP_ENABLED` must not be `false` in Netdata\'s environment: '
-            'it overrides the file and keeps OTLP/HTTP off. If it is, tell me and stop.',
+            "`NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_HTTP_ENABLED` must not be `false`, `0` or `no`, in any letter "
+            "case, in Netdata's environment: each of these overrides the file and keeps OTLP/HTTP off. If it is, tell "
+            'me and stop.',
             'Its port, 4318 by default, must be free, because a port in use stops the whole plugin, OTLP/gRPC '
             'included.',
             'If the port is in use, tell me and stop.',
@@ -1583,9 +1606,7 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'restarts': (
             'Ask me before you restart the application, even if I approved the change.',
-            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
-            'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or '
-            'restart its container.',
+            ' '.join(RESTART_NOT_ON_WINDOWS.split()),
         ),
         'collector': (
             'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether '
@@ -1661,8 +1682,7 @@ class OtelPromptTest(unittest.TestCase):
                 rest = rest.replace('If that address is not loopback and does not use TLS, tell me that the telemetry '
                                     'crosses the network unencrypted, and wait for me.', '')
                 # A listener that already has a certificate keeps it, and I say how to reach it.
-                rest = re.sub(r'If the file or a variable sets a certificate for the listener to use .*? and of '
-                              r'`tls\.insecure: true`\.', '', rest)
+                rest = rest.replace(self.TLS_LISTENER, '')
                 # The exporter of a Collector uses TLS unless told not to; the receiver on loopback has none.
                 rest = rest.replace('`tls.insecure: true`, which is right only for this loopback address', '')
                 self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
@@ -1853,9 +1873,7 @@ class ListenerPromptTest(unittest.TestCase):
             'restart': (
                 'Tell me that a restart interrupts the collection of flows and clears the routes that Netdata learned '
                 'before.',
-                'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` '
-                'without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without '
-                'Homebrew, or restart its container.',
+                ' '.join(RESTART_NOT_ON_WINDOWS.split()),
                 'The chart does not show this: if Netdata cannot open the port, the plugin goes on without BMP and '
                 'logs `dynamic BMP routing listener failed`.',
                 'If one of them fails, show me the error in the Netdata log and offer to restore the backup, or to '
@@ -2083,9 +2101,7 @@ class ListenerPromptTest(unittest.TestCase):
             'If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that '
             'without a `listen` value it listens on every interface, on port 10179.',
             'Never leave `listen` out, because Netdata then listens on every interface, on port 10179.',
-            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
-            'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or '
-            'restart its container.',
+            ' '.join(RESTART_NOT_ON_WINDOWS.split()),
             'In its output, a wildcard address shows as `*`.',
             'Do that only after I agree, and ask me again before you restart Netdata.',
             'If going back makes it listen on every interface, say so.',
@@ -2225,12 +2241,15 @@ class ListenerPromptTest(unittest.TestCase):
         module, = _common.load_yaml(REPO_ROOT / 'src/crates/otel-plugin/metadata.yaml')['modules']
         otel = module['agent_prompt']
         directory = re.search(r'Find the Netdata configuration directory: .+? stop and tell me\.', otel)[0]
-        restart = re.search(r'Ask me, then restart Netdata: .+? restart its container\.', otel)[0]
-        self.assertIn(restart, self.prompts[self.BMP])
         plugin = re.search(r'1\. Check that .+?Netdata is restarted\.', ' '.join(otel.split()))[0]
         self.assertIn(plugin, self.prompts[self.SYSLOG])
+        # The flows plugin runs on FreeBSD, the OpenTelemetry plugin does not.
+        homebrew = 'or `/opt/homebrew/etc/netdata` or `/usr/local/etc/netdata` (Homebrew).'
+        self.assertIn(homebrew, directory)
+        self.assertIn(directory, self.prompts[self.SYSLOG])
+        self.assertIn(directory.replace(homebrew, '`/opt/homebrew/etc/netdata` (Homebrew) or `/usr/local/etc/netdata` '
+                                                  '(Homebrew on Intel, FreeBSD).'), self.prompts[self.BMP])
         for prompt in self.prompts.values():
-            self.assertIn(directory, prompt)
             self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
                           'data, on a paid plan or an active trial', prompt)
 

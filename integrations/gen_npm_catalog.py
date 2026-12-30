@@ -657,10 +657,17 @@ SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
     'Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.',
 )
 SNMP_TRAPS_PROMPT_STEPS_AFTER = (
-    'Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, '
-    '`sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd '
-    'service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container. On '
-    'Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static '
+    'Show me the job without its communities and keys. Ask me, then restart Netdata in the way that fits this '
+    'installation:\n'
+    '- Linux with systemd: `sudo systemctl restart netdata`\n'
+    '- Linux without systemd, or FreeBSD: `sudo service netdata restart`\n'
+    '- macOS with Homebrew: `brew services restart netdata`\n'
+    '- macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer '
+    'answers, then `sudo launchctl start com.github.netdata`\n'
+    '- Windows: `Restart-Service Netdata`\n'
+    '- Container: restart the container that runs Netdata\n'
+    '\n'
+    'On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static '
     'installs already grant. If Netdata cannot bind the port, show me the error and stop.',
     'Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send '
     'traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell '
@@ -709,15 +716,16 @@ def snmp_traps_prompt(goal, feature_steps='', anchor='snmp_traps_prompt'):
     text once, under `anchor`, and refers to it from the other entries that share it. Each text needs its own anchor."""
     steps = [*SNMP_TRAPS_PROMPT_STEPS_BEFORE, *([feature_steps] if feature_steps else []),
              *SNMP_TRAPS_PROMPT_STEPS_AFTER]
-    numbered = '\n'.join(f'{number}. {_indent_continuation(step)}' for number, step in enumerate(steps, 1))
+    numbered = '\n'.join(_list_item(number, step) for number, step in enumerate(steps, 1))
 
     return LiteralScalarString(f'## Goal\n\n{goal}\n\n## Steps\n\n{numbered}\n\n## Verify\n\n'
                                f'{SNMP_TRAPS_PROMPT_VERIFY}\n', anchor=anchor)
 
 
-def _indent_continuation(step):
+def _list_item(number, step):
+    marker = f'{number}. '
     first, *rest = step.split('\n')
-    return '\n'.join([first, *(f'   {line}' if line else '' for line in rest)])
+    return '\n'.join([marker + first, *(' ' * len(marker) + line if line else '' for line in rest)])
 
 
 SNMP_TRAPS_GOAL = 'Netdata on this machine receives SNMP traps from the devices I name, and rejects all others.'

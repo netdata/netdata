@@ -9,7 +9,13 @@ Netdata can read secrets from [[ name ]].
 The settings below belong in one entry under `jobs:` in the file. Ask me for its name.
 
 [% include 'agent_prompt/_config_steps.md' %]
-5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container.
+5. Ask me, then restart Netdata in the way that fits this installation:
+   - Linux with systemd: `sudo systemctl restart netdata`
+   - Linux without systemd, or FreeBSD: `sudo service netdata restart`
+   - macOS with Homebrew: `brew services restart netdata`
+   - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer answers, then `sudo launchctl start com.github.netdata`
+   - Windows: `Restart-Service Netdata`
+   - Container: restart the container that runs Netdata
 
 ## Verify
 

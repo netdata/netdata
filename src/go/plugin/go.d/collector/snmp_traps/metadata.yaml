@@ -720,7 +720,15 @@ modules:
                - "<sender engine ID>"
          ```
       8. In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask for them. If the job I choose to change already has trusted relays, show me them and ask me which to keep. Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.
-      9. Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container. On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata's packages and static installs already grant. If Netdata cannot bind the port, show me the error and stop.
+      9. Show me the job without its communities and keys. Ask me, then restart Netdata in the way that fits this installation:
+         - Linux with systemd: `sudo systemctl restart netdata`
+         - Linux without systemd, or FreeBSD: `sudo service netdata restart`
+         - macOS with Homebrew: `brew services restart netdata`
+         - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer answers, then `sudo launchctl start com.github.netdata`
+         - Windows: `Restart-Service Netdata`
+         - Container: restart the container that runs Netdata
+
+         On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata's packages and static installs already grant. If Netdata cannot bind the port, show me the error and stop.
       10. Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell me which UDP port a firewall in between must let through.
 
       ## Verify

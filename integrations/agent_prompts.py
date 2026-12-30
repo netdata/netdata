@@ -237,8 +237,10 @@ def finish_prompt(env, body):
 
 
 def _hide_code(text):
-    """Replace what must not be read as Markdown with placeholders. Returns the text and the function that restores
-    it."""
+    """Replace what must not be read as Markdown with placeholders.
+
+    Returns the text and the function that restores it.
+    """
     opaque = []
 
     def hide(match):
