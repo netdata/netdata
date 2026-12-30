@@ -302,10 +302,8 @@ func (p *plugin) create(job Config) {
 
 // jvmRow is what the applications Function says about a JVM.
 type jvmRow struct {
-	status  string
-	job     string
-	restart bool
-	detail  string
+	status string
+	detail string
 }
 
 // row returns the only JVM of an application.
@@ -325,10 +323,8 @@ func (p *plugin) row(application string) jvmRow {
 		cell := func(column string) any { return row[table.Columns[column].Index] }
 		if cell("Application") == application {
 			found = append(found, jvmRow{
-				status:  cell("Status").(string),
-				job:     cell("Job").(string),
-				restart: cell("Restart to unload").(bool),
-				detail:  cell("Details").(string),
+				status: cell("Status").(string),
+				detail: cell("Details").(string),
 			})
 		}
 	}
@@ -357,9 +353,10 @@ func send(t *testing.T, f *fakehost.Host, pid int) int {
 		PID:       pid,
 		StartTime: f.JVM.StartTime,
 	}
-	reply, err := http.DefaultClient.Do(
-		fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export)),
-	)
+	req := fakehost.NewExportRequest(t, f.Address(), id.String(), fakehost.EncodeExport(t, export))
+	// A changed job can restart the receiver, which ends the connections that the client keeps.
+	req.Close = true
+	reply, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.NoError(t, reply.Body.Close())
 	return reply.StatusCode
@@ -382,7 +379,6 @@ func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
 		jobs       []Config
 		change     func(p *plugin)
 		loaded     bool
-		wantJob    string
 		wantDetail string
 	}{
 		"no job":          {change: func(*plugin) {}, wantDetail: noJob},
@@ -390,7 +386,6 @@ func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
 		"never": {
 			jobs:       []Config{never},
 			change:     func(p *plugin) { p.job(never, "enable", "running") },
-			wantJob:    never.Name,
 			wantDetail: "load: never",
 		},
 		"disabled": {
@@ -427,7 +422,6 @@ func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
 				p.job(never, "update", "running")
 			},
 			loaded:     true,
-			wantJob:    never.Name,
 			wantDetail: "load: never",
 		},
 	}
@@ -439,10 +433,10 @@ func TestFunctionWorksWithoutLoadingJob(t *testing.T) {
 			test.change(p)
 			p.waitForStatus(testApplication, "Not monitored")
 			row := p.row(testApplication)
-			require.Equal(t, test.wantJob, row.job)
-			require.Equal(t, test.loaded, row.restart)
 			require.Contains(t, row.detail, test.wantDetail)
-			if !test.loaded {
+			if test.loaded {
+				require.Len(t, f.Attached(), 1)
+			} else {
 				require.Empty(t, f.Attached())
 				require.Equal(t, "127.0.0.1:0", f.Address(), "the receiver was never opened")
 			}
@@ -518,7 +512,7 @@ func TestFailedJobRunsWithoutUserAction(t *testing.T) {
 	p := startPlugin(t, newTestSystem(f), loading, never)
 	p.job(loading, "enable", "failed")
 	p.waitForStatus(testApplication, "Not monitored")
-	require.True(t, p.row(testApplication).restart)
+	require.Contains(t, p.row(testApplication).detail, "The job "+loading.Name+" has not started: ")
 	p.job(never, "enable", "running")
 	p.waitForJVMs(0, never, "not loaded")
 
@@ -708,14 +702,12 @@ func TestStartup(t *testing.T) {
 	runtime := newConfig(fakehost.JAR, host.LoadRuntime)
 	f := fakehost.New(t)
 	sys := newTestSystem(f)
-	sys.Interval = 50 * time.Millisecond
 	p := startPlugin(t, sys, startup)
 	p.job(startup, "enable", "running")
-	p.waitForStatus(testApplication, "Restart required")
+	p.waitForStatus(testApplication, "Launch option missing")
 	p.waitForJVMs(0, startup, "not loaded")
 	row := p.row(testApplication)
 	require.Contains(t, row.detail, "EnvironmentFile=-/usr/share/netdata/java/start.env")
-	require.False(t, row.restart)
 
 	offset := p.mark()
 	f.Proc.Remove(f.JVM.PID)
@@ -735,7 +727,7 @@ func TestStartup(t *testing.T) {
 	}
 	p.job(never, "update", "running")
 	p.waitForStatus(testApplication, "Not monitored")
-	require.True(t, p.row(testApplication).restart)
+	require.Contains(t, p.row(testApplication).detail, "stays until the application restarts")
 	requireFreePort(t, f)
 	require.Empty(t, f.Attached(), "nothing is loaded into a JVM that has the agent")
 	require.Len(t, f.Checked(), 1)

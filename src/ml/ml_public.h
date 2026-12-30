@@ -67,6 +67,8 @@ void ml_host_disconnected(RRDHOST *host);
 
 int ml_unittest(void);
 int ml_queue_host_order_unittest(RRDHOST *host);
+int ml_lifecycle_unittest(void);
+int ml_node_removal_unittest(int which);
 
 #ifdef __cplusplus
 };

@@ -16,9 +16,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.function.Predicate;
+import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.netdata.start.Eligibility;
+import org.netdata.start.Memory;
+import sun.tools.attach.HotSpotVirtualMachine;
 
 /** Runs only as the target user. Policy and identity grants come from the supervisor. */
 public final class NetdataAttach {
@@ -40,6 +43,11 @@ public final class NetdataAttach {
     private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
             + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
             + "|Flags|VMOptionsFile).*");
+
+    /** Java takes at least about this much, although a quarter of the memory can be less. */
+    private static final long SMALLEST_DEFAULT_HEAP = 124L << 20;
+    private static final Pattern HEAP_ADDRESS = Pattern.compile("\\[0x([0-9a-f]+)");
+    private static final Pattern MAPPING = Pattern.compile("([0-9a-f]+)-([0-9a-f]+) .*");
 
     static String agentOptions(String agent, String config) {
         String options = "otel.javaagent.configuration-file=" + config;
@@ -193,6 +201,88 @@ public final class NetdataAttach {
         return present ? PRESENT : READY;
     }
 
+    /** Returns the maximum heap that Java chooses with these options and this much memory. */
+    static long maximumHeap(List<String> options, long memory) {
+        String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
+        if (maximum != null) return bytes(maximum);
+        String assumed = lastValue(options, "-XX:MaxRAM=");
+        long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
+        String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
+        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+    }
+
+    private static String lastValue(List<String> options, String... names) {
+        String value = null;
+        for (String option : options) {
+            for (String name : names) {
+                if (option.startsWith(name)) value = option.substring(name.length());
+            }
+        }
+        return value;
+    }
+
+    private static long bytes(String size) {
+        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(size.length() - 1))));
+        return Long.parseLong(shift == 0 ? size : size.substring(0, size.length() - 1)) << shift;
+    }
+
+    /** Returns how much of this heap is in memory, or 0 when the JVM does not tell its address. */
+    static long residentHeap(String heapInfo, Stream<String> smaps, long maximum) {
+        long start = HEAP_ADDRESS.matcher(heapInfo).results().map(MatchResult::group)
+                .mapToLong(address -> Long.parseLong(address.substring(3), 16)).min().orElse(0);
+        if (start == 0) return 0;
+        long resident = 0;
+        long outside = 0;
+        boolean inHeap = false;
+        for (String line : (Iterable<String>) smaps::iterator) {
+            var mapping = MAPPING.matcher(line);
+            if (mapping.matches()) {
+                long from = Long.parseUnsignedLong(mapping.group(1), 16);
+                long to = Long.parseUnsignedLong(mapping.group(2), 16);
+                long overlap = Math.min(to, start + maximum) - Math.max(from, start);
+                inHeap = from >= 0 && overlap > 0;
+                outside = to - from - overlap;
+            } else if (inHeap && line.startsWith("Rss:")) {
+                // In a mapping that is not only heap, the other part can be the one in memory.
+                resident += Math.max((Long.parseLong(line.replaceAll("[^0-9]", "")) << 10) - outside, 0);
+            }
+        }
+        return Math.min(resident, maximum);
+    }
+
+    private static String reply(InputStream reply) throws IOException {
+        try (reply) {
+            return new String(reply.readNBytes(64 * 1024), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Memory memory(String pid) {
+        return new Memory(Path.of("/proc"), pid, Path.of("/sys/fs/cgroup"));
+    }
+
+    /** Answers like the launcher at the next start. */
+    static String examineStart(Path process, Memory memory) throws IOException {
+        List<String> options = launchOptions(process);
+        long visible;
+        try {
+            visible = memory.visible();
+        } catch (IOException e) {
+            return e.getMessage(); // The word for what cannot be read.
+        }
+        String refusal = memory.refuseStart(maximumHeap(options, visible), Memory.heapShare(options));
+        return refusal == null ? READY : refusal;
+    }
+
+    private static String examineLoad(HotSpotVirtualMachine vm, String pid) throws IOException {
+        Path proc = Path.of("/proc", pid);
+        long maximum = Long.parseLong(reply(vm.printFlag("MaxHeapSize")).trim().split("=")[1]);
+        long resident;
+        try (Stream<String> smaps = Files.lines(proc.resolve("smaps"))) {
+            resident = residentHeap(reply(vm.executeJCmd("GC.heap_info")), smaps, maximum);
+        }
+        return memory(pid).refuseLoad(maximum, resident, Memory.heapShare(launchOptions(proc)));
+    }
+
     private static void requestGrant(BufferedReader in, String stage) throws IOException {
         System.out.println(stage);
         System.out.flush();
@@ -221,6 +311,8 @@ public final class NetdataAttach {
                         || !launch.equals(supportedApplication(proc))) {
                     outcome = Eligibility.STACK;
                 } else {
+                    String refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
+                    if (refusal != null) return refusal;
                     requestGrant(in, "LOAD");
                     outcome = "UNKNOWN";
                     vm.loadAgent(agent, options);
@@ -246,7 +338,10 @@ public final class NetdataAttach {
             if (args[0].equals("attach") && args.length == 4) {
                 outcome = attach(args[1], args[2], args[3]);
             } else if (args[0].equals("examine") && args.length == 3) {
-                outcome = examine(Path.of("/proc", args[1]), Path.of(args[2]));
+                Path process = Path.of("/proc", args[1]);
+                String launch = examine(process, Path.of(args[2]));
+                // An error in the second part must not look like a success.
+                outcome = launch.equals(READY) ? examineStart(process, memory(args[1])) : launch;
             }
         } catch (Throwable ignored) {
             // As above.

@@ -17,6 +17,7 @@ func TestWhyNoJob(t *testing.T) {
 	const (
 		add      = `add the job orders@shop with application "orders", service "shop" and load "startup" or "runtime".`
 		off      = "No running job, because the service discovery jvm is off. To monitor the application, enable the discovery or "
+		creates  = "Netdata creates the job orders@shop now. This takes a few seconds."
 		exists   = "No running job. If the job orders@shop exists, enable or restart it. Otherwise "
 		nameGone = `Another application, "a.b" of the service "shop", has the same job name a_b@shop. ` +
 			"Rename the JAR or the service of one of them to monitor both."
@@ -33,10 +34,13 @@ func TestWhyNoJob(t *testing.T) {
 		app    jvm.Process
 		holder jvm.Process
 		off    bool
-		want   string
+		// after is the time since the last list.
+		after time.Duration
+		want  string
 	}{
-		"job disabled, removed or not created yet": {listed: []jvm.Process{orders}, app: orders, want: exists + add},
-		"not listed yet": {app: orders, want: exists + add},
+		"new target":              {listed: []jvm.Process{orders}, app: orders, after: creation - 1, want: creates},
+		"job disabled or removed": {listed: []jvm.Process{orders}, app: orders, after: creation, want: exists + add},
+		"not listed yet":          {app: orders, want: exists + add},
 		"too young": {
 			listed: []jvm.Process{young}, app: orders,
 			want: "Netdata creates the job orders@shop when the application has been running for a minute.",
@@ -54,7 +58,7 @@ func TestWhyNoJob(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			a, _ := newTestApplications()
+			a, c := newTestApplications()
 			if !test.off {
 				_, leave := a.follow()
 				defer leave()
@@ -62,9 +66,23 @@ func TestWhyNoJob(t *testing.T) {
 			if test.listed != nil {
 				a.Listed(test.listed)
 			}
+			c.advance(test.after)
 			require.Equal(t, test.want, a.WhyNoJob(test.app.Application, test.holder.Application))
 		})
 	}
+}
+
+// A new pipeline creates the jobs of all targets again.
+func TestWhyNoJobAfterTheDiscoveryStarts(t *testing.T) {
+	a, c := newTestApplications()
+	orders := java(alice, "orders", time.Hour)
+	a.Listed([]jvm.Process{orders})
+	c.advance(creation)
+	_, leave := a.follow()
+	defer leave()
+	require.Contains(t, a.WhyNoJob(orders.Application, jvm.Application{}), "Netdata creates the job orders@shop now.")
+	c.advance(creation)
+	require.Contains(t, a.WhyNoJob(orders.Application, jvm.Application{}), "No running job.")
 }
 
 func TestJobToAddHasAllFields(t *testing.T) {

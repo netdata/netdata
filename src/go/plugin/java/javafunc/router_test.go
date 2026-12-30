@@ -24,16 +24,14 @@ func (f *fixture) Applications() ([]Application, error) {
 	f.reads++
 	return []Application{{
 		Name:       "checkout",
-		Job:        "checkout@shop",
-		Service:    "shop",
+		Owner:      "shop.service",
 		JAR:        "checkout-1.4.jar",
 		Instance:   "instance",
 		PID:        12,
 		Status:     "Collecting",
 		HTTP:       "Collecting",
-		Pools:      "1 observed",
+		Pools:      "Collecting · pools: 1",
 		LastSample: "2026-01-03T00:00:00Z",
-		Restart:    true,
 	}}, f.err
 }
 
@@ -103,11 +101,30 @@ func TestReadOnlyProtocol(t *testing.T) {
 				require.NotContains(t, result, "data")
 				return
 			}
-			require.Len(t, result["columns"], 13)
-			want := []any{"checkout", "checkout@shop", "shop", "", "checkout-1.4.jar", "instance", float64(12), "Collecting", "Collecting", "1 observed", "2026-01-03T00:00:00Z", true, ""}
-			require.Equal(t, []any{want}, result["data"])
+			want := map[string]any{
+				"Application": "checkout", "Owner": "shop.service", "PID": float64(12), "Status": "Collecting",
+				"Details": "", "HTTP": "Collecting", "Pools": "Collecting · pools: 1", "Last sample": "2026-01-03T00:00:00Z",
+				"JAR file": "checkout-1.4.jar", "Instance": "instance",
+			}
+			require.Equal(t, []map[string]any{want}, cells(t, result))
 		})
 	}
+}
+
+// cells returns the rows by the names of the columns.
+func cells(t *testing.T, table map[string]any) []map[string]any {
+	t.Helper()
+	columns := table["columns"].(map[string]any)
+	var rows []map[string]any
+	for _, data := range table["data"].([]any) {
+		require.Len(t, data, len(columns))
+		row := make(map[string]any)
+		for name, column := range columns {
+			row[name] = data.([]any)[int(column.(map[string]any)["index"].(float64))]
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func TestRejectPayloadBeforeRefresh(t *testing.T) {

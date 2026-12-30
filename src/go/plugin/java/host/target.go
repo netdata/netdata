@@ -18,6 +18,8 @@ type target struct {
 	agent  jvm.Agent
 	// missing is set for a marked process that the list does not contain.
 	missing bool
+	// option matters only for a JVM without the agent.
+	option option
 }
 
 // assessment combines the facts about a JVM with the job of its application. The
@@ -28,11 +30,22 @@ type assessment struct {
 	detail string
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
-	// wanted is set when the JVM belongs in the queue of the helper.
-	wanted bool
+	// wanted is what the helper shall do next.
+	wanted work
 	// collects is set when exports of this JVM may be published.
 	collects bool
 }
+
+// work is what the helper can do with a JVM.
+type work int
+
+const (
+	nothing work = iota
+	// loading puts the agent into the running JVM.
+	loading
+	// checking finds out whether the application can start with the launch option.
+	checking
+)
 
 // Progress towards an agent in the JVM.
 const (
@@ -40,7 +53,9 @@ const (
 	statusDeferred  = "Deferred"
 	statusAttaching = "Attaching"
 	statusChecking  = "Checking"
-	// statusRestart asks the user to add the launch option.
+	// statusNoOption asks the user to add the launch option.
+	statusNoOption = "Launch option missing"
+	// statusRestart is for an application that gets the option with its next start.
 	statusRestart = "Restart required"
 )
 
@@ -59,13 +74,12 @@ const (
 )
 
 const (
-	detailNever = "The job loads no agent and accepts no data (load: never). " +
-		"To monitor the application, set load to startup or runtime in the job."
-	detailNeverLoaded = detailNever + " The loaded agent stays until the application restarts. " +
+	detailNeverLoaded = " The loaded agent stays until the application restarts. " +
 		"If the application has the launch option of Netdata, remove it before."
-	detailUnconfirmed = "Load unconfirmed. No repeat attempt until application restart."
-	detailPriorLoad   = "Previous load possible. Restart the application to recover monitoring."
-	detailMissing     = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
+	detailWaiting   = "Netdata loads the agent into one JVM after the other. This one is waiting for its turn."
+	detailAttaching = "Netdata loads the agent now. This takes a few seconds."
+	detailPriorLoad = "Previous load possible. Restart the application to recover monitoring."
+	detailMissing   = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
 		"If this stays, restart the application."
 	detailChecking  = "Netdata checks whether the application can start with the launch option."
 	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
@@ -77,8 +91,19 @@ const (
 		"Check that the application responds and that the host has free CPU time."
 )
 
-var detailDeferred = fmt.Sprintf("Host monitoring limit reached. Netdata loads the agent into up to %d running JVMs. "+
-	"Set load to startup in the job to load the agent with the next start instead.", maxProducers)
+// Netdata loads the agent into a limited number of running JVMs. The launch option has
+// no such limit, so the check for it tells what the user can do.
+var (
+	limitReached = fmt.Sprintf("Netdata loads the agent into up to %d running JVMs of a host, and it has done so. ",
+		maxProducers)
+	detailDeferred     = limitReached + "Set load to startup in the job to load the agent with the next start instead."
+	detailLimitRefused = limitReached + "Loading it with the next start of the application (load: startup) does not work either. "
+)
+
+func detailNever(app jvm.Application) string {
+	return fmt.Sprintf("The job %s loads no agent and accepts no data (load: never). "+
+		"To monitor the application, set load to startup or runtime in this job.", app.JobName())
+}
 
 // detailCrowded explains missing data when the receiver has refused connections.
 var detailCrowded = fmt.Sprintf("Netdata has no free connection for this JVM. "+
@@ -103,9 +128,9 @@ func (h *Host) assess(t *target) assessment {
 	case reg == nil:
 		a.status = statusNotMonitored
 	case collector == nil:
-		a.status, a.detail = statusNotMonitored, detailNever
+		a.status, a.detail = statusNotMonitored, detailNever(t.Application)
 		if a.mayBeLoaded {
-			a.detail = detailNeverLoaded
+			a.detail += detailNeverLoaded
 		}
 	case t.agent.Refusal != "" && !t.marked:
 		// A load into the running JVM would find the same reason.
@@ -113,30 +138,37 @@ func (h *Host) assess(t *target) assessment {
 	case starting && !a.mayBeLoaded:
 		a.status, a.detail = statusQueued, t.Reason
 	case collector.load == LoadStartup && !a.mayBeLoaded:
-		h.assessCheck(&a, t, collector, busy)
+		h.assessStart(&a, t, collector, busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
 		a.status, a.detail = statusUnsupported, detailAttachOff
 	default:
-		var attempt protocol.Result
-		if collector.load == LoadRuntime {
-			attempt = collector.tried[t.ID]
-		}
-		h.assessLoad(&a, t, attempt, busy)
+		h.assessLoad(&a, t, collector, busy)
 		a.collects = a.mayBeLoaded
 	}
 	return a
 }
 
-// assessCheck describes a JVM without the agent when the job waits for a restart
-// with the launch option. The caller holds mu.
-func (h *Host) assessCheck(a *assessment, t *target, reg *Registration, busy bool) {
-	attempt := reg.tried[t.ID]
+// assessCheck tells what the check for the launch option has found. It returns false
+// when the application could have the option.
+func (a *assessment) assessCheck(result protocol.Result, busy bool) bool {
 	switch {
-	case busy || attempt.Status == "":
-		a.status, a.detail, a.wanted = statusChecking, detailChecking, !busy
-		return
-	case attempt.Status != protocol.Ready:
-		a.status, a.detail = attempt.Status, attempt.Detail
+	case result.Status == protocol.Ready:
+		return false
+	case result.Status != "":
+		a.status, a.detail = result.Status, result.Detail
+	default:
+		a.status, a.detail = statusChecking, detailChecking
+		if !busy {
+			a.wanted = checking
+		}
+	}
+	return true
+}
+
+// assessStart describes a JVM without the agent when the job waits for a restart
+// with the launch option. The caller holds mu.
+func (h *Host) assessStart(a *assessment, t *target, reg *Registration, busy bool) {
+	if a.assessCheck(reg.checked[t.ID], busy) {
 		return
 	}
 	shared := h.shared[t.Unit]
@@ -145,14 +177,17 @@ func (h *Host) assessCheck(a *assessment, t *target, reg *Registration, busy boo
 			return
 		}
 	}
-	a.status, a.detail = statusRestart, launchInstructions(t.Unit, shared)
+	a.status, a.detail = statusNoOption, launchInstructions(t.Process, shared, t.option)
+	if t.option == laterOption && !shared {
+		a.status = statusRestart
+	}
 }
 
-// obstacle returns a status if another JVM stands against the lines for the unit of t.
-// They would reach that JVM, too, and it might not start then. The caller holds mu.
+// obstacle returns a status if another JVM stands against the option for the unit of t.
+// It would reach that JVM, too, and it might not start then. The caller holds mu.
 func (h *Host) obstacle(t *target, reg *Registration) (status, detail string) {
 	for _, other := range h.replicas[t.Application] {
-		outcome := reg.tried[other.ID].Status
+		outcome := reg.checked[other.ID].Status
 		switch {
 		case other.Unit != t.Unit:
 		case other.marked:
@@ -171,14 +206,19 @@ func (h *Host) obstacle(t *target, reg *Registration) (status, detail string) {
 }
 
 // assessLoad describes a JVM that has the agent or shall get it now.
-func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.Result, busy bool) {
-	if (t.marked || t.agent.Running) && attempt.Status == protocol.Blocked {
+func (h *Host) assessLoad(a *assessment, t *target, reg *Registration, busy bool) {
+	attempt := reg.tried[t.ID]
+	switch {
+	case attempt.Status == protocol.Blocked && (t.marked || t.agent.Running):
 		// Something else has loaded the agent since then.
+		attempt = protocol.Result{}
+	case attempt.Status == protocol.Unknown && t.agent.Running:
+		// The load took longer than the helper has waited.
 		attempt = protocol.Result{}
 	}
 	switch {
 	case busy && h.current.loads():
-		a.status, a.detail = statusAttaching, detailUnconfirmed
+		a.status, a.detail = statusAttaching, detailAttaching
 	case attempt.Status == protocol.Attached && !a.mayBeLoaded:
 		// Somebody removed the marker, and the agent has no thread.
 		a.status, a.detail, a.mayBeLoaded = protocol.Unknown, detailPriorLoad, true
@@ -191,8 +231,16 @@ func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.Result, bus
 		a.status, a.detail = protocol.Unknown, detailPriorLoad
 	case h.full:
 		a.status, a.detail = statusDeferred, detailDeferred
+		if !a.assessCheck(reg.checked[t.ID], busy) {
+			break
+		}
+		if a.status == statusChecking || a.status == protocol.Unknown {
+			a.status, a.detail = statusDeferred, limitReached+a.detail
+		} else {
+			a.detail = detailLimitRefused + a.detail
+		}
 	default:
-		a.status, a.wanted = statusQueued, true
+		a.status, a.detail, a.wanted = statusQueued, detailWaiting, loading
 	}
 }
 
@@ -201,7 +249,7 @@ func (h *Host) assessLoad(a *assessment, t *target, attempt protocol.Result, bus
 func (a assessment) withExport(app ingest.Application) assessment {
 	switch {
 	case app.Fresh:
-		a.status = statusCollecting
+		a.status, a.detail = statusCollecting, ""
 	case a.status == protocol.Attached && app.LastSeen.IsZero():
 		a.status, a.detail = statusWaitingForData, detailNoData
 	case a.status == protocol.Attached:
@@ -233,7 +281,7 @@ func (j *JVMs) count(a assessment, load Load) {
 		j.Collecting++
 	case load == LoadRuntime && (a.status == statusQueued || a.status == statusDeferred || a.status == statusAttaching):
 		j.Waiting++
-	case a.status == statusQueued || a.status == statusChecking || a.status == statusRestart:
+	case a.status == statusQueued || a.status == statusChecking || a.status == statusNoOption || a.status == statusRestart:
 		j.NotLoaded++
 	case load.collects() && (a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded):
 		j.Refused++

@@ -257,7 +257,6 @@ func TestDiscoveredJobLivesWithItsApplication(t *testing.T) {
 		"service":     "checkout",
 		"load":        "never",
 	}, d.options("checkout@checkout"))
-	require.Equal(t, "checkout@checkout", d.row("checkout").job)
 	require.Equal(t, "Netdata creates the job young@young when the application has been running for a minute.",
 		d.row("young").detail)
 	code, reason = d.call("config "+pipelineID+" test", ruleForm(t, stockRule(t)))
@@ -322,7 +321,7 @@ func TestOptIn(t *testing.T) {
 		"checkout@checkout": "never", "orders@orders": "never", "billing-api@billing-api": "never",
 		"ledger@ledger": "never", "refused@refused": "never",
 	})
-	require.Contains(t, d.row("checkout").detail, "set load to startup or runtime in the job")
+	require.Contains(t, d.row("checkout").detail, "The job checkout@checkout loads no agent")
 
 	// One application.
 	d.job(newConfig(fakehost.JAR, host.LoadRuntime), "update", "running")
@@ -364,6 +363,7 @@ func TestOptIn(t *testing.T) {
 	d.wait(offset, regexp.QuoteMeta("CONFIG "+testTemplateID+":checkout@checkout delete"))
 	d.passes()
 	require.NotContains(t, d.jobs(), "checkout@checkout")
+	d.advance(time.Minute)
 	require.Contains(t, d.row("checkout").detail,
 		`Otherwise add the job checkout@checkout with application "checkout", service "checkout" and load "startup" or "runtime".`)
 	d.create(newConfig(fakehost.JAR, host.LoadRuntime))
@@ -401,6 +401,7 @@ func TestJobsWithoutDiscovery(t *testing.T) {
 
 	// A disabled job stays disabled when its application returns.
 	d.job(newConfig("disabled.jar", host.LoadNever), "disable", "disabled")
+	d.advance(time.Minute)
 	require.Contains(t, d.row("disabled").detail, "If the job disabled@disabled exists, enable or restart it.")
 	offset := d.mark()
 	d.remove(disabled.PID)
@@ -505,7 +506,6 @@ func TestApplicationsWithOneJobName(t *testing.T) {
 	require.Equal(t, "a.b", d.options("a_b@shop")["application"])
 	row := d.row("a_b")
 	require.Equal(t, "Not monitored", row.status)
-	require.Empty(t, row.job)
 	require.Contains(t, row.detail, `Another application, "a.b" of the service "shop", has the same job name a_b@shop.`)
 
 	d.remove(first.PID)

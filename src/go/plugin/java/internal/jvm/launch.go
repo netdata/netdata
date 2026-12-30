@@ -4,6 +4,8 @@ package jvm
 
 import (
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -89,13 +91,36 @@ func optionRefusal(option string) string {
 		strings.HasPrefix(option, "-Xrun"),
 		strings.HasPrefix(strings.ToLower(option), "-dotel."):
 		return protocol.RefusalDetail(protocol.RefusedConfig)
-	case strings.HasPrefix(option, "-D"), strings.HasPrefix(option, "-X"),
-		option == "-server", option == "-ea", option == "-da":
+	case strings.HasPrefix(option, "-D"), strings.HasPrefix(option, "-X"), slices.Contains(harmlessOptions, optionName(option)):
 		return ""
 	default:
-		return unsupportedLaunch
+		name := optionName(option)
+		if !validOptionName.MatchString(name) {
+			name = "in front of -jar that Netdata does not know"
+		}
+		return "The agent is not loaded into a JVM with the Java option " + name + ". " +
+			"If the application does not need the option, remove it and restart the application."
 	}
 }
+
+// harmlessOptions change neither the program that runs nor what the agent needs.
+var harmlessOptions = []string{
+	"-server", "-verbose", "--enable-preview",
+	"-ea", "-enableassertions", "-da", "-disableassertions",
+	"-esa", "-enablesystemassertions", "-dsa", "-disablesystemassertions",
+	"--add-exports", "--add-modules", "--add-opens", "--add-reads", "--enable-native-access",
+}
+
+// optionName leaves out the value, which can be private.
+func optionName(option string) string {
+	if end := strings.IndexAny(option, "=:"); end >= 0 {
+		return option[:end]
+	}
+	return option
+}
+
+// validOptionName keeps anything that is not an option out of the text for users.
+var validOptionName = regexp.MustCompile(`^--?[a-z][A-Za-z0-9-]{0,40}$`)
 
 // isLaunchOption compares only the name of the file, because the path can contain
 // links, and it must not make Netdata open a path that an application has chosen. The

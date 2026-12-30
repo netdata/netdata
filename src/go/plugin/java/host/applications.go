@@ -4,6 +4,7 @@ package host
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -44,22 +45,23 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 			a.detail = detailCrowded
 		}
 		row := javafunc.Application{
-			Name:       cmp.Or(t.Application.Name, unnamedApplication),
-			Service:    t.Application.Service,
-			Account:    t.Application.Account,
-			JAR:        t.JAR,
-			Instance:   instance,
-			PID:        t.PID,
-			Status:     a.status,
-			HTTP:       cmp.Or(app.HTTP, "Not observed"),
-			Pools:      cmp.Or(app.Pools, "Not observed"),
-			LastSample: "Never",
-			Restart:    a.mayBeLoaded,
-			Detail:     a.detail,
+			Name:     cmp.Or(t.Application.Name, unnamedApplication),
+			Owner:    cmp.Or(t.Unit, t.Application.Account),
+			PID:      t.PID,
+			Status:   a.status,
+			Detail:   a.detail,
+			HTTP:     app.HTTP,
+			Pools:    app.Pools,
+			JAR:      t.JAR,
+			Instance: instance,
 		}
-		if job := t.Application.JobName(); h.registrations[t.Application] != nil {
-			row.Job = job
-		} else if a.status == statusNotMonitored {
+		job := t.Application.JobName()
+		switch cause := h.recentFailure(t.Application, now); {
+		case h.registrations[t.Application] != nil:
+		case a.status != statusNotMonitored:
+		case cause != nil:
+			row.Detail = fmt.Sprintf("The job %s has not started: %v. Netdata tries again every minute.", job, cause)
+		default:
 			row.Detail = h.discovery.WhyNoJob(t.Application, holders[job])
 		}
 		if !app.LastSeen.IsZero() {
@@ -67,6 +69,9 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 		}
 		rows = append(rows, row)
 	}
-	slices.SortFunc(rows, func(a, b javafunc.Application) int { return cmp.Compare(a.PID, b.PID) })
+	// The dashboard keeps this order of the JVMs of one application.
+	slices.SortFunc(rows, func(a, b javafunc.Application) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.PID, b.PID))
+	})
 	return rows, nil
 }

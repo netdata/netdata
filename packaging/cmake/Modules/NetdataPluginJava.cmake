@@ -26,6 +26,7 @@ if(ENABLE_PLUGIN_JAVA)
         OUTPUT "${JAVA_BUNDLE_DIR}/complete"
                "${JAVA_BUNDLE_DIR}/install/attach/NetdataAttach.class"
                "${JAVA_BUNDLE_DIR}/install/attach/org/netdata/start/Eligibility.class"
+               "${JAVA_BUNDLE_DIR}/install/attach/org/netdata/start/Memory.class"
                "${JAVA_BUNDLE_DIR}/install/runtime/bin/java"
                "${JAVA_BUNDLE_DIR}/install/netdata-java-start.jar"
                "${JAVA_BUNDLE_DIR}/install/netdata-javaagent-extension.jar"
@@ -44,6 +45,7 @@ if(ENABLE_PLUGIN_JAVA)
                 src/collectors/java.plugin/launcher/MANIFEST.MF
                 src/collectors/java.plugin/launcher/org/netdata/start/Eligibility.java
                 src/collectors/java.plugin/launcher/org/netdata/start/Launcher.java
+                src/collectors/java.plugin/launcher/org/netdata/start/Memory.java
                 "${CMAKE_BINARY_DIR}/opentelemetry-javaagent.properties"
                 "${CMAKE_BINARY_DIR}/start.env"
                 src/collectors/java.plugin/extension/pom.xml

@@ -918,6 +918,19 @@
 - Feat(go.d/mssql): show which queries waited, for what, and when ([#25917](https://github.com/netdata/netdata/issues/25917))
 - Fix(go.d): log no errors when a plugin stops normally ([#25920](https://github.com/netdata/netdata/issues/25920))
 - Fix(go.d): name only existing functions in the discovery form help ([#25919](https://github.com/netdata/netdata/issues/25919))
+- Fix(cgroups.plugin): read memory.swap.current for unified containers ([#25680](https://github.com/netdata/netdata/issues/25680))
+- Web: limit host selections in the URL path ([#25923](https://github.com/netdata/netdata/issues/25923))
+- Websocket: remove clients without using the command pipe ([#25926](https://github.com/netdata/netdata/issues/25926))
+- Facets: guard histogram time bounds against overflow ([#25914](https://github.com/netdata/netdata/issues/25914))
+- Database: wait for the lock when reviving an obsolete dimension ([#25924](https://github.com/netdata/netdata/issues/25924))
+- Database: handle chart contexts that sanitize to an empty string ([#25925](https://github.com/netdata/netdata/issues/25925))
+- Streaming: drop function replies when their sender is gone ([#25922](https://github.com/netdata/netdata/issues/25922))
+- Fix(cgroups.plugin): restore the memory usage of systemd services ([#25929](https://github.com/netdata/netdata/issues/25929))
+- Feat(java.plugin): load the Java agent when an application starts ([#25928](https://github.com/netdata/netdata/issues/25928))
+- Regenerate integrations docs ([#25913](https://github.com/netdata/netdata/issues/25913))
+- Ml: store model times as uint32_t to shrink models ([#25706](https://github.com/netdata/netdata/issues/25706))
+- Packaging/windows: pin the MSYS protobuf MSYS2 dropped ([#25931](https://github.com/netdata/netdata/issues/25931))
+- Feat(java.plugin): check the memory before loading the agent and show the next step ([#25936](https://github.com/netdata/netdata/issues/25936))
 
 ## [2.13.0] - 2026-11-19
 

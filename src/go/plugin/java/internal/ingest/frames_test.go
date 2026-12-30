@@ -300,8 +300,8 @@ func TestFrameBacklog(t *testing.T) {
 				now = now.Add(time.Second)
 			} else {
 				status := s.Snapshot(now, maxAge)[0]
-				assert.Contains(t, status.HTTP, "backlog dropped")
-				assert.Contains(t, status.Pools, "backlog dropped")
+				assert.Contains(t, status.HTTP, "Skipped delayed data")
+				assert.Contains(t, status.Pools, "Skipped delayed data")
 			}
 			rows := s.Collect(now, maxAge)
 			require.Len(t, rows, 1)

@@ -136,25 +136,19 @@ func waitForExit(t *testing.T, pid int) unix.WaitStatus {
 
 // The options of a service can hide what the launcher must read.
 func TestSeesLimits(t *testing.T) {
-	const (
-		meminfo = "self/root/proc/meminfo"
-		limit   = "self/root/sys/fs/cgroup/system.slice/orders.service/memory.max"
-	)
 	for name, test := range map[string]struct {
-		files []string
+		file  string
 		group string
 		want  bool
 	}{
-		"both":                 {files: []string{meminfo, limit}, want: true},
-		"ProcSubset=pid":       {files: []string{limit}},
-		"hidden cgroups":       {files: []string{meminfo}},
-		"outside every cgroup": {files: []string{meminfo, "self/root/sys/fs/cgroup/memory.max"}, group: "/"},
+		"limit":                {file: "system.slice/orders.service/memory.max", want: true},
+		"no memory accounting": {file: "system.slice/orders.service/cgroup.controllers", want: true},
+		"hidden cgroups":       {file: "cgroup.controllers"},
+		"outside every cgroup": {file: "memory.max", group: "/"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newTarget(t)
-			for _, file := range test.files {
-				r.Write(file, "")
-			}
+			r.Write("self/root/sys/fs/cgroup/"+test.file, "")
 			group := cmp.Or(test.group, "/system.slice/orders.service")
 			require.Equal(t, test.want, seesLimits(r.Dir, testRequest().PID, group))
 		})
@@ -176,8 +170,9 @@ func TestHiddenFrom(t *testing.T) {
 	mounted := filepath.Join(r.Dir, "self/root", bundleDir())
 	require.NoError(t, os.MkdirAll(filepath.Dir(mounted), 0o755))
 	require.NoError(t, os.Symlink(bundleDir(), mounted))
-	require.Equal(t, protocol.RefusedLimits, hiddenFrom(r.Dir, pid))
+	require.Equal(t, protocol.RefusedMeminfo, hiddenFrom(r.Dir, pid))
 	r.Write("self/root/proc/meminfo", "")
+	require.Equal(t, protocol.RefusedLimits, hiddenFrom(r.Dir, pid))
 	r.Write("self/root/sys/fs/cgroup/system.slice/orders.service/memory.max", "")
 	require.Empty(t, hiddenFrom(r.Dir, pid))
 	r.WriteOf(pid, "cgroup", "4:memory:/orders\n0::/system.slice/orders.service\n")

@@ -12,14 +12,14 @@ import (
 // JVMs with the launch option do not count, because the user has chosen them.
 const maxProducers = 6
 
-// task is one run of the helper for a job. It loads the agent into a JVM, or with
-// LoadStartup it checks whether the application can have the launch option.
+// task is one run of the helper for a job.
 type task struct {
 	reg     *Registration
 	process jvm.Process
+	work    work
 }
 
-func (t *task) loads() bool { return t.reg.load == LoadRuntime }
+func (t *task) loads() bool { return t.work == loading }
 
 func (t *task) request() protocol.Request {
 	return protocol.Request{
@@ -53,12 +53,18 @@ func (h *Host) dispatch() *task {
 		p := h.pending[0]
 		h.pending = h.pending[1:]
 		// The job may have ended or changed since the list, and the limit may be reached.
-		if t := h.targets[p.ID]; t == nil || !h.assess(t).wanted {
+		t := h.targets[p.ID]
+		if t == nil {
+			continue
+		}
+		wanted := h.assess(t).wanted
+		if wanted == nothing {
 			continue
 		}
 		next := &task{
 			reg:     h.collector(p.Application),
 			process: p,
+			work:    wanted,
 		}
 		if next.loads() {
 			// The agent starts to export before the helper answers.
@@ -75,6 +81,7 @@ func (h *Host) dispatch() *task {
 // been loaded. An interrupted task does not count as an attempt, so the next list
 // decides from the marker whether the JVM is tried again.
 func (h *Host) settle(done *task, outcome protocol.Result, interrupted bool) {
+	defer h.report()
 	h.tasks.Lock()
 	defer h.tasks.Unlock()
 	id := done.process.ID
@@ -84,8 +91,12 @@ func (h *Host) settle(done *task, outcome protocol.Result, interrupted bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.current = nil
-	if !interrupted {
+	switch {
+	case interrupted:
+	case done.loads():
 		done.reg.tried[id] = outcome
+	default:
+		done.reg.checked[id] = outcome
 	}
 	t := h.targets[id]
 	if t != nil {

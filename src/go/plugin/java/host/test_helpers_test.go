@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -35,9 +38,16 @@ func applicationOf(jar string) jvm.Application {
 }
 
 // discoveryRecorder stands in for the discovery.
-type discoveryRecorder struct{ lists [][]jvm.Process }
+type discoveryRecorder struct {
+	lists [][]jvm.Process
+	// next is when it asks for another list.
+	next time.Duration
+}
 
-func (r *discoveryRecorder) Listed(processes []jvm.Process) { r.lists = append(r.lists, processes) }
+func (r *discoveryRecorder) Listed(processes []jvm.Process) time.Duration {
+	r.lists = append(r.lists, processes)
+	return r.next
+}
 
 func (r *discoveryRecorder) WhyNoJob(app, holder jvm.Application) string {
 	return fmt.Sprintf("no job for %s, held by %q", app.JobName(), holder.Name)
@@ -49,8 +59,11 @@ func newHost(t *testing.T) (*fakehost.Host, *Host) {
 	return f, New(System{
 		ProcDir:       f.Proc.Dir,
 		MarkerDir:     f.Markers,
+		UnitDir:       t.TempDir(),
 		Now:           time.Now,
 		Interval:      time.Minute,
+		LookInterval:  5 * time.Second,
+		ListPause:     time.Millisecond,
 		Listen:        f.Listen,
 		NewPeerLookup: f.NewPeerLookup,
 		Attach:        f.Attach,
@@ -86,12 +99,47 @@ func start(t *testing.T, h *Host) (stop func()) {
 	return stop
 }
 
+// addOption writes the file of the command that the Function shows.
+func addOption(t *testing.T, h *Host, unit string, age time.Duration) {
+	t.Helper()
+	path := filepath.Join(h.sys.UnitDir, unit+".d", optionFile)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("[Service]\n"+environmentLine()+"\n"), 0o600))
+	added := h.sys.Now().Add(-age)
+	require.NoError(t, os.Chtimes(path, added, added))
+}
+
+// keepListing lists the JVMs all the time, unlike the service itself.
+func keepListing(t *testing.T, h *Host) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			h.refresh(ctx)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
 // applications returns the rows that the Function shows.
 func applications(t *testing.T, h *Host) []javafunc.Application {
 	t.Helper()
 	rows, err := h.Applications()
 	require.NoError(t, err)
 	return rows
+}
+
+// mayBeLoaded reports whether only a restart removes the agent from the JVM of a row.
+func mayBeLoaded(t *testing.T, h *Host, row javafunc.Application) bool {
+	t.Helper()
+	id, ok := procfs.ParseID(row.Instance)
+	require.True(t, ok)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.assess(h.targets[id]).mayBeLoaded
 }
 
 // waitForStatus waits until the Function shows one application with this status.

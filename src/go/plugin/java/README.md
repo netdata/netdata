@@ -108,7 +108,8 @@ The plugin-level [`java.conf`](config/java.conf) only enables the plugin and its
 `java: no` below `modules` removes the jobs and the discovery. The host part keeps listing JVMs, and the Function keeps
 showing them.
 
-The **Details** column of the Java applications table tells why an application has no running job and what to do.
+The **Details** column of the Java applications table names the job of an application that isn't monitored, or tells why
+it has none and what to do.
 
 Restart Netdata to apply file changes. A saved UI configuration takes precedence over the file and replaces the whole
 job. The plugin requires an Agent that restores saved choices before starting a job.
@@ -124,17 +125,28 @@ the agent stays out.
 
 1. The user sets `load: startup`. The helper examines the running JVMs of the application and answers for each whether
    its next start would work with the launch option. This reads files only and does not contact the JVM.
-2. The Java applications table shows the status **Restart required** with [what to add](host/launch.go), or the reason
-   and what to change first. The lines for a systemd service reach all its JVMs, so they appear only when every JVM of
-   the service belongs to this application and passes the check. For a service that also runs other Java programs, and
-   outside a service, the table shows the option for [one `java` command](#the-option-in-one-java-command) instead. That
-   reaches no other JVM, so the other JVMs don't matter. Netdata does not examine programs whose job has `load: never`.
-   JVMs that the helper has loaded before cannot be checked and have to restart once.
-3. The user adds the lines and restarts the application.
+2. The Java applications table shows the status **Launch option missing** with [a command](host/launch.go), or the
+   reason and what to change first. An option for a systemd service reaches all its JVMs, so the command appears only
+   when every JVM of the service belongs to this application and passes the check. For a service that also runs other
+   Java programs, and outside a service, the table shows the option for
+   [one `java` command](#the-option-in-one-java-command) instead. That reaches no other JVM, so the other JVMs don't
+   matter. Netdata does not examine programs whose job has `load: never`. JVMs that the helper has loaded before cannot
+   be checked and have to restart once.
+3. The user copies the command. It creates one file for the service and lets systemd read it. The name of the unit is
+   an argument of the script and never a part of it, and a name that systemd would not accept gets no command.
 
-   ```ini
-   [Service]
-   EnvironmentFile=-/usr/share/netdata/java/start.env
+   ```bash
+   sudo sh -c 'umask 022; d=/etc/systemd/system/$0.d; mkdir -p "$d" && printf "%s\n" "[Service]" "EnvironmentFile=-/usr/share/netdata/java/start.env" > "$d/netdata-java.conf" && systemctl daemon-reload' shop.service
+   ```
+
+   Then the user restarts the application, or its instances one after the other. The table names the restart command of
+   each JVM. Netdata [reads the file](host/option.go) if it can. For a JVM that is older than the file, the table shows
+   the status **Restart required**. For a JVM that has started since then without the agent, it tells that the option
+   has not reached the application. `ls /etc/systemd/system/*.d/netdata-java.conf` lists all services with the option.
+   This command removes it, and the next restart ends the monitoring:
+
+   ```bash
+   sudo rm /etc/systemd/system/shop.service.d/netdata-java.conf && sudo systemctl daemon-reload
    ```
 
 4. systemd reads `start.env` at each start. It sets `JDK_JAVA_OPTIONS`, which adds
@@ -142,36 +154,40 @@ the agent stays out.
 5. The JVM runs the [launcher](../../../collectors/java.plugin/launcher/org/netdata/start/Launcher.java) before the
    application. It works on Java 8 and later and never lets an error reach the application. It makes the
    [same checks](../../../collectors/java.plugin/launcher/org/netdata/start/Eligibility.java) as the Attach client,
-   compares the checksums of the agent files, needs 96 MiB in addition to the maximum heap and starts the agent.
+   compares the checksums of the agent files, [checks the memory](#memory) and starts the agent.
    Otherwise the application runs without it. JDK tools and other Java programs of the service never get the agent, but
    they read the option, too.
 6. When `java -jar` starts without the agent on Java 17, 21 or 25, an idle thread keeps the
-   [reason](internal/protocol/refusal.go) in its name, such as `netdata-memory`. The table explains it.
+   [reason](internal/protocol/refusal.go) in its name, such as `netdata-options`. The table explains it. A name like
+   `netdata-m120` also has the missing MiB.
 
 The option alone is the consent to load. Netdata loads nothing itself, so these JVMs don't count for the limit of six.
 
 `EnvironmentFile=` takes precedence over `Environment=` in a systemd service. The check refuses applications that
-already have their own `JDK_JAVA_OPTIONS`, because the lines would replace these options without a message.
+already have their own `JDK_JAVA_OPTIONS`, because the file would replace these options without a message.
+
+The launcher and the helper accept only [Java options that they know](internal/jvm/launch.go), because others can change
+which program runs. The table names the option that they refuse.
 
 ### What can keep an application from starting
 
 The launcher cannot help when the JVM ends before it runs, or when something else fails because of the option. The check
-finds these causes in the running JVMs and then shows no lines:
+finds these causes in the running JVMs and then shows no command:
 
 - The service cannot read the launcher, for example with `InaccessiblePaths=` or a different root directory. systemd
   reads `start.env` outside these restrictions, so the option is set anyway.
 - The JVM runs in a profile of AppArmor or a domain of SELinux. It can deny access, but `/proc` tells only its name.
   The check accepts AppArmor profiles in complain mode and the SELinux types `unconfined_*`, which services without a
   policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
-  reads the files as the application user. Users who have allowed access can add the lines without the check.
+  reads the files as the application user. Users who have allowed access can add the option without the check.
 - The Java runtime has no module `java.instrument`.
 - The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
   agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
   doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
   applications for both values of `load`.
 
-The check cannot see the following, so the table tells how to go back. The first two concern only the lines for a
-service:
+The check cannot see the following, so the table tells how to go back. The first two concern only the option for a
+whole service:
 
 - Other `java` commands of the service that aren't running, for example in `ExecStartPre=` or earlier in a start
   script. The causes above apply to them, too.
@@ -180,11 +196,37 @@ service:
 - Later changes of the runtime or the isolation of the service, or a deleted launcher.
   [Installation and removal](../../../../packaging/java/README.md) keep the launcher readable at every moment.
 
-Memory never keeps an application from starting, because the launcher decides about it. The host and each enclosing
-group must have room for the maximum heap and 96 MiB, below both `memory.max` and `memory.high`. When the launcher
-cannot read the limits, the application runs without the agent. The check finds three reasons for that: `ProcSubset=pid`
-hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service, and hosts with
-cgroup v1 have them elsewhere.
+### Memory
+
+An application with a memory limit must not be killed because of the agent. The
+[check](../../../collectors/java.plugin/launcher/org/netdata/start/Memory.java) runs in the launcher, and in the Attach
+client right before a load. It assumes that the heap grows to its maximum, and adds what a JVM with the agent needs
+besides. These amounts are above the highest values measured with Java 21, with many clients and many classes. An
+application that needs much more outside its heap, for example for direct buffers, is not covered.
+
+| When | Memory that must be free below every limit |
+| --- | --- |
+| The JVM starts | The maximum heap and 464 MiB, minus what the JVM uses already |
+| The JVM runs | What the heap can still grow, and 464 MiB minus what the JVM uses outside its heap, but at least 256 MiB |
+
+An application is often still starting when Netdata loads the agent, so a load has to count the same 464 MiB. The check
+before the launch option uses the rule of the launcher, and the memory of the running JVM counts as free. It asks for at
+least 160 MiB for the agent. This is more than the launcher asks for only when the JVM already uses more than about
+300 MiB outside its heap.
+
+- The limits are `memory.max` and `memory.high` of all enclosing groups. A group without them doesn't count. Inactive
+  file pages count as free, because the kernel reclaims them. The tables of the garbage collector add 1/32 to the heap.
+- The host needs the same amount of available memory, but at most 256 MiB of the heap count there. Without `-Xmx`, Java
+  takes a quarter of the memory as the maximum, whatever the application needs. Few hosts have that much left, and
+  their applications run nevertheless. A limit, however, is meant for this application.
+- The table tells how much memory is missing, or which value cannot be read. The number is enough for each limit that
+  is too small, and has a reserve of 16 MiB. When the maximum heap follows from the limit, the number includes the
+  larger heap.
+- JVMs that start at the same moment below one limit see the same free memory. The check cannot add them up.
+
+When the launcher cannot read a value, the application runs without the agent. The check finds three reasons for that:
+`ProcSubset=pid` hides `/proc/meminfo`, `ProtectControlGroups=private` or `strict` hides the limits above the service,
+and hosts with cgroup v1 have them elsewhere.
 
 ### The option in one java command
 
@@ -198,18 +240,21 @@ file first. It deletes the launcher seconds later, and only when no process has 
 for services that also run other Java programs and for applications outside a service, which include the services of
 `systemd --user`.
 
-Use it, too, when the lines for a service have no effect. They reach only programs that inherit the environment of
-the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then shows the same
-lines again after the restart.
+Use it, too, when the option for a service has no effect. It reaches only programs that inherit the environment of
+the service. Commands such as `env -i`, `sudo` and `su` clear it, and cron sets its own. The table then tells after the
+restart that the process started without the option.
 
 The command must be in a shell script. Programs that start `java` themselves, such as systemd with `ExecStart=` and
 supervisord with `command=`, don't expand `$(…)`. Let them start a script that runs the command with `exec`.
 
 ## From a running JVM to charts
 
-1. The host part lists the JVMs when the plugin starts and every minute. [Listing](internal/jvm/) needs no privileges.
-   It offers every complete list to the discovery and [reconciles](host/reconcile.go) it with the
-   [load markers](internal/marker/) and the registrations.
+1. The host part lists the JVMs when the plugin starts and at least every minute. Every five seconds it looks whether
+   other `java` processes run than before or a service has got the launch option, and
+   [lists the JVMs again](host/host.go) if so. It also does that when a job starts, when a JVM is old enough for a load
+   or an application for its job, and at the first export of an unknown JVM. Lists take less than a tenth of the time,
+   however often applications start. [Listing](internal/jvm/) needs no privileges. It offers every complete list to the
+   discovery and [reconciles](host/reconcile.go) it with the [load markers](internal/marker/) and the registrations.
 2. A [running job](collector/java/run.go) registers and requests a list at once. The first job with `load: startup` or
    `load: runtime` opens the receiver on a port that only privileged processes can open. The
    [control loop](host/control.go) [dispatches](host/dispatch.go) one load or check at a time for all jobs.
@@ -228,7 +273,8 @@ supervisord with `command=`, don't expand `$(…)`. Let them start a script that
 
 The read-only [Java applications Function](javafunc/router.go) reads a [snapshot](host/applications.go) without listing
 processes or loading agents. The chart of JVMs by monitoring state and the Function use the same
-[assessment](host/target.go) of each JVM.
+[assessment](host/target.go) of each JVM. The [log](host/report.go) has one line for each JVM of a job that got the
+agent or cannot have it.
 
 ## When something fails or ends
 
@@ -290,8 +336,8 @@ application has it, and restart the application. Until then, the agent tries to 
 to the application's output. Only the JVM itself can write a few lines there, once, about the agent or the launch
 option.
 
-Removing Netdata needs no order. The removal deletes `start.env` first, so services with the lines start without the
-option from then on. It keeps the launcher while a running process still has the option.
+Removing Netdata needs no order. The removal deletes `start.env` first, so services with the option start without
+it from then on. It keeps the launcher while a running process still has the option.
 
 Run `java.plugin --status` as root or as the Netdata account to list the JVMs that need a restart. This works after
 monitoring stops. Use `--help` or `--version` for command information.

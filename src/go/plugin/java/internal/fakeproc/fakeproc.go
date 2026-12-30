@@ -71,6 +71,7 @@ func JVM(pid int, uid uint32, jar string) jvm.Process {
 			Service: name,
 		},
 		Unit:        name + ".service",
+		RunningUnit: name + ".service",
 		Age:         JVMAge,
 		Monitorable: true,
 		Eligible:    true,

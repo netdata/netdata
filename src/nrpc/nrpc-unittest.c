@@ -2115,6 +2115,57 @@ static void reg_serving_worker(void *arg) {
     nrpc_serving_finished();
 }
 
+// The storms of sections 6, 7 and 9 run on a worker thread, for a minimum
+// number of rounds AND until the main thread reports that it hit the race:
+// a fixed number of rounds can be over before the main thread gets to look.
+// The extra rounds also sleep while the entry is live: on a busy host the main
+// thread may only get to run while the worker is preempted, possibly always in
+// a dead window.
+// The time limit on the extra rounds makes a race that is never hit fail the
+// test, not hang it.
+#define REG_STORM_TIMEOUT_UT (10 * USEC_PER_SEC)
+
+struct reg_storm {
+    size_t rounds;            // worker only, until it is joined
+    usec_t extra_started_ut;  // worker only, when the minimum rounds ended
+    bool observed;            // set by the main thread
+    bool done;                // set by the worker
+};
+
+static bool reg_storm_next_round(struct reg_storm *s, size_t min_rounds) {
+    if(s->rounds >= min_rounds) {
+        if(__atomic_load_n(&s->observed, __ATOMIC_ACQUIRE))
+            return false;
+
+        usec_t now_ut = now_monotonic_usec();
+        if(s->rounds == min_rounds)
+            s->extra_started_ut = now_ut;
+        else if(now_ut - s->extra_started_ut >= REG_STORM_TIMEOUT_UT)
+            return false;
+    }
+
+    s->rounds++;
+    return true;
+}
+
+// call it once per round, while the entry is live
+static void reg_storm_live_window(struct reg_storm *s, size_t min_rounds) {
+    if(s->rounds > min_rounds && !__atomic_load_n(&s->observed, __ATOMIC_ACQUIRE))
+        sleep_usec(1 * USEC_PER_MS);
+}
+
+static void reg_storm_observed(struct reg_storm *s) {
+    __atomic_store_n(&s->observed, true, __ATOMIC_RELEASE);
+}
+
+static void reg_storm_finished(struct reg_storm *s) {
+    __atomic_store_n(&s->done, true, __ATOMIC_RELEASE);
+}
+
+static bool reg_storm_running(struct reg_storm *s) {
+    return !__atomic_load_n(&s->done, __ATOMIC_ACQUIRE);
+}
+
 #define REG_RACE_N 20000
 #define REG_RACE_HELP_A "reg race help A"
 #define REG_RACE_TAGS_A "top"
@@ -2123,17 +2174,17 @@ static void reg_serving_worker(void *arg) {
 
 struct reg_race_ctx {
     RRDHOST *host;
-    bool done;
+    struct reg_storm storm;
 };
 
 static void reg_race_worker(void *arg) {
     struct reg_race_ctx *c = arg;
-    for(size_t i = 0; i < REG_RACE_N; i++)
+    while(reg_storm_next_round(&c->storm, REG_RACE_N)) {
         nrpc_method_register(&(struct nrpc_method_desc) {
             .owner = rrdhost_nrpc_owner(c->host),
             .name = "reg-race-fn",
-            .help = (i & 1) ? REG_RACE_HELP_A : REG_RACE_HELP_B,
-            .tags = (i & 1) ? REG_RACE_TAGS_A : REG_RACE_TAGS_B,
+            .help = (c->storm.rounds & 1) ? REG_RACE_HELP_A : REG_RACE_HELP_B,
+            .tags = (c->storm.rounds & 1) ? REG_RACE_TAGS_A : REG_RACE_TAGS_B,
             .timeout_s = 10,
             .priority = 0,
             .version = 1,
@@ -2142,8 +2193,10 @@ static void reg_race_worker(void *arg) {
             .source = NRPC_SOURCE_DAEMON,
             .handler = nrpc_unittest_noop_cb,
         });
+        reg_storm_live_window(&c->storm, REG_RACE_N);
+    }
 
-    __atomic_store_n(&c->done, true, __ATOMIC_RELEASE);
+    reg_storm_finished(&c->storm);
 }
 
 struct reg_race_check {
@@ -2178,7 +2231,7 @@ struct reg_destroy_ctx {
     struct nrpc_ut_owner_probe probe;
     struct nrpc_registry_owner owner_desc;
     NRPC_OWNER synth;
-    bool done;
+    struct reg_storm storm;
 };
 
 static void reg_destroy_worker(void *arg) {
@@ -2199,7 +2252,7 @@ static void reg_destroy_worker(void *arg) {
         .handler = nrpc_unittest_noop_cb,
     };
 
-    for(size_t i = 0; i < REG_DESTROY_N; i++) {
+    while(reg_storm_next_round(&c->storm, REG_DESTROY_N)) {
         nrpc_registry_init(&c->owner_desc);
 
         desc.name = "reg-destroy-fn";
@@ -2209,10 +2262,11 @@ static void reg_destroy_worker(void *arg) {
         nrpc_method_register(&desc);
         nrpc_method_unregister(c->synth, "reg-destroy-del-fn", NRPC_SOURCE_DAEMON);
 
+        reg_storm_live_window(&c->storm, REG_DESTROY_N);
         nrpc_registry_destroy(c->synth);
     }
 
-    __atomic_store_n(&c->done, true, __ATOMIC_RELEASE);
+    reg_storm_finished(&c->storm);
 
     nrpc_serving_finished();
 }
@@ -2311,13 +2365,13 @@ static void rr_worker_b(void *arg) {
 #define REG_IDRACE_N 20000
 struct reg_idrace_ctx {
     RRDHOST *host;
-    bool done;
+    struct reg_storm storm;
 };
 
 static void reg_idrace_worker(void *arg) {
     struct reg_idrace_ctx *c = arg;
     nrpc_serving_started();
-    for(size_t i = 0; i < REG_IDRACE_N; i++)
+    while(reg_storm_next_round(&c->storm, REG_IDRACE_N)) {
         nrpc_method_register(&(struct nrpc_method_desc) {
             .owner = rrdhost_nrpc_owner(c->host),
             .name = "reg-idrace-fn",
@@ -2325,14 +2379,16 @@ static void reg_idrace_worker(void *arg) {
             .tags = "top",
             .timeout_s = 10,
             .priority = 100,
-            .version = 1 + (uint32_t)(i & 1),
+            .version = 1 + (uint32_t)(c->storm.rounds & 1),
             .access = HTTP_ACCESS_ANONYMOUS_DATA,
             .sync = true,
             .source = NRPC_SOURCE_DAEMON,
             .handler = nrpc_unittest_noop_cb,
         });
+        reg_storm_live_window(&c->storm, REG_IDRACE_N);
+    }
     nrpc_serving_finished();
-    __atomic_store_n(&c->done, true, __ATOMIC_RELEASE);
+    reg_storm_finished(&c->storm);
 }
 
 int nrpc_registry_unittest(void) {
@@ -2819,31 +2875,21 @@ int nrpc_registry_unittest(void) {
     //    see a mixed pair (nor freed bytes)
     {
         int before = errors;
-        struct reg_race_ctx ctx = { .host = host, .done = false };
+        struct reg_race_ctx ctx = { .host = host };
         struct reg_race_check check = { 0 };
 
-        nrpc_method_register(&(struct nrpc_method_desc) {
-            .owner = rrdhost_nrpc_owner(host),
-            .name = "reg-race-fn",
-            .help = REG_RACE_HELP_A,
-            .tags = REG_RACE_TAGS_A,
-            .timeout_s = 10,
-            .priority = 0,
-            .version = 1,
-            .access = HTTP_ACCESS_ANONYMOUS_DATA,
-            .sync = true,
-            .source = NRPC_SOURCE_DAEMON,
-            .handler = nrpc_unittest_noop_cb,
-        });
-
+        // only the worker registers it: an entry from before the storm would count as a hit
         ND_THREAD *t = nd_thread_create("reg-race", NETDATA_THREAD_OPTION_DONT_LOG, reg_race_worker, &ctx);
         if(!t) {
             fprintf(stderr, "  FAILED race: could not create the worker thread\n");
             errors++;
         }
         else {
-            while(!__atomic_load_n(&ctx.done, __ATOMIC_ACQUIRE))
+            while(reg_storm_running(&ctx.storm)) {
                 nrpc_catalog_host_foreach(rrdhost_nrpc_owner(host), NRPC_CATALOG_FILTER_USER, reg_race_check_cb, &check);
+                if(check.observations)
+                    reg_storm_observed(&ctx.storm);
+            }
 
             nd_thread_join(t);
 
@@ -2861,8 +2907,8 @@ int nrpc_registry_unittest(void) {
         nrpc_method_unregister(rrdhost_nrpc_owner(host), "reg-race-fn", NRPC_SOURCE_DAEMON);
 
         if(errors == before)
-            fprintf(stderr, "  OK race: %zu consistent help/tags observations against %d re-registrations\n",
-                    check.observations, REG_RACE_N);
+            fprintf(stderr, "  OK race: %zu consistent help/tags observations against %zu re-registrations\n",
+                    check.observations, ctx.storm.rounds);
     }
 
     // 7. destroy vs reader: registry destroy retires the operation gate (mark
@@ -2880,7 +2926,6 @@ int nrpc_registry_unittest(void) {
 
         struct reg_destroy_ctx ctx = {
             .probe = { .wants_del = true },
-            .done = false,
         };
         ctx.synth = (NRPC_OWNER){ .ptr = &ctx.probe };
         ctx.owner_desc = (struct nrpc_registry_owner){
@@ -2899,7 +2944,7 @@ int nrpc_registry_unittest(void) {
         else {
             size_t available_hits = 0, rendered_hits = 0;
 
-            while(!__atomic_load_n(&ctx.done, __ATOMIC_ACQUIRE)) {
+            while(reg_storm_running(&ctx.storm)) {
                 if(nrpc_method_available(ctx.synth, "reg-destroy-fn"))
                     available_hits++;
 
@@ -2907,6 +2952,9 @@ int nrpc_registry_unittest(void) {
                 nrpc_catalog_render_global_functions(ctx.synth, wb, true);
                 if(strstr(buffer_tostring(wb), "\"reg-destroy-fn\""))
                     rendered_hits++;
+
+                if(available_hits && rendered_hits)
+                    reg_storm_observed(&ctx.storm);
             }
 
             nd_thread_join(t);
@@ -2926,9 +2974,9 @@ int nrpc_registry_unittest(void) {
             }
 
             if(errors == before)
-                fprintf(stderr, "  OK destroy-race: %zu available + %zu rendered observations across %d full "
+                fprintf(stderr, "  OK destroy-race: %zu available + %zu rendered observations across %zu full "
                                 "init/register/destroy cycles, no reader ever met a freed dictionary\n",
-                        available_hits, rendered_hits, REG_DESTROY_N);
+                        available_hits, rendered_hits, ctx.storm.rounds);
         }
     }
 
@@ -3056,7 +3104,7 @@ int nrpc_registry_unittest(void) {
     {
         int before = errors;
 
-        struct reg_idrace_ctx ctx = { .host = host, .done = false };
+        struct reg_idrace_ctx ctx = { .host = host };
         ND_THREAD *t = nd_thread_create("reg-idrace", NETDATA_THREAD_OPTION_DONT_LOG, reg_idrace_worker, &ctx);
         if(!t) {
             fprintf(stderr, "  FAILED identity-race: could not create the worker thread\n");
@@ -3064,9 +3112,11 @@ int nrpc_registry_unittest(void) {
         }
         else {
             size_t removed = 0, missed = 0;
-            while(!__atomic_load_n(&ctx.done, __ATOMIC_ACQUIRE)) {
-                if(nrpc_method_unregister(rrdhost_nrpc_owner(host), "reg-idrace-fn", NRPC_SOURCE_DAEMON))
+            while(reg_storm_running(&ctx.storm)) {
+                if(nrpc_method_unregister(rrdhost_nrpc_owner(host), "reg-idrace-fn", NRPC_SOURCE_DAEMON)) {
                     removed++;
+                    reg_storm_observed(&ctx.storm);
+                }
                 else
                     missed++;
             }
@@ -3086,9 +3136,9 @@ int nrpc_registry_unittest(void) {
             }
 
             if(errors == before)
-                fprintf(stderr, "  OK identity-race: %zu deletes landed, %zu refused/absent, against %d "
+                fprintf(stderr, "  OK identity-race: %zu deletes landed, %zu refused/absent, against %zu "
                                 "re-registrations; converged to absent\n",
-                        removed, missed, REG_IDRACE_N);
+                        removed, missed, ctx.storm.rounds);
         }
     }
 
