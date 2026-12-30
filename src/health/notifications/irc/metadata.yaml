@@ -45,7 +45,7 @@
               ```
           - name: 'SEND_IRC'
             default_value: 'YES'
-            description: "Set `SEND_IRC` YES."
+            description: "Set `SEND_IRC` YES. If the `nc` command is not in the `$PATH` of Netdata, also set `nc` to its full path, or Netdata turns this method off."
             required: true
           - name: 'IRC_NETWORK'
             default_value: ''

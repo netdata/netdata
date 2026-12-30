@@ -11,7 +11,7 @@ First, run the check under Verify without waiting. If the charts are there, Netd
 
 [% endif %]
 [% include 'agent_prompt/_config_steps.md' %]
-5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, or restart its container.
+5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container.
 [% else %]
 There is nothing to configure. Check that Netdata is running on this machine.
 [% endif %]

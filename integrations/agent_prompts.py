@@ -28,8 +28,8 @@ TEMPLATES = {
     'deploy': 'agent_prompt/deploy.md',
 }
 
-# Plugins that write the metadata's module_name in the `module` field of their charts, and those that write no module but
-# the metadata's plugin_name in the `plugin` field. A plugin belongs here only once its source shows that it does.
+# Plugins that write the metadata's module_name in the `module` field of their charts, and those that write no module
+# but the metadata's plugin_name in the `plugin` field. A plugin belongs here only once its source shows that it does.
 _CHART_MODULE_PLUGINS = {'go.d.plugin', 'ebpf-go.plugin', 'python.d.plugin'}
 _CHART_PLUGIN_PLUGINS = {'netflow-plugin', 'netdata'}
 
@@ -237,7 +237,8 @@ def finish_prompt(env, body):
 
 
 def _hide_code(text):
-    """Replace what must not be read as Markdown with placeholders. Returns the text and the function that restores it."""
+    """Replace what must not be read as Markdown with placeholders. Returns the text and the function that restores
+    it."""
     opaque = []
 
     def hide(match):

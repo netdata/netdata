@@ -674,7 +674,7 @@ modules:
 
       ## Steps
 
-      1. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install) or `C:\Program Files\Netdata\etc\netdata` (Windows). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me.
+      1. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), `/usr/local/netdata/etc/netdata` (macOS), `/opt/homebrew/etc/netdata` (Homebrew), `/usr/local/etc/netdata` (Homebrew on Intel, FreeBSD) or `C:\Program Files\Netdata\etc\netdata` (Windows). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me.
       2. If `go.d/snmp_traps.conf` exists there, back it up. If it does not, create it from that directory with `./edit-config --editor true go.d/snmp_traps.conf`, which creates it from the stock file when there is one, without opening an editor.
       3. If the file already has trap jobs under `jobs:`, tell me for each one its name, address and port, and whether it accepts any sender or any community. Never show me its communities or keys. Ask me whether to change one of these jobs or add another one. In a job I choose to change, keep the settings it has, except as the steps below say, and ask me below only for what is missing or open to everyone. Tell me that this prompt does not restrict a job I do not choose to change.
          - It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 address) or `::/0` (every IPv6 address), or has ranges that together cover every IPv4 or every IPv6 address.
@@ -720,7 +720,7 @@ modules:
                - "<sender engine ID>"
          ```
       8. In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask for them. If the job I choose to change already has trusted relays, show me them and ask me which to keep. Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.
-      9. Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, or restart its container. On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata's packages and static installs already grant. If Netdata cannot bind the port, show me the error and stop.
+      9. Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container. On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata's packages and static installs already grant. If Netdata cannot bind the port, show me the error and stop.
       10. Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell me which UDP port a firewall in between must let through.
 
       ## Verify

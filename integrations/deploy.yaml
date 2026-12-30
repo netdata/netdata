@@ -554,9 +554,9 @@
         ## Verify
 
         1. `docker stack ps netdata` shows one running task for each active node in `docker node ls`. Nodes download the image first, so allow several minutes. If a task fails, show me its error (`docker stack ps --no-trunc netdata`) and stop.
-        2. Find the Netdata container of this node with `docker ps --filter name=netdata_netdata`. `docker exec <container> curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
-        3. If the file has `NETDATA_CLAIM_TOKEN`, run `docker exec <container> netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute. This checks only this node: ask me to confirm in Netdata Cloud that the others are there.
-        4. Tell me the installed version, how many nodes run Netdata, and whether this node is connected to Netdata Cloud.
+        2. Find the Netdata container of this node with `docker ps --filter name=netdata_netdata`. If there is none because the availability of this node in `docker node ls` is not `Active`, do not change its availability: ask me to choose an active node, and to run this check and the next one there. `docker exec <container> curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
+        3. If the file has `NETDATA_CLAIM_TOKEN`, run `docker exec <container> netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute. This checks only one node: ask me to confirm in Netdata Cloud that the others are there.
+        4. Tell me the installed version, how many nodes run Netdata, and whether the node of these checks is connected to Netdata Cloud.
       commands:
         - channel: nightly
           command: |

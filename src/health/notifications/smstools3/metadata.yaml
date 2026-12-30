@@ -49,7 +49,7 @@
               ```
           - name: 'SEND_SMS'
             default_value: 'YES'
-            description: "Set `SEND_SMS` to `YES`."
+            description: "Set `SEND_SMS` to `YES`. If the `sendsms` command is not in the `$PATH` of Netdata, also set `sendsms` to its full path, or Netdata turns this method off."
             required: true
           - name: 'DEFAULT_RECIPIENT_SMS'
             default_value: ''

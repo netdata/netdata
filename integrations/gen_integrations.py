@@ -259,7 +259,8 @@ def load_categories():
         CATEGORY_VALIDATOR.validate(categories)
     except ValidationError as e:
         warn(
-            f'Failed to validate {CATEGORIES_FILE} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {CATEGORIES_FILE} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             CATEGORIES_FILE)
         sys.exit(1)
 
@@ -288,7 +289,8 @@ def load_flows():
                 FLOWS_VALIDATOR.validate(data)
             except ValidationError as e:
                 warn(
-                    f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+                    f'Failed to validate {file} against the schema: {e.message} '
+                    f'(path: {"/".join(str(p) for p in e.absolute_path)})',
                     file)
                 continue
 
@@ -355,7 +357,8 @@ def _load_deploy_file(file, repo):
         DEPLOY_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -393,7 +396,8 @@ def _load_exporter_file(file, repo):
         EXPORTER_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -441,7 +445,8 @@ def _load_agent_notification_file(file, repo):
         AGENT_NOTIFICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -489,7 +494,8 @@ def _load_cloud_notification_file(file, repo):
         CLOUD_NOTIFICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -537,7 +543,8 @@ def _load_logs_file(file, repo):
         LOGS_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -585,7 +592,8 @@ def _load_authentication_file(file, repo):
         AUTHENTICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -633,7 +641,8 @@ def _load_secretstore_file(file, repo):
         SECRETSTORE_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -681,7 +690,8 @@ def _load_service_discovery_file(file, repo):
         SERVICE_DISCOVERY_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -737,7 +747,8 @@ def dedupe_integrations(integrations, ids):
         if ids.get(i['id'], False):
             first_path, first_index = ids[i['id']]
             warn(
-                f'Duplicate integration ID found at {i["_src_path"]} index {i["_index"]} (original definition at {first_path} index {first_index}), ignoring that integration.',
+                f'Duplicate integration ID found at {i["_src_path"]} index {i["_index"]} '
+                f'(original definition at {first_path} index {first_index}), ignoring that integration.',
                 i['_src_path'])
         else:
             tmp_integrations.append(i)

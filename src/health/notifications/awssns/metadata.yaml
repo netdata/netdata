@@ -50,7 +50,7 @@
             required: false
           - name: 'SEND_AWSSNS'
             default_value: 'YES'
-            description: "Set `SEND_AWSSNS` to YES"
+            description: "Set `SEND_AWSSNS` to YES. If the `aws` command is not in the `$PATH` of Netdata, also set `aws` to its full path, or Netdata turns this method off."
             required: true
           - name: 'AWSSNS_MESSAGE_FORMAT'
             default_value: '${status} on ${host} at ${date}: ${chart} ${value_string}'

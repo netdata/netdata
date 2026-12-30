@@ -569,9 +569,10 @@ SNMP_TRAPS_SETUP = setup_block(
 # Every key and claim here comes from src/go/plugin/go.d/collector/snmp_traps. The listener accepts any sender and any
 # community unless the job says otherwise, so the prompt has the user choose both.
 SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
-    'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install) or '
-    '`C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a container, the directory is inside it. '
-    'If there is none, stop and tell me.',
+    'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), '
+    '`/usr/local/netdata/etc/netdata` (macOS), `/opt/homebrew/etc/netdata` (Homebrew), `/usr/local/etc/netdata` '
+    '(Homebrew on Intel, FreeBSD) or `C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a '
+    'container, the directory is inside it. If there is none, stop and tell me.',
     'If `go.d/snmp_traps.conf` exists there, back it up. If it does not, create it from that directory with '
     '`./edit-config --editor true go.d/snmp_traps.conf`, which creates it from the stock file when there is one, '
     'without opening an editor.',
@@ -657,9 +658,10 @@ SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
 )
 SNMP_TRAPS_PROMPT_STEPS_AFTER = (
     'Show me the job without its communities and keys. Ask me, then restart Netdata: `sudo systemctl restart netdata`, '
-    '`Restart-Service Netdata` on Windows, or restart its container. On Linux, a port below 1024 needs the '
-    '`CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static installs already grant. If Netdata cannot '
-    'bind the port, show me the error and stop.',
+    '`sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd '
+    'service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container. On '
+    'Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static '
+    'installs already grant. If Netdata cannot bind the port, show me the error and stop.',
     'Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send '
     'traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell '
     'me which UDP port a firewall in between must let through.',

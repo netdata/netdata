@@ -9,7 +9,7 @@ Netdata exports its metrics to [[ name ]].
 The settings below belong in one connector section of the file, named `[<connector type>:<instance name>]`. Ask me for the instance name.
 
 [% include 'agent_prompt/_config_steps.md' %]
-5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, or restart its container.
+5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, `Restart-Service Netdata` on Windows, or restart its container.
 
 ## Verify
 

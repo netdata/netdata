@@ -33,15 +33,16 @@ RULES = '\n'.join((
     '',
     '- Ask me before using sudo or restarting a service.',
     '- Change only what this prompt names; back up a file before editing it.',
-    "- Do not change firewall rules, or any user or service other than Netdata's own. If a prerequisite needs a change on "
+    "- Do not change firewall rules, or any user or service other than Netdata's own. If a prerequisite needs a change "
+    "on "
     'another system or service, check it, tell me exactly what to change, and wait for me.',
     '- If a step fails, show me the error and stop; do not retry blindly.',
     '- Ask me for any credential you need. Put secrets only in the file or command this prompt names, and never repeat '
     'them back to me.',
 ))
 # In the step that creates a configuration file. The hand-written prompts have that step without it.
-WINDOWS_SHELL = (' On Windows, run it in the MSYS2 shell that Netdata installs, `C:\\Program Files\\Netdata\\msys2.exe`; if '
-                 'you cannot, tell me and wait.')
+WINDOWS_SHELL = (' On Windows, run it in the MSYS2 shell that Netdata installs, `C:\\Program '
+                 'Files\\Netdata\\msys2.exe`; if you cannot, tell me and wait.')
 
 
 @functools.cache
@@ -188,7 +189,8 @@ class CollectorPromptTest(unittest.TestCase):
 
     @staticmethod
     def example(**fields):
-        return {'name': 'Basic', 'description': 'D.', 'config': 'jobs:\n  - name: local\n    address: 0.0.0.0\n', **fields}
+        return {'name': 'Basic', 'description': 'D.',
+                'config': 'jobs:\n  - name: local\n    address: 0.0.0.0\n', **fields}
 
     @staticmethod
     def options(description):
@@ -205,7 +207,8 @@ class CollectorPromptTest(unittest.TestCase):
                 self.assertIn('## Goal\n\nNetdata on this machine collects Example data.\n\n## Before', text)
 
     def test_steps_are_numbered_without_gaps(self):
-        for options in ({}, {'options': self.options('Notes.')}, {'examples': {'list': [self.example(agent_prompt=True)]}}):
+        for options in ({}, {'options': self.options('Notes.')},
+                        {'examples': {'list': [self.example(agent_prompt=True)]}}):
             with self.subTest(options):
                 self.assertEqual(list('12345'), re.findall(r'^(\d)\. ', self.prompt(**options), re.MULTILINE))
 
@@ -219,12 +222,13 @@ class CollectorPromptTest(unittest.TestCase):
     def test_notes_replace_the_list_when_nothing_is_required(self):
         text = self.prompt(options=self.options('Two sections:\n\n- `[a]`\n\n```ini\n[a]\n  x = y|z\n```\n'))
         self.assertIn('\n3. Two sections:\n\n   - `[a]`\n\n   ```ini\n   [a]\n     x = y|z\n   ```\n\n'
-                      '   Ask me for the values this needs, and leave every other setting at its default.\n4. Write', text)
+                      '   Ask me for the values this needs, and leave every other setting at its default.\n4. '
+                      'Write', text)
 
     def test_one_paragraph_of_notes_and_the_question_share_a_line(self):
         text = self.prompt(options=self.options('Configure the\nhostname.\n'))
-        self.assertIn('\n3. Configure the\n   hostname. Ask me for the values this needs, and leave every other setting '
-                      'at its default.\n4. Write', text)
+        self.assertIn('\n3. Configure the\n   hostname. Ask me for the values this needs, and leave every other '
+                      'setting at its default.\n4. Write', text)
         self.assertNotIn('which settings I want to change', text)
 
     def test_notes_and_the_question_are_separate_sentences(self):
@@ -239,7 +243,8 @@ class CollectorPromptTest(unittest.TestCase):
                 self.assertIn(expected, self.prompt(options=self.options(notes)))
 
     def test_blank_notes_leave_no_trailing_space(self):
-        self.assertIn('\n3. Ask me which settings I want to change, and leave every other setting at its default.\n4. Write',
+        self.assertIn('\n3. Ask me which settings I want to change, and leave every other setting at its default.\n4. '
+                      'Write',
                       self.prompt(options=self.options('')))
 
     def test_edit_config_does_not_promise_a_stock_file(self):
@@ -277,7 +282,8 @@ class CollectorPromptTest(unittest.TestCase):
         self.assertIn('\n- First\n  One.\n\n  ```sh\n  id\n  ```\n- Second\n\n## Steps', text)
 
     def test_blank_prerequisite_titles_leave_no_section(self):
-        text = self.prompt(prerequisites={'list': [{'title': '', 'description': ''}, {'title': ' ', 'description': ''}]})
+        text = self.prompt(prerequisites={'list': [{'title': '', 'description': ''},
+                                                   {'title': ' ', 'description': ''}]})
         self.assertIn('Example data.\n\n## Steps', text)
         self.assertNotIn('## Before you start', text)
 
@@ -308,15 +314,16 @@ class CollectorPromptTest(unittest.TestCase):
 
     def test_verify_checks_the_added_go_d_job(self):
         verify = (
-            '## Verify\n\nWait a minute, or two collection intervals if `go.d/example.conf` sets an `update_every` of more '
-            'than 30 seconds, then run '
+            '## Verify\n\nWait a minute, or two collection intervals if `go.d/example.conf` sets an `update_every` of '
+            'more than 30 seconds, then run '
             "`curl -s 'http://localhost:19999/api/v1/allmetrics?format=json&"
-            "filter=netdata.go_d_example*_data_collection_status'` (in Windows PowerShell, use `curl.exe`) and find the "
+            "filter=netdata.go_d_example*_data_collection_status'` (in Windows PowerShell, use `curl.exe`) and find "
+            "the "
             'chart of the job you added: '
-            '`netdata.go_d_example_<job>_data_collection_status`, where `<job>` is the job name from step 4 with spaces, '
-            'dots and colons replaced by `_`, or `netdata.go_d_example_data_collection_status` when the job is named '
-            '`example`. Ignore charts of other modules. It must show the job collecting successfully: `success` is 1 and '
-            '`failed` is 0. If the chart is missing or failing, '
+            '`netdata.go_d_example_<job>_data_collection_status`, where `<job>` is the job name from step 4 with '
+            'spaces, dots and colons replaced by `_`, or `netdata.go_d_example_data_collection_status` when the job is '
+            'named `example`. Ignore charts of other modules. It must show the job collecting successfully: `success` '
+            'is 1 and `failed` is 0. If the chart is missing or failing, '
             'show me the recent Netdata log lines about it and stop.\n\n## Rules')
         for contexts in (('a.1', 'a.2'), ()):
             with self.subTest(contexts):
@@ -352,8 +359,8 @@ class CollectorPromptTest(unittest.TestCase):
                 self.assertIn(expected, self.prompt(**fields))
 
     def test_a_collector_with_nothing_to_set_is_checked_first(self):
-        first = ('## Steps\n\nFirst, run the check under Verify without waiting. If the charts are there, Netdata already '
-                 'collects this data: tell me, and go on only if I want to change a setting.\n\n1. Find')
+        first = ('## Steps\n\nFirst, run the check under Verify without waiting. If the charts are there, Netdata '
+                 'already collects this data: tell me, and go on only if I want to change a setting.\n\n1. Find')
         bare = {'plugin_name': 'proc.plugin', 'options': self.options('')}
         self.assertIn(first, self.prompt(**bare))
         required = self.collector_item()['setup']['configuration']['options']
@@ -371,9 +378,11 @@ class CollectorPromptTest(unittest.TestCase):
     def test_verify_names_a_single_context_in_the_singular(self):
         for contexts in (('a.1',), ('a.1', 'a.1')):
             with self.subTest(contexts):
-                self.assertIn('look for the context `a.1`. If', self.prompt(plugin_name='proc.plugin', contexts=contexts))
+                self.assertIn('look for the context `a.1`. If',
+                              self.prompt(plugin_name='proc.plugin', contexts=contexts))
 
-    RUNS_ONLY = (' This shows only that the collector runs: ask me to confirm that I see Example in Netdata.\n\n## Rules')
+    RUNS_ONLY = (' This shows only that the collector runs: ask me to confirm that I see Example in Netdata.\n\n## '
+                 'Rules')
     BY_NAME = ('## Verify\n\nAsk me to open the Netdata dashboard and confirm that I see Example there.\n\n## Rules')
 
     def test_verify_without_contexts_names_what_the_plugin_writes_on_its_charts(self):
@@ -393,8 +402,8 @@ class CollectorPromptTest(unittest.TestCase):
 
     def test_verify_with_contexts_needs_no_confirmation(self):
         text = self.prompt(plugin_name='proc.plugin')
-        self.assertIn('look for the context `example.requests`. If they are missing, show me the recent Netdata log lines about '
-                      'it and stop.\n\n## Rules', text)
+        self.assertIn('look for the context `example.requests`. If they are missing, show me the recent Netdata log '
+                      'lines about it and stop.\n\n## Rules', text)
 
     def test_verify_by_name_is_left_to_a_person(self):
         for plugin_name in ('otel.plugin', 'network-viewer.plugin'):
@@ -417,12 +426,14 @@ class CollectorPromptTest(unittest.TestCase):
     def test_context_tolerates_a_missing_setup(self):
         self.assertEqual({'name': 'X', 'prerequisites': [], 'file': {}, 'required_options': [], 'notes': '',
                           'example': None, 'contexts': [], 'adds_go_d_job': False, 'long_interval': None,
-                          'chart_module': None, 'chart_plugin': None, 'guide': ''}, prompt_context({'meta': {'name': 'X'}}))
+                          'chart_module': None, 'chart_plugin': None, 'guide': ''},
+                         prompt_context({'meta': {'name': 'X'}}))
 
 
 class OtherTypesPromptTest(unittest.TestCase):
-    RESTART = ('\n5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, '
-               'or restart its container.\n\n## Verify\n')
+    RESTART = ('\n5. Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` '
+               'without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without '
+               'Homebrew, `Restart-Service Netdata` on Windows, or restart its container.\n\n## Verify\n')
 
     CONFIGURED = {
         'prerequisites': {'list': [{'title': 'Create a token', 'description': 'Do it.'}]},
@@ -466,13 +477,25 @@ class OtherTypesPromptTest(unittest.TestCase):
 
     def test_agent_notification(self):
         text = self.configured_prompt('agent_notification')
-        self.assertIn('## Goal\n\nThe Netdata Agent on this machine sends alert notifications through Example.\n\n', text)
+        self.assertIn('## Goal\n\nThe Netdata Agent on this machine sends alert notifications through '
+                      'Example.\n\n', text)
         self.assertNotIn('restart Netdata', text)
         verify = text.partition('## Verify')[2]
-        self.assertRegex(verify, r'real test messages will be sent.* ask me first\. Then.*as the `netdata` user.*'
-                                 r'`alarm-notify\.sh test`')
-        self.assertIn('`/usr/libexec/netdata/plugins.d/`', verify)
-        self.assertIn('`/opt/netdata/usr/libexec/netdata/plugins.d/`', verify)
+        self.assertRegex(verify, r'real test messages will be sent.* ask me first\. Then')
+        self.assertIn('Then, as the `netdata` user (my own user with Homebrew), run `./alarm-notify.sh test` in '
+                      '`/usr/libexec/netdata/plugins.d/`, `/opt/netdata/usr/libexec/netdata/plugins.d/` (static '
+                      'install) or, elsewhere, the plugins directory that `netdata -W buildinfo` shows.', verify)
+
+    def test_agent_notification_names_the_optional_command_path(self):
+        for method, command, setting in (('smstools3', 'sendsms', 'SEND_SMS'), ('awssns', 'aws', 'SEND_AWSSNS'),
+                                         ('irc', 'nc', 'SEND_IRC')):
+            with self.subTest(method):
+                entry, = _common.load_yaml(REPO_ROOT / f'src/health/notifications/{method}/metadata.yaml')
+                text, problems = self.render('agent_notification', entry['setup'])
+                self.assertEqual([], problems)
+                self.assertRegex(text, rf'\n   - `{setting}`: .*If the `{command}` command is not in the `\$PATH` of '
+                                       rf'Netdata, also set `{command}` to its full path, or Netdata turns this method '
+                                       r'off\.\n')
 
     def test_cloud_types_print_the_guide_for_a_person(self):
         setup = {'description': '### Prerequisites\n\n- An account, see [docs](/docs/x.md)\n\n'
@@ -534,49 +557,56 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertIn('## Goal\n\nNetdata can read secrets from Example.\n\n## Before', text)
         self.assertIn('one entry under `jobs:` in the file. Ask me for its name.\n\n1. ', text)
         self.assertIn(self.RESTART, text)
-        self.assertIn('## Verify\n\nRead the recent Netdata log. There must be no error or warning for this secretstore. If '
-                      'there is one, show it to me and stop.\n\n## Rules', text)
+        self.assertIn('## Verify\n\nRead the recent Netdata log. There must be no error or warning for this '
+                      'secretstore. If there is one, show it to me and stop. Otherwise, tell me that Netdata accepted '
+                      'these settings, and that this does not show that it can read a secret: only a collector job '
+                      'that uses this secretstore and collects data shows that.\n\n## Rules', text)
 
     def test_service_discovery(self):
         text = self.configured_prompt('service_discovery')
-        self.assertIn('## Goal\n\nNetdata discovers targets with Example and creates collector jobs for them.\n\n', text)
-        self.assertIn('The file has a `discoverer:` block and a `services:` block. Keep the stock `services:` rules unless '
-                      'I ask to change them.', text)
+        self.assertIn('## Goal\n\nNetdata discovers targets with Example and creates collector jobs for '
+                      'them.\n\n', text)
+        self.assertIn('The file has a `discoverer:` block and a `services:` block. Keep the stock `services:` rules '
+                      'unless I ask to change them.', text)
         self.assertIn('`disabled: yes`', text)
         self.assertIn(self.RESTART, text)
-        self.assertIn('## Verify\n\nWait a minute, then read the recent Netdata log lines about service discovery. There must '
-                      'be no discovery error. If there is one, show it to me and stop. Otherwise, ask me to '
+        self.assertIn('## Verify\n\nWait a minute, then read the recent Netdata log lines about service discovery. '
+                      'There must be no discovery error. If there is one, show it to me and stop. Otherwise, ask me to '
                       'confirm that the jobs I expect appear.\n\n## Rules', text)
 
 
 class TemplateSafetyTest(unittest.TestCase):
-    """Every sentence of the shared templates that restricts the agent. Full sentences: a prompt that keeps the words but
-    weakens the requirement must fail."""
+    """Every sentence of the shared templates that restricts the agent. Full sentences: a prompt that keeps the words
+    but weakens the requirement must fail."""
 
     BEFORE = (
-        'Confirm each of these with me. If one needs a change outside Netdata, check it and tell me what to change; do not '
-        'do it yourself.',
+        'Confirm each of these with me. If one needs a change outside Netdata, check it and tell me what to change; do '
+        'not do it yourself.',
     )
     CONFIG_STEPS = (
-        'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install) or '
-        '`C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a container, the directory is inside it. If '
-        'there is none, stop and tell me.',
+        'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), '
+        '`/usr/local/netdata/etc/netdata` (macOS), `/opt/homebrew/etc/netdata` (Homebrew), `/usr/local/etc/netdata` '
+        '(Homebrew on Intel, FreeBSD) or `C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a '
+        'container, the directory is inside it. If there is none, stop and tell me.',
         'If `example.conf` exists there, back it up. If it does not, create it from that directory with `./edit-config '
-        '--editor true example.conf`, which creates it from the stock file when there is one, without opening an editor.'
+        '--editor true example.conf`, which creates it from the stock file when there is one, without opening an '
+        'editor.'
         + WINDOWS_SHELL,
-        'Ask me for each value below. Skip one that does not apply to the setup I choose. You may suggest a value you find '
-        'on this machine, but do not use it until I confirm it, and never show me a password, key or token you find.',
+        'Ask me for each value below. Skip one that does not apply to the setup I choose. You may suggest a value you '
+        'find on this machine, but do not use it until I confirm it, and never show me a password, key or token you '
+        'find.',
         'Write the values to `example.conf`. Keep everything else in the file as it is.',
     )
     RESTART = (
-        'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `Restart-Service Netdata` on Windows, or restart '
-        'its container.',
+        'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
+        'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, '
+        '`Restart-Service Netdata` on Windows, or restart its container.',
     )
     CLOUD = (
         'It is written for a person: use it to guide me, and do not carry out its steps yourself.',
         'Take me through the Example side one step at a time.',
-        'End with a list of each value to enter in Netdata Cloud and where I find it. Do not ask me to paste a secret to '
-        'you.',
+        'End with a list of each value to enter in Netdata Cloud and where I find it. Do not ask me to paste a secret '
+        'to you.',
         'Ask me to confirm that Netdata Cloud accepted the values.',
     )
     SAFETY = {
@@ -587,14 +617,16 @@ class TemplateSafetyTest(unittest.TestCase):
                      'If there is an error, show it to me and stop. Otherwise, ask me to confirm that data arrives in '
                      'Example.'),
         'agent_notification': (*BEFORE, *CONFIG_STEPS,
-                               'Tell me that real test messages will be sent, through every notification method enabled '
-                               'for the `sysadmin` role, and ask me first. Then,',
-                               'If it reports a failure, show me the output and stop. Otherwise, ask me to confirm that '
-                               'the messages arrived.'),
+                               'Tell me that real test messages will be sent, through every notification method '
+                               'enabled for the `sysadmin` role, and ask me first. Then,',
+                               'If it reports a failure, show me the output and stop. Otherwise, ask me to confirm '
+                               'that the messages arrived.'),
         'secretstore': (*BEFORE, *CONFIG_STEPS, *RESTART,
                         'Ask me for its name.',
                         'There must be no error or warning for this secretstore. If there is one, show it to me and '
-                        'stop.'),
+                        'stop.',
+                        'Otherwise, tell me that Netdata accepted these settings, and that this does not show that '
+                        'it can read a secret:'),
         'service_discovery': (*BEFORE, *CONFIG_STEPS, *RESTART,
                               'Keep the stock `services:` rules unless I ask to change them.',
                               'There must be no discovery error. If there is one, show it to me and stop. '
@@ -625,8 +657,8 @@ class TemplateSafetyTest(unittest.TestCase):
 
     def test_a_go_d_job_adds_its_own(self):
         self.assert_once((
-            'Add one job under `jobs:`, and ask me for its `name`. Ask me whether a job with the same name was saved from the '
-            'Netdata UI: if so, stop, because it overrides this file.',
+            'Add one job under `jobs:`, and ask me for its `name`. Ask me whether a job with the same name was saved '
+            'from the Netdata UI: if so, stop, because it overrides this file.',
             'Ignore charts of other modules.',
             'If the chart is missing or failing, show me the recent Netdata log lines about it and stop.',
         ), self.text('collector', 'go.d.plugin'))
@@ -644,13 +676,15 @@ class TemplateSafetyTest(unittest.TestCase):
 class ScimPromptTest(unittest.TestCase):
     SAFETY = (
         'Confirm each of these with me.',
-        'Guide me through these steps one at a time. I do them in Netdata Cloud and in my identity provider; do not do them '
-        'yourself. Do not ask me to paste the token to you.',
+        'Guide me through these steps one at a time. I do them in Netdata Cloud and in my identity provider; do not do '
+        'them yourself. Do not ask me to paste the token to you.',
         'Ask me which identity provider I use, and whether I already have a SCIM integration in another Space.',
-        'If my identity provider is not Okta, tell me to configure it to send only the attributes Netdata supports, because a '
-        'request with any other attribute fails with `400 Bad Request`:',
-        'Ask me to confirm that the **Create a new rule** button is on the **Groups** tab, which appears once my identity '
-        'provider has provisioned groups to Netdata. In Okta, also ask me whether **Test API Credentials** succeeded.',
+        'tell me to enter the **Base URL** as the base URL of the SCIM client, and the **Token** as its bearer token.',
+        'If my identity provider is not Okta, tell me to configure it to send only the attributes Netdata supports, '
+        'because a request with any other attribute fails with `400 Bad Request`:',
+        'Ask me to confirm that the **Create a new rule** button is on the **Groups** tab, which appears once my '
+        'identity provider has provisioned groups to Netdata. In Okta, also ask me whether **Test API Credentials** '
+        'succeeded.',
     )
 
     def test_every_safety_requirement_is_in_the_prompt(self):
@@ -733,7 +767,8 @@ class DeployPromptTest(WarningsTestCase):
             '_repo': 'netdata/netdata',
             '_index': 0,
             'meta': {'name': 'Example'},
-            'methods': [self.method(('nightly', self.NIGHTLY), ('stable', self.STABLE))] if methods is None else methods,
+            'methods': ([self.method(('nightly', self.NIGHTLY), ('stable', self.STABLE))]
+                        if methods is None else methods),
             'platform_info': {'group': '', 'distro': ''},
             **fields,
         }
@@ -849,8 +884,8 @@ class DeployPromptTest(WarningsTestCase):
 
 
 class DeployCatalogueTest(unittest.TestCase):
-    # Which prompts have which sentences. Whole steps, with the lines of a list joined: a prompt that keeps the words but
-    # weakens the requirement must fail. The question about a missing claim token has its own test.
+    # Which prompts have which sentences. Whole steps, with the lines of a list joined: a prompt that keeps the words
+    # but weakens the requirement must fail. The question about a missing claim token has its own test.
     SAFETY = (
         (('deploy-linux-generic', 'deploy-macos', 'deploy-freebsd', 'deploy-windows', 'deploy-docker'), (
             'Confirm with me that this is the machine I want to monitor.',
@@ -981,7 +1016,9 @@ class DeployCatalogueTest(unittest.TestCase):
             'still deployed the stack: tell me whether the stack is there (`docker stack ls`) and ask me whether to '
             'keep it and go on.',
             'If a task fails, show me its error (`docker stack ps --no-trunc netdata`) and stop.',
-            'This checks only this node: ask me to confirm in Netdata Cloud that the others are there.',
+            'If there is none because the availability of this node in `docker node ls` is not `Active`, do not change '
+            'its availability: ask me to choose an active node, and to run this check and the next one there.',
+            'This checks only one node: ask me to confirm in Netdata Cloud that the others are there.',
         )),
         (('deploy-kubernetes',), (
             'Show me the current context (`kubectl config current-context`) and namespace (`kubectl config view '
@@ -1109,8 +1146,8 @@ class DeployCatalogueTest(unittest.TestCase):
         for name, prompt in prompts.items():
             with self.subTest(name):
                 subject, use, use_step = wording.get(name, ('command shows', 'run the command', '[Rr]un the command'))
-                question = (f'If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token and '
-                            f'put it in that place before you {use}.')
+                question = (f'If the {subject} `<ask me for the claim token>` instead of a token, ask me for the token '
+                            f'and put it in that place before you {use}.')
                 steps = self.steps(prompt)
                 self.assertEqual(1, steps.count(question))
                 asked = steps.index(question)
@@ -1461,23 +1498,24 @@ class TrapPromptTest(unittest.TestCase):
 
 
 class OtelPromptTest(unittest.TestCase):
-    SCOPE = ('In scope for this task: the code and configuration of my own application that I name, only to make it send '
-             'telemetry to Netdata.')
+    SCOPE = ('In scope for this task: the code and configuration of my own application that I name, only to make it '
+             'send telemetry to Netdata.')
     ENTRIES = {'otel', 'logs-opentelemetry'}
 
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
     SAFETY = {
         'bounded scope': (
             'This prompt names two things you may change: that application, although it is not part of Netdata, and '
-            "Netdata's `otel.yaml`. Every other application, and any OpenTelemetry Collector, counts as another service "
+            "Netdata's `otel.yaml`. Every other application, and any OpenTelemetry Collector, counts as another "
+            "service "
             'in the rules below: tell me exactly what to change there, and wait for me.',
-            'Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until I '
-            'confirm it. - The application, where its code and configuration are, and how it is started.',
+            'Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until '
+            'I confirm it. - The application, where its code and configuration are, and how it is started.',
             'If the application already sends telemetry elsewhere, tell me how these settings would affect that, and '
             'wait for my decision.',
             'Change nothing in the application that is not needed to send telemetry.',
-            'Install dependencies only inside this application. If something must be installed system-wide, or set in a '
-            'file that other applications use, tell me what, and wait for me.',
+            'Install dependencies only inside this application. If something must be installed system-wide, or set in '
+            'a file that other applications use, tell me what, and wait for me.',
         ),
         'plugin not running': (
             'If it does not, change nothing, tell me which of these is the reason, and stop.',
@@ -1486,42 +1524,55 @@ class OtelPromptTest(unittest.TestCase):
             'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, and OTLP/HTTP is off. That needs no change.',
             'If it has an `otel.yaml`, read it, but do not change it yet.',
             "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
-            'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change nothing '
-            'about that listener.',
-            "It can only when both run on this machine and share its network, so not from another machine, and not when one "
-            "of them is in a container that does not use the host's network.",
-            'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts off '
-            'everything that already sends to it.',
-            'If the address cannot be reached, or if I ask you to expose the receiver, change nothing. Tell me that the '
-            'receiver has no authentication by default, so whoever can reach it can send data to Netdata, that exposing '
+            'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change '
+            'nothing about that listener.',
+            'If the file or a variable sets a certificate for the listener to use (`tls.cert_file`, or '
+            '`endpoint.tls_cert_path` in older files), it accepts only TLS, even on `127.0.0.1`: tell me, and change '
+            'nothing about that listener. Then stop and wait until I give you the address that the certificate is '
+            'valid for, and the paths of any certificate files that the sender needs. Never open these files. In the '
+            'steps below, use what I gave you in place of the address without TLS and of `tls.insecure: true`.',
+            "It can only when both run on this machine and share its network, so not from another machine, and not "
+            "when one of them is in a container that does not use the host's network.",
+            'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts '
+            'off everything that already sends to it.',
+            'If the address cannot be reached, or if I ask you to expose the receiver, change nothing. Tell me that '
+            'the receiver has no authentication by default, so whoever can reach it can send data to Netdata, that '
+            'exposing '
             "it needs TLS, and that I must set this up by hand with Netdata's guide, [Securing the OTLP Endpoint]"
             '(/docs/opentelemetry/securing-the-otlp-endpoint.md). Then stop and wait for me.',
             'Only if I say that the receiver is already exposed and working, use the address and protocol I give you.',
             'If that address is not loopback and does not use TLS, tell me that the telemetry crosses the network '
             'unencrypted, and wait for me.',
-            "Show me what the checks show and the errors of the application's exporter, and stop. Do not change the address "
+            "Show me what the checks show and the errors of the application's exporter, and stop. Do not change the "
+            "address "
             'of a listener or a firewall to make data arrive.',
         ),
         'OTLP/HTTP': (
-            'Use OTLP/gRPC, which needs no change to Netdata. Turn on OTLP/HTTP only if the application sends directly to '
-            'Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC.',
-            'If it is already on, leave it as it is and use it, as long as its address is `127.0.0.1`. Before you turn it '
-            'on, check both of these:',
-            'The address of the OTLP/HTTP listener must be `127.0.0.1`, in `otel.yaml` and in the variables of step 2. If '
-            'it is another address, do not turn on OTLP/HTTP: tell me and stop.',
-            'Its port, 4318 by default, must be free, because a port in use stops the whole plugin, OTLP/gRPC included.',
+            'Use OTLP/gRPC, which needs no change to Netdata. Turn on OTLP/HTTP only if the application sends directly '
+            'to Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC.',
+            'If it is already on, leave it as it is and use it, as long as its address is `127.0.0.1`. Before you turn '
+            'it on, check all of these:',
+            'The address of the OTLP/HTTP listener must be `127.0.0.1`, in `otel.yaml` and in the variables of step 2. '
+            'If it is another address, do not turn on OTLP/HTTP: tell me and stop.',
+            '`NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_HTTP_ENABLED` must not be `false` in Netdata\'s environment: '
+            'it overrides the file and keeps OTLP/HTTP off. If it is, tell me and stop.',
+            'Its port, 4318 by default, must be free, because a port in use stops the whole plugin, OTLP/gRPC '
+            'included.',
             'If the port is in use, tell me and stop.',
             'Do this only if step 5 turns on OTLP/HTTP.',
             'Change only `receivers.otlp.protocols.http.enabled`, to `true`, in the place where the file has it, or '
             'add it if the file does not have it, and keep everything else as it is.',
-            'If the chart is missing, show me the error in the Netdata log and offer to restore the backup, or to remove '
-            '`otel.yaml` if you created it. Do that only after I agree, and ask me again before you restart Netdata.',
+            'The command of step 5 must now show a listener on that port, on `127.0.0.1`. The chart alone does not '
+            'show this, because OTLP/gRPC can run without OTLP/HTTP.',
+            'If the chart or the listener is missing, do not change the application. Show me the error in the Netdata '
+            'log and offer to restore the backup, or to remove `otel.yaml` if you created it. Do that only after I '
+            'agree, and ask me again before you restart Netdata.',
         ),
         'secrets': (
             'Never show me the value of a key, token or password, of `OTEL_EXPORTER_OTLP_HEADERS`, or of '
             '`remote_storage.uri` in `otel.yaml`: say only that it is set.',
-            'Ask me for the paths of any certificate files the exporter needs, and never open them or show me what is in '
-            'them.',
+            'Ask me for the paths of any certificate files the exporter needs, and never open them or show me what is '
+            'in them.',
         ),
         'show before applying': (
             'Prepare the change to the application, without applying it.',
@@ -1532,12 +1583,14 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'restarts': (
             'Ask me before you restart the application, even if I approved the change.',
-            'Ask me, then restart Netdata:',
+            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
+            'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or '
+            'restart its container.',
         ),
         'collector': (
             'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether '
-            'the application must send to it or directly to Netdata. If to the Collector, tell me what to add to it, and '
-            'wait until I say it is done:',
+            'the application must send to it or directly to Netdata. If to the Collector, tell me what to add to it, '
+            'and wait until I say it is done:',
             'tell me to set this header in the Collector\'s exporter instead.',
         ),
     }
@@ -1585,7 +1638,8 @@ class OtelPromptTest(unittest.TestCase):
             (all_signals, logs, ['My application sends the OpenTelemetry signals', '- The signals to send',
                                  '3. If an OpenTelemetry Collector runs', '   - Set `OTEL_METRICS_EXPORTER`',
                                  '   - For metrics, do not use exponential histograms', '10. For metrics, first',
-                                 '1. Run `curl', '   - Traces: a chart', '   - Metrics: charts', '2. For logs and traces',
+                                 '1. Run `curl', '   - Traces: a chart', '   - Metrics: charts',
+                                 '2. For logs and traces',
                                  '3. For logs, ask me', 'If check 1 or 2 finds nothing']),
         )
         for lines, others, starts in expected:
@@ -1606,6 +1660,9 @@ class OtelPromptTest(unittest.TestCase):
                 rest = prompt.replace('that exposing it needs TLS, and that I must set this up by hand', '')
                 rest = rest.replace('If that address is not loopback and does not use TLS, tell me that the telemetry '
                                     'crosses the network unencrypted, and wait for me.', '')
+                # A listener that already has a certificate keeps it, and I say how to reach it.
+                rest = re.sub(r'If the file or a variable sets a certificate for the listener to use .*? and of '
+                              r'`tls\.insecure: true`\.', '', rest)
                 # The exporter of a Collector uses TLS unless told not to; the receiver on loopback has none.
                 rest = rest.replace('`tls.insecure: true`, which is right only for this loopback address', '')
                 self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
@@ -1648,8 +1705,8 @@ class OtelPromptTest(unittest.TestCase):
                 self.assertEqual(plugin, set(re.findall(r'`netdata\.otel\.(\w+)`', verify)))
                 for chart in plugin:
                     self.assertLessEqual({'accepted', 'rejected'}, totals[f'netdata.otel.{chart}'])
-                self.assertIn("curl -s 'http://localhost:19999/api/v1/data?chart=<chart id>&after=-90&points=1&group=max"
-                              "&options=unaligned&format=json'", verify)
+                self.assertIn("curl -s 'http://localhost:19999/api/v1/data?chart=<chart "
+                              "id>&after=-90&points=1&group=max&options=unaligned&format=json'", verify)
                 self.assertIn("a signed-in member of the node's Netdata Cloud Space with permission to view sensitive "
                               'data, on a paid plan or an active trial', verify)
 
@@ -1658,19 +1715,20 @@ class OtelPromptTest(unittest.TestCase):
         for name, prompt in self.prompts.items():
             with self.subTest(name):
                 self.assertIn(times, prompt)
-        self.assertIn('For metrics, `rejected` also counts exponential histograms, names longer than 255 bytes, new charts '
-                      'over the limit of 100 for each request, and times more than 15 minutes from now.',
+        self.assertIn('For metrics, `rejected` also counts exponential histograms, names longer than 255 bytes, new '
+                      'charts over the limit of 100 for each request, and times more than 15 minutes from now.',
                       self.prompts['otel'])
 
     def test_derived_charts_are_not_taken_for_metrics_and_say_what_they_miss(self):
         verify = self.prompts['otel']
         self.assertIn('Ignore contexts that start with `otel.derived_metrics.`: Netdata makes those from logs and '
-                      'traces, so they do not show that a metric arrived. A chart that was not there in step 10 shows that '
-                      'metrics of my service arrived. If all of them were there, tell me that this check cannot show it: '
-                      'Netdata can repeat the last value of a metric for 15 minutes after its data stopped.', verify)
+                      'traces, so they do not show that a metric arrived. A chart that was not there in step 10 shows '
+                      'that metrics of my service arrived. If all of them were there, tell me that this check cannot '
+                      'show it: Netdata can repeat the last value of a metric for 15 minutes after its data '
+                      'stopped.', verify)
         self.assertIn('It counts only spans that start a trace and spans of kind server or consumer, as `success` or '
-                      '`error`. If the application makes only other spans, this chart does not exist although its spans '
-                      'arrive: tell me so, and use check 3.', verify)
+                      '`error`. If the application makes only other spans, this chart does not exist although its '
+                      'spans arrive: tell me so, and use check 3.', verify)
 
     def test_wording_is_the_one_of_the_collector_prompts(self):
         collector, _ = render_agent_prompt(
@@ -1795,8 +1853,9 @@ class ListenerPromptTest(unittest.TestCase):
             'restart': (
                 'Tell me that a restart interrupts the collection of flows and clears the routes that Netdata learned '
                 'before.',
-                'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with '
-                'Homebrew, its launchd service on macOS without Homebrew, or restart its container.',
+                'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` '
+                'without systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without '
+                'Homebrew, or restart its container.',
                 'The chart does not show this: if Netdata cannot open the port, the plugin goes on without BMP and '
                 'logs `dynamic BMP routing listener failed`.',
                 'If one of them fails, show me the error in the Netdata log and offer to restore the backup, or to '
@@ -2024,8 +2083,9 @@ class ListenerPromptTest(unittest.TestCase):
             'If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that '
             'without a `listen` value it listens on every interface, on port 10179.',
             'Never leave `listen` out, because Netdata then listens on every interface, on port 10179.',
-            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with '
-            'Homebrew, its launchd service on macOS without Homebrew, or restart its container.',
+            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `sudo service netdata restart` without '
+            'systemd, `brew services restart netdata` with Homebrew, its launchd service on macOS without Homebrew, or '
+            'restart its container.',
             'In its output, a wildcard address shows as `*`.',
             'Do that only after I agree, and ask me again before you restart Netdata.',
             'If going back makes it listen on every interface, say so.',
@@ -2266,7 +2326,8 @@ class CatalogueTest(unittest.TestCase):
                                         '`agent_prompt` is not a string')
 
     def test_only_opted_out_integrations_have_an_empty_prompt(self):
-        hint = ('An integration has an empty agent_prompt, or no longer has one. Add an id to WITHOUT_PROMPT only together '
+        hint = ('An integration has an empty agent_prompt, or no longer has one. Add an id to WITHOUT_PROMPT only '
+                'together '
                 "with an explicit `agent_prompt: ''` in its source; otherwise fix the template or the metadata.")
         for artifact, items in self.artifacts.items():
             with self.subTest(artifact):
@@ -2298,7 +2359,8 @@ class CatalogueTest(unittest.TestCase):
             failures = []
             for name, _, prompt in self.prompts(artifact):
                 headings = re.findall(r'^##[ \t]+(.+?)[ \t]*$', prompt, re.MULTILINE)
-                if headings != [section for section in self.SECTIONS if section in headings] or headings[:1] != ['Goal']:
+                expected = [section for section in self.SECTIONS if section in headings]
+                if headings != expected or headings[:1] != ['Goal']:
                     failures.append((name, headings))
             with self.subTest(artifact):
                 self.assert_no_failures(failures, f'the sections are not some of {self.SECTIONS}, in order')
