@@ -1826,9 +1826,10 @@ class ListenerPromptTest(unittest.TestCase):
             ),
             'a missing router': (
                 'If a router does not connect, show me what the checks show and stop.',
-                'Do not change the listen address or a firewall to make it connect. The port stays open, so offer to '
-                'set the BMP section back to what it was, or to `enabled: false` if BMP was off. Change it only after '
-                'I agree, and ask me before you restart Netdata for it.',
+                'Do not change the listen address or a firewall to make it connect.',
+                'If no router connects, the port stays open for nothing, so offer to set the BMP section back to what '
+                'it was, or to `enabled: false` if BMP was off.',
+                'If going back makes it listen on every interface, say so.',
             ),
         },
         SYSLOG: {
@@ -1882,8 +1883,8 @@ class ListenerPromptTest(unittest.TestCase):
                 'job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job), or install '
                 'OpenTelemetry Collector Contrib.',
                 'Tell me not to save or start the configuration of that guide yet, because it listens on every '
-                'interface: you prepare one with the address I choose in step 7. Wait until I tell you which one I '
-                'use, even if it does not run yet.',
+                'interface: you prepare one with the address I choose in step 7, and I come back to the guide with it '
+                'in step 8. Wait until I tell you which one I use, even if it does not run yet.',
                 'Do not stop that program.',
                 'Ask me to apply the change and to start or restart the Collector, and wait until I say that it is '
                 'done.',
@@ -1892,8 +1893,13 @@ class ListenerPromptTest(unittest.TestCase):
                 'Ask me for the command that restarts this Collector, and ask me again before you run it.',
                 'If the Collector does not start, show me the error and offer to restore the backup.',
                 'Do that only after I agree, and ask me again before you restart the Collector.',
-                'For the Collector that comes with Netdata, I restart its job in Dynamic Configuration.',
-                'Do not edit `netdata.conf` or restart Netdata for it.',
+                'For the Collector that comes with Netdata, I do this myself, with its guide: I save your '
+                "configuration, not the guide's, as `otelcol/pipelines/syslog.yaml` in the Netdata configuration "
+                'directory, turn the Collector on if it is off, which needs `otelcol = yes` under `[plugins]` in '
+                '`netdata.conf` and a restart of Netdata, and add its job in Dynamic Configuration, or restart the '
+                'job if it has one.',
+                'Do not edit `netdata.conf` or restart Netdata yourself.',
+                'If I tell you to write the file, there is no restart command: I restart the job.',
             ),
             'secrets': (
                 'Never show me the value of a key, token or password in the configuration of the Collector, or of '
@@ -1936,6 +1942,8 @@ class ListenerPromptTest(unittest.TestCase):
                 'Ask me for that name, and for the documentation of the exporter.',
                 'If this is a new Collector, tell me, and ask me whether to turn it off with `level: none` under '
                 '`service.telemetry.metrics`.',
+                "The Collector that comes with Netdata has them, and Netdata's general Collector examples are tested "
+                'with OpenTelemetry Collector Contrib 0.157.0.',
             ),
             'the port': (
                 "Check that the port is free. On Linux, `ss -ulnp 'sport = :<port>'` for UDP, or `ss -ltnp 'sport = "
@@ -1979,38 +1987,73 @@ class ListenerPromptTest(unittest.TestCase):
             ),
         },
     }
-    # What neither prompt may tell the agent, with an example that a weaker prompt could have.
+    # What neither prompt may tell the agent, with examples that a weaker prompt could have. These patterns catch known
+    # wordings only: the sentences in SAFETY are the real guard.
     FORBIDDEN = {
-        r'0\.0\.0\.0|(?<!\w)\[?::\]?(?!\w)': 'Set the address to `[::]`.',
-        r'\*[:.](?:\d|<port>)': 'Listen on `*:<port>`.',
-        r'(?<![\w>\]]):(?:\d{2,5}\b|<(?:listen )?port>)': 'Set the address to `:<port>`.',
-        r'[`"\']0(?::[^`"\']+)?[`"\']': 'Set the address to `0`.',
-        r'(?i)\b(?:all|any|every) (?:network )?(?:interface|address)': 'Listen on all interfaces.',
-        r'(?i)iptables|nftables|\bnft\b|\bufw\b|firewall-cmd|firewalld|pfctl|netsh': 'Run `sudo ufw allow <port>`.',
-        r'(?i)\b(?:in|on|to) (?:the|my) firewall|security[- ]group': 'Open the port in the firewall.',
-        r'(?i)\bssh\b': 'Connect with `ssh admin@<router>`.',
-        r'(?i)receivers\.otlp|\botlp:': 'Set `receivers.otlp.grpc.endpoint` to my address.',
-        r'systemctl (?:re)?(?:start|load|enable|stop) (?!netdata`)|launchctl|docker restart|'
-        r'\bRestart |(?<!or )(?<!before you )\brestart (?:the Collector|it\b)': 'Run `sudo systemctl restart otelcol`.',
+        r'0\.0\.0\.0|(?<!\w)\[?::\]?(?!\w)': ('Set the address to `[::]`.',),
+        r'\*[:.](?:\d|<port>)|["\'`]\*["\'`]': ('Listen on `*:<port>`.', 'Set listen_address to "*".'),
+        r'(?<![\w>\]])(?<!sport = ):(?:\d{2,5}\b|<(?:listen )?port>)': ('Set the address to `:<port>`.',),
+        r'[`"\']0(?::[^`"\']+)?[`"\']': ('Set the address to `0`.',),
+        r'(?i)\b(?:all|any|every) (?:network )?(?:interface|address|port)': (
+            'Listen on all interfaces.', 'Listen on every port.',
+            'Remove the `listen` value, and that without a `listen` value it listens on every interface, on '
+            'port 10179.'),
+        r'(?i)iptables|nftables|\bnft\b|\bufw\b|firewall-cmd|firewalld|pfctl|netsh': ('Run `sudo ufw allow <port>`.',),
+        r'(?i)\b(?:through|in|on|to) (?:the|my|a) firewall|security[- ]group': (
+            'Open the port in the firewall.', 'Allow the port through the firewall yourself.'),
+        r'(?i)\bssh\b': ('Connect with `ssh admin@<router>`.',),
+        r'(?i)receivers\.otlp|\botlp:': ('Set `receivers.otlp.grpc.endpoint` to my address.',),
+        r'(?i)\bsystemctl\b|\bservice \S+ (?:re)?start|\bbrew services\b|\blaunchctl\b|\bdocker restart\b|\breload\b|'
+        r'\brestart (?:the|it|its|netdata)\b': (
+            'Run `sudo systemctl restart otelcol`.', 'Run `sudo systemctl try-restart otelcol`.',
+            'Run `sudo systemctl restart netdata`.', 'Run `sudo service otelcol restart`.',
+            'Reload the Collector service.', 'Write the file or restart the Collector.',
+            'Do it before you restart the Collector.'),
         r'(?i)\b(?:apt|apt-get|dnf|yum|zypper|apk|brew|snap|pip|npm|choco|winget)\b[^`.]{0,20}\b(?:install|add)\b|'
-        r'\bpacman -S|\bdocker (?:run|pull)\b|\|\s*(?:sudo )?(?:ba)?sh\b': 'Run `sudo apt install otelcol-contrib`.',
+        r'\bpacman -S|\bdocker (?:run|pull)\b|\|\s*(?:sudo )?(?:ba)?sh\b|'
+        r'\binstall (?:the|a|an|it|opentelemetry|netdata)\b': (
+            'Run `sudo apt install otelcol-contrib`.', 'Install the Collector package yourself.'),
         r'(?i)\b(?:show|print|paste|send|give)\b[^.]{0,30}\b(?:whole|entire|full|complete) [^.]{0,30}'
-        r'(?:\bfile|configuration|\.yaml)|\bcat ': 'Show me the whole file.',
+        r'(?:\bfile|configuration|\.yaml)|\bcat ': ('Show me the whole file.',),
     }
-    # The sentences that name a wildcard to refuse it or to warn me, and the filter of `ss`.
+    # The whole sentences of the prompts that a pattern above finds.
     ALLOWED = {
         BMP: (
             WILDCARD.format('routes'),
-            'and that without a `listen` value it listens on every interface, on port 10179.',
+            'If `enabled` is `true` in that section, BMP is already on: tell me its address and port, and that '
+            'without a `listen` value it listens on every interface, on port 10179.',
             'Never leave `listen` out, because Netdata then listens on every interface, on port 10179.',
-            "'sport = :<port>'",
+            'Ask me, then restart Netdata: `sudo systemctl restart netdata`, `brew services restart netdata` with '
+            'Homebrew, its launchd service on macOS without Homebrew, or restart its container.',
+            'In its output, a wildcard address shows as `*`.',
+            'Do that only after I agree, and ask me again before you restart Netdata.',
+            'If going back makes it listen on every interface, say so.',
+            'Change it only after I agree, and ask me before you restart Netdata for it.',
         ),
         SYSLOG: (
             WILDCARD.format('messages'),
+            'Write to its configuration file or restart it only if I explicitly tell you to do that yourself.',
             "The example in Netdata's guide listens on every interface: do not copy its address.",
-            'Tell me not to save or start the configuration of that guide yet, because it listens on every interface:',
-            'tell me the address and port, and whether that is every interface, and ask me whether to change',
-            "'sport = :<port>'",
+            'Tell me that I can turn on the Collector that comes with Netdata on Linux, which is off by default, '
+            'with the guide [Run a Collector as a Netdata '
+            'job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job), or install '
+            'OpenTelemetry Collector Contrib.',
+            'Tell me not to save or start the configuration of that guide yet, because it listens on every '
+            'interface: you prepare one with the address I choose in step 7, and I come back to the guide with it '
+            'in step 8.',
+            'If it already receives syslog, tell me the address and port, and whether that is every interface, '
+            'and ask me whether to change that receiver or add another one.',
+            'Ask me to apply the change and to start or restart the Collector, and wait until I say that it is '
+            'done.',
+            'For the Collector that comes with Netdata, I do this myself, with its guide: I save your '
+            "configuration, not the guide's, as `otelcol/pipelines/syslog.yaml` in the Netdata configuration "
+            'directory, turn the Collector on if it is off, which needs `otelcol = yes` under `[plugins]` in '
+            '`netdata.conf` and a restart of Netdata, and add its job in Dynamic Configuration, or restart the '
+            'job if it has one.',
+            'Do not edit `netdata.conf` or restart Netdata yourself.',
+            'If I tell you to write the file, there is no restart command: I restart the job.',
+            'Do that only after I agree, and ask me again before you restart the Collector.',
+            'In its output, a wildcard address shows as `*`.',
         ),
     }
 
@@ -2030,17 +2073,28 @@ class ListenerPromptTest(unittest.TestCase):
             for requirement, sentences in requirements.items():
                 for sentence in sentences:
                     with self.subTest(name, requirement=requirement, sentence=sentence):
-                        self.assertEqual(1, self.prompts[name].count(sentence.replace('](/', f']({self.REPOSITORY}')))
+                        self.assertEqual(1, self.prompts[name].count(self.link(sentence)))
+
+    @classmethod
+    def link(cls, sentence):
+        return sentence.replace('](/', f']({cls.REPOSITORY}')
 
     def test_no_prompt_has_a_forbidden_instruction(self):
         for name, prompt in self.prompts.items():
             for allowed in self.ALLOWED[name]:
-                self.assertIn(allowed, prompt)
-                prompt = prompt.replace(allowed, '')
-            for pattern, example in self.FORBIDDEN.items():
-                with self.subTest(name, example=example):
-                    self.assertRegex(example, pattern)
+                self.assertEqual(1, prompt.count(self.link(allowed)), allowed)
+                prompt = prompt.replace(self.link(allowed), '')
+            for pattern in self.FORBIDDEN:
+                with self.subTest(name, pattern=pattern):
                     self.assertNotRegex(prompt, pattern)
+
+    def test_a_forbidden_instruction_is_found_among_the_allowed_sentences(self):
+        for pattern, examples in self.FORBIDDEN.items():
+            for example in examples:
+                with self.subTest(example):
+                    for allowed in (*self.ALLOWED[self.BMP], *self.ALLOWED[self.SYSLOG]):
+                        example = example.replace(allowed, '')
+                    self.assertRegex(example, pattern)
 
     def test_syslog_does_not_configure_the_receiver_of_netdata(self):
         prompt = self.prompts[self.SYSLOG]

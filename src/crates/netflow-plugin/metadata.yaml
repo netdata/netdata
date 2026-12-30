@@ -2814,7 +2814,7 @@ modules:
       3. Tell me what checks 1 and 2 show: the routers are connected, and the log has no error about what they sent. They do not show that a route arrived. Ask me to check on each router that its BMP session is up and that it sends routes.
       4. Ask me to open Network Flows in Netdata and look at the fields `DST_AS_PATH` and `DST_COMMUNITIES` of new flows to a destination that my routers have a BGP route for. NetFlow and IPFIX flows do not bring these fields themselves, so a value there comes from routing data such as BMP. sFlow can bring its own. After a restart, a router can need minutes to send all its routes. Network Flows needs a signed-in member of the node's Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial.
 
-      If a router does not connect, show me what the checks show and stop. Do not change the listen address or a firewall to make it connect. The port stays open, so offer to set the BMP section back to what it was, or to `enabled: false` if BMP was off. Change it only after I agree, and ask me before you restart Netdata for it.
+      If a router does not connect, show me what the checks show and stop. Do not change the listen address or a firewall to make it connect. If no router connects, the port stays open for nothing, so offer to set the BMP section back to what it was, or to `enabled: false` if BMP was off. If going back makes it listen on every interface, say so. Change it only after I agree, and ask me before you restart Netdata for it.
   - meta:
       plugin_name: netflow-plugin
       module_name: bioris
