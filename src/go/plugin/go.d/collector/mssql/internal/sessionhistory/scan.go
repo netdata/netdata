@@ -255,6 +255,8 @@ func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 	switch name {
 	case FieldInterval:
 		r.Interval = p.duration(value)
+	case FieldServerTime:
+		r.ServerTime = p.time(value)
 	case FieldSession:
 		r.Session.ID = p.int(value)
 	case FieldLoginTime:

@@ -18,6 +18,7 @@ import (
 const (
 	blockingHistoryMethodID = "blocking-history"
 	blockingHistoryHelp     = "Root blockers ranked by the total wait that they caused, estimated from retained 10-second samples and SQL Server lock wait reports. " +
+		"Blocks that end between two samples are missing: for the time that all sessions waited for locks, see Query Waits. " +
 		"Not recorded rows flag gaps or missing blockers. SQL Server reports are best effort and can miss waits. " +
 		"To see who waited, use the Blocked Sessions action of a row, or open Logs > Session History. " + queryTextWarning
 
@@ -73,6 +74,7 @@ type blockerLine struct {
 	blockedSessions int           // in the sample with the most
 	blockingTime    time.Duration
 	longestWait     time.Duration
+	seenIn          string
 
 	sampled, reported bool
 	// session is the blocker in its last sample. It is nil when the blocker is not a session.
@@ -86,11 +88,11 @@ type blockerLine struct {
 
 // blockerSample is what a blocker did in one sample. A long timeframe has many of them.
 type blockerSample struct {
-	at             time.Time
-	earliestBefore time.Time     // earliest time that the sample before can have
-	selected       time.Duration // the part of the interval in the timeframe, zero for the sample before it
-	blocked        int
-	longestWait    time.Duration
+	at       time.Time
+	interval time.Duration
+	selected time.Duration // the part of the interval in the timeframe that no earlier sample stands for
+	blocked  int
+	waited   time.Duration // the longest wait so far, but not from before the blocker began
 }
 
 // add takes the rows of a sample one after the other, and the samples in any order.
@@ -98,9 +100,9 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Durat
 	if row.Sample.ID != l.lastSample {
 		l.lastSample = row.Sample.ID
 		l.samples = append(l.samples, blockerSample{
-			at:             row.Time,
-			earliestBefore: row.EarliestBefore(),
-			selected:       selected,
+			at:       row.Time,
+			interval: row.Interval,
+			selected: selected,
 		})
 	}
 	sample := &l.samples[len(l.samples)-1]
@@ -110,10 +112,8 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Durat
 		// All heads of this type repeat the same distinct waiter count.
 		sample.blocked = row.GroupBlockedSessions
 	}
-	sample.longestWait = max(sample.longestWait, row.LongestWait)
-	if selected == 0 {
-		return
-	}
+	l.longestWait = max(l.longestWait, row.LongestWait)
+	sample.waited = max(sample.waited, waitForBlocker(row))
 	if row.Source == sessionhistory.SourceReport {
 		l.reported = true
 	} else {
@@ -133,26 +133,49 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Durat
 	}
 }
 
-// addUp adds up the samples. A sample tells how long its waits have lasted so far: one that found a wait of 20
-// milliseconds says nothing about the seconds before. A client that gives up and tries again starts a new wait, so the
-// wait in the sample before counts too.
-func (l *blockerLine) addUp() {
-	slices.SortStableFunc(l.samples, func(a, b blockerSample) int { return a.at.Compare(b.at) })
-	for i, sample := range l.samples {
-		if sample.selected == 0 {
-			continue
+// waitForBlocker returns the part of the longest wait that this blocker can have caused. A wait keeps its age when
+// another session becomes the top of the chain.
+func waitForBlocker(row *sessionhistory.StoredSession) time.Duration {
+	if row.Head != sessionhistory.HeadSession || row.LoginTime.IsZero() {
+		return row.LongestWait
+	}
+	// A pooled connection can log in again during a transaction.
+	began := row.LoginTime
+	if !row.TransactionStart.IsZero() && row.TransactionStart.Before(began) {
+		began = row.TransactionStart
+	}
+	age := row.ServerTime.Sub(began)
+	if age <= 0 {
+		// The clock of the server was set back, or the blocker logged in while the sample was read.
+		return row.LongestWait
+	}
+	return min(row.LongestWait, age)
+}
+
+// addUp adds up the samples. In two or more samples, each one stands for its whole interval, as in Query Waits. That is
+// right on average, also for a client that gives up and starts new waits.
+//
+// Most blockers are in one sample only, because their blocks are short. For them a whole interval would show 10 seconds
+// for a block of 20 milliseconds.
+func (l *blockerLine) addUp(end time.Time) {
+	for _, sample := range l.samples {
+		counted := sample.selected
+		if len(l.samples) == 1 {
+			counted = sample.likelyWait(end)
 		}
-		waited := sample.longestWait
-		if i > 0 && !l.samples[i-1].at.Before(sample.earliestBefore) {
-			waited = max(waited, l.samples[i-1].longestWait)
-		}
-		counted := min(sample.selected, waited)
 		l.blockingTime += counted
 		l.blockedTime += time.Duration(sample.blocked) * counted
 		l.blockedSessions = max(l.blockedSessions, sample.blocked)
-		l.longestWait = max(l.longestWait, sample.longestWait)
 	}
 	l.samples = nil
+}
+
+// likelyWait estimates the part of a wait in the timeframe when no other sample found it. A sample finds a wait on
+// average halfway, so the wait goes on for as long again. After one interval another sample would have found it.
+func (s *blockerSample) likelyWait(end time.Time) time.Duration {
+	before := min(s.waited, s.interval)
+	after := min(before, s.interval-before)
+	return min(before, s.selected) + min(after, end.Sub(s.at))
 }
 
 func (l *blockerLine) source() string {
@@ -185,14 +208,12 @@ func (b blockerLines) add(row *sessionhistory.StoredSession, selected time.Durat
 	line.add(row, selected)
 }
 
-// ranked returns the lines with the most blocked session time.
-func (b blockerLines) ranked() []*blockerLine {
+// ranked returns the lines with the most blocked session time. The timeframe ends at end and has this number of samples.
+func (b blockerLines) ranked(end time.Time, samples int) []*blockerLine {
 	lines := make([]*blockerLine, 0, len(b))
 	for _, line := range b {
-		if line.first.IsZero() {
-			continue // It blocked only before the timeframe.
-		}
-		line.addUp()
+		line.seenIn = fmt.Sprintf("%d of %d samples", len(line.samples), samples)
+		line.addUp(end)
 		lines = append(lines, line)
 	}
 	slices.SortFunc(lines, func(a, b *blockerLine) int {
@@ -300,7 +321,7 @@ func readBlockerLines(
 	for _, row := range reported {
 		blockers.add(row.StoredSession, row.selected)
 	}
-	return append(unsampledLines(window.Unsampled), blockers.ranked()...), nil
+	return append(unsampledLines(window.Unsampled), blockers.ranked(before, window.Samples)...), nil
 }
 
 // unsampledLines returns the longest parts, in order of time, and one line for the rest.
@@ -385,6 +406,13 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 		}
 	}
 
+	seenIn := textColumnMeta(
+		"Seen In",
+		"Samples in which sessions waited for this blocker. The fewer they are, the less exact are the times. "+
+			"Reports of SQL Server count as samples too.",
+	)
+	seenIn.Sortable, seenIn.Filter = false, funcapi.FieldFilterNone // a text with numbers
+
 	visible := []valueColumn[*blockerLine]{
 		column(
 			textColumnMeta(
@@ -398,7 +426,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			durationColumnMeta(
 				"Total Wait",
 				"Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 "+
-					"minutes. An estimate from 10-second samples.",
+					"minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker "+
+					"in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted.",
 			),
 			measured(func(l *blockerLine) any { return l.blockedTime.Milliseconds() }),
 		),
@@ -444,17 +473,19 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 		column(
 			durationColumnMeta(
 				"Blocking Time",
-				"Estimated time spent blocking others within the selection, counting overlapping intervals once",
+				"Time that the blocker blocked others, estimated like Total Wait. Waits at the same time count once.",
 			),
 			measured(func(l *blockerLine) any { return l.blockingTime.Milliseconds() }),
 		),
 		column(
 			durationColumnMeta(
 				"Longest Wait",
-				"The longest single wait. A client that gives up and tries again starts a new wait, so a block can last longer.",
+				"How long the longest single wait had lasted when Netdata saw it. It can have gone on until the next sample. "+
+					"A client that gives up and tries again starts a new wait, so a block can last longer.",
 			),
 			measured(func(l *blockerLine) any { return l.longestWait.Milliseconds() }),
 		),
+		column(seenIn, func(l *blockerLine) any { return optional(l.seenIn) }),
 		column(
 			textColumnMeta("Note", "Gaps in sampling, missing blockers, or what Blocked Sessions leaves out"),
 			func(l *blockerLine) any { return optional(l.note) },

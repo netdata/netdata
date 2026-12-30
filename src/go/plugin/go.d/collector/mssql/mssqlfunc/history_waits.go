@@ -29,7 +29,7 @@ const (
 		"a query that few samples contain can have had much more or less time. " +
 		"A request without a wait counts as CPU: it runs, or waits for a CPU. Idle sessions and WAITFOR do not count. " +
 		"A parallel query counts once, with what its workers do. In samples of earlier versions it mostly says Parallelism. " +
-		"Blocking History counts a wait only for as long as SQL Server measured it, so its times can be shorter. " +
+		"Blocking History has rows only for blockers that a sample found, and can count less for a blocker in a single sample, so its rows can add up to much less. " +
 		"Query Store leaves out the time that a commit waits for the transaction log. " +
 		"A step of a SQL Server Agent job can appear as two applications, one with the ID of the job and one with its name. " +
 		queryTextWarning
