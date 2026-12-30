@@ -73,25 +73,19 @@ func TestIntegration_FullCollection(t *testing.T) {
 		require.NotEmpty(t, plan.Actions)
 		reader := c.MetricStore().Read()
 		for _, metric := range []string{
-			"batch_requests", "sql_compilations", "sql_recompilations",
-			"user_connections", "blocked_processes", "longest_block_duration", "oldest_transaction_age", "memory_total",
+			"batch_requests", "sql_compilations", "sql_recompilations", "user_connections",
 		} {
 			value, ok := reader.Value(metric, nil)
 			require.True(t, ok, metric)
 			assert.GreaterOrEqual(t, value, 0.0, metric)
-			switch metric {
-			case "user_connections", "memory_total":
+			if metric == "user_connections" {
 				assert.Positive(t, value, metric)
 			}
 		}
-		if ratio, ok := reader.Value("buffer_cache_hit_ratio", nil); ok {
-			assert.GreaterOrEqual(t, ratio, 0.0)
-			assert.LessOrEqual(t, ratio, 100.0)
+		if ratio, ok := reader.MeasureSet("buffer_cache_hit", nil); ok {
+			assert.LessOrEqual(t, ratio.Values[0], 100.0)
 		}
-		if life, ok := reader.Value("buffer_page_life_expectancy", nil); ok {
-			assert.GreaterOrEqual(t, life, 0.0)
-		}
-		// An optional read can fail without failing the cycle. Check actual samples.
+		// Every read except that of the sessions can fail without failing the cycle. Check actual samples.
 		if c.currentServerInfo().hasProcessCPU() {
 			for _, name := range []string{"cpu_user_ms", "cpu_system_ms"} {
 				value, ok := reader.Value(name, nil)
@@ -99,7 +93,11 @@ func TestIntegration_FullCollection(t *testing.T) {
 				assert.GreaterOrEqual(t, value, 0.0, name)
 			}
 		}
-		for _, name := range []string{"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space"} {
+		for _, name := range []string{
+			"active_sessions", "tasks_waiting", "worker_threads", "tempdb_space", "blocked", "longest_block",
+			"oldest_transaction", "process_memory", "os_memory", "os_pagefile", "buffer_cache_hit", "buffer_page_life",
+			"memory", "memory_pending",
+		} {
 			values, ok := reader.MeasureSet(name, nil)
 			require.True(t, ok, name)
 			require.NotEmpty(t, values.Values, name)
