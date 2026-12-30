@@ -139,7 +139,7 @@ void buffer_rrdf_table_add_field(BUFFER *wb, size_t field_id, const char *key, c
             buffer_json_member_add_double(wb, "max", (NETDATA_DOUBLE) (max));
 
         buffer_json_member_add_string_or_omit(wb, "pointer_to", pointer_to);
-        buffer_json_member_add_string(wb, "sort", RRDF_FIELD_SORT_2str(sort));
+        buffer_json_member_add_string(wb, "sort", RRDF_FIELD_SORT_2str((RRDF_FIELD_SORT)(sort & ~RRDF_FIELD_SORT_FIXED)));
         buffer_json_member_add_boolean(wb, "sortable", !(sort & RRDF_FIELD_SORT_FIXED));
         buffer_json_member_add_boolean(wb, "sticky", options & RRDF_FIELD_OPTS_STICKY);
         buffer_json_member_add_string(wb, "summary", RRDF_FIELD_SUMMARY_2str(summary));
