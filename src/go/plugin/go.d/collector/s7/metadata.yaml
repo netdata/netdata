@@ -1,0 +1,299 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-s7
+      plugin_name: go.d.plugin
+      module_name: s7
+      monitored_instance:
+        name: Siemens S7 Controllers
+        link: https://www.siemens.com/global/en/products/automation/systems/industrial/plc.html
+        categories:
+          - data-collection.hardware-and-sensors
+        icon_filename: siemens.svg
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - siemens
+        - s7
+        - simatic
+        - s7-300
+        - s7-400
+        - s7-1200
+        - s7-1500
+        - plc
+        - scada
+        - industrial
+        - ot
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor Siemens SIMATIC S7 controllers: whether the CPU runs its program, and the values you choose from its data blocks, inputs, outputs and memory.
+        method_description: |
+          Netdata connects to the controller on TCP port 102 as an operator panel does, and reads the addresses you list over the S7 protocol. It never writes, starts or stops anything. It reads neighboring addresses in one request, uses one connection per job, and sends one request at a time.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          The controller must allow reading over the S7 protocol. See Prerequisites.
+      default_behavior:
+        auto_detection:
+          description: |
+            Nothing is detected or polled automatically. Netdata does not scan industrial networks and contacts only the devices you configure.
+        limits:
+          description: |
+            The S7 protocol has no encryption, and Netdata does not support the password protection of S7 controllers. Symbolic names and optimized data blocks are not available over it. Some S7-1200 and S7-1500 controllers do not report their CPU status over it, and the `s7.cpu_status` chart then does not appear.
+        performance_impact:
+          description: |
+            With the defaults, the controller answers a few requests every 10 seconds. The `s7.poll_requests` chart shows how many. Addresses close to each other in one data block need fewer requests.
+    setup:
+      prerequisites:
+        list:
+          - title: Prepare an S7-1200 or S7-1500
+            description: |
+              Prefer the OPC UA collector for these controllers if their license includes an OPC UA server. The S7 protocol needs a setting that opens the controller to others: once PUT/GET access is on, **any device that reaches port 102 can also write**. Netdata only reads, but others may not. If you turn it on, let only the Netdata host reach the port.
+
+              In TIA Portal:
+
+              1. Open the properties of the CPU, then **Protection & Security**, then **Connection mechanisms**, and select **Permit access with PUT/GET communication from remote partner**.
+              2. Put the values for Netdata in a data block of their own. In its properties, clear **Optimized block access**. Compile it to see the offsets.
+              3. Download the configuration to the controller.
+
+              The S7-300 and S7-400 need no preparation.
+          - title: Allow the connection
+            description: |
+              Let the Netdata host reach the controller on TCP port 102. A controller accepts a limited number of connections, so check that one is free.
+      configuration:
+        file:
+          name: go.d/s7.conf
+        options:
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
+          folding:
+            title: "Config options"
+            enabled: true
+          list:
+            - name: address
+              description: "Address of the controller, with the port if it is not 102."
+              default_value: "127.0.0.1:102"
+              required: true
+              group: Target
+            - name: rack
+              description: "Rack of the CPU."
+              default_value: 0
+              required: false
+              group: Target
+            - name: slot
+              description: "Slot of the CPU in its rack."
+              default_value: 1
+              required: false
+              group: Target
+              detailed_description: |
+                For S7-1200 and S7-1500 it is 1, and for S7-300 it is 2. For S7-400, see the hardware configuration in STEP 7.
+            - name: timeout
+              description: "Time to wait for a connection or an answer, in seconds."
+              default_value: 2
+              required: false
+              group: Target
+              detailed_description: |
+                After a timeout, Netdata does not repeat the request. It ends the poll and tries again at the next one.
+            - name: request_delay
+              description: "Pause between two requests to the controller, in seconds."
+              default_value: 0.02
+              required: false
+              group: Target
+              detailed_description: |
+                Netdata sends one request at a time over one connection. The pause leaves the controller time for its own work. Raise it, for example to `0.1`, for slow devices.
+            - name: "tags[].name"
+              description: "Name of the value, in lowercase letters, digits and underscores. It names the chart."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                Use the same name for the same measurement on every machine: `s7.tag.<name>` is the chart context, so one alert or dashboard then covers all of them. Several tags of a job can share a name if their `labels` differ, such as the zones of an oven.
+            - name: "tags[].address"
+              description: "Address in the controller, such as `DB10.DBD4`, `DB10.DBX2.0`, `MW20`, `I0.1` or `QB0`."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                The letter after `DB` gives the size: `X` is a bit, `B` is 1 byte, `W` is 2 bytes and `D` is 4 bytes. For types of 8 bytes, write the first byte, such as `DB10.DBB8`. The German letters `E` and `A` work like `I` and `Q`.
+            - name: "tags[].type"
+              description: "Data type of the value, as in STEP 7. Leave empty for `bool`, `byte`, `word` or `dword`, depending on the address."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].unit"
+              description: "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].kind"
+              description: "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`)."
+              default_value: "gauge"
+              required: false
+              group: Tags
+              detailed_description: |
+                Use `counter` for totals that only grow, such as produced parts or energy. A total that starts again from zero shows as a rate of zero for that interval.
+            - name: "tags[].scale"
+              description: "Number to multiply the raw value by. Leave empty for no scaling."
+              default_value: ""
+              required: false
+              group: Tags
+              detailed_description: |
+                Controllers often store decimals as whole numbers: 235 with a scale of `0.1` is 23.5.
+            - name: "tags[].offset"
+              description: "Number to add after scaling. Leave empty to add nothing."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].family"
+              description: "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].labels"
+              description: "Labels that tell apart tags with the same name, such as `zone` with the value `1`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: update_every
+              description: "Data collection interval, in seconds."
+              default_value: 10
+              required: false
+              group: Collection
+              detailed_description: |
+                Controllers have little time to spare for communication. Go below 10 seconds only if the controller can take it.
+            - name: autodetection_retry
+              description: "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries."
+              default_value: 60
+              required: false
+              group: Collection
+              detailed_description: |
+                A machine that is switched off when Netdata starts is then monitored once it is on.
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Virtual Node
+        examples:
+          folding:
+            enabled: true
+            title: "Config"
+          list:
+            - name: S7-1500
+              description: |
+                Values from one data block. See Prerequisites for the settings of the controller.
+              folding:
+                enabled: false
+              config: |
+                jobs:
+                  - name: press_line_4
+                    address: 192.0.2.10
+                    slot: 1
+                    tags:
+                      - name: oil_temperature
+                        unit: Celsius
+                        address: DB10.DBD0
+                        type: real
+                      - name: parts
+                        unit: parts/s
+                        kind: counter
+                        address: DB10.DBD4
+                        type: udint
+                      - name: fault
+                        address: DB10.DBX8.0
+            - name: S7-300
+              description: |
+                The CPU of an S7-300 is in slot 2.
+              config: |
+                jobs:
+                  - name: furnace
+                    address: 192.0.2.20
+                    slot: 2
+                    tags:
+                      - name: zone_temperature
+                        unit: Celsius
+                        address: DB5.DBW0
+                        type: int
+                        scale: 0.1
+                        labels:
+                          zone: "1"
+                      - name: zone_temperature
+                        unit: Celsius
+                        address: DB5.DBW2
+                        type: int
+                        scale: 0.1
+                        labels:
+                          zone: "2"
+    troubleshooting:
+      problems:
+        list: []
+      errors:
+        list:
+          - error: "connect: dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens on port 102 at this address.
+            fix: |
+              Check `address`. An S7-1200 or S7-1500 listens on port 102 as soon as it has an IP address.
+          - error: "connect: `reason`"
+            cause: |
+              The device closed the connection during the handshake. Usually `rack` or `slot` is wrong, or the controller has no free connection.
+            fix: |
+              Set `slot` to 1 for S7-1200 and S7-1500, and to 2 for S7-300. Close other S7 clients to free a connection.
+          - error: "read `area` bytes `first`-`last`: `reason`"
+            cause: |
+              The controller refuses the address. The data block does not exist, is shorter than the address, or has optimized access, or PUT/GET access is off. The other tags are still collected.
+            fix: |
+              Compare the address with the offsets in the data block. For S7-1200 and S7-1500, see Prerequisites.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        The charts of your tags are not in the table below, because you define them. A tag named `motor_temperature` has the context `s7.tag.motor_temperature`, the unit you set, one dimension named `value`, and the labels you set.
+
+        `device_status` has a value for every poll, also when the device does not answer. The other charts then have a gap: nothing was measured.
+      availability: []
+      scopes:
+        - name: controller
+          description: The S7 controller that the job monitors.
+          labels: []
+          metrics:
+            - name: s7.device_status
+              description: Device Status
+              unit: "status"
+              chart_type: stacked
+              dimensions:
+                - name: online
+                - name: offline
+            - name: s7.tags
+              description: Tags by Read Result
+              unit: "tags"
+              chart_type: stacked
+              dimensions:
+                - name: read
+                - name: failed
+            - name: s7.poll_duration
+              description: Poll Duration
+              unit: "ms"
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: s7.poll_requests
+              description: Read Requests per Poll
+              unit: "requests"
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: s7.cpu_status
+              description: CPU Status
+              unit: "status"
+              chart_type: stacked
+              dimensions:
+                - name: running
+                - name: stopped

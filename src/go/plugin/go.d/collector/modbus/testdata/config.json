@@ -1,0 +1,33 @@
+{
+  "update_every": 123,
+  "autodetection_retry": 123,
+  "vnode": "ok",
+  "url": "ok",
+  "unit_id": 123,
+  "timeout": 123.123,
+  "request_delay": 123.123,
+  "byte_order": "ok",
+  "serial": {
+    "baud_rate": 123,
+    "data_bits": 123,
+    "parity": "ok",
+    "stop_bits": 123
+  },
+  "tags": [
+    {
+      "name": "ok",
+      "unit": "ok",
+      "kind": "ok",
+      "scale": 123.123,
+      "offset": 123.123,
+      "family": "ok",
+      "labels": {
+        "ok": "ok"
+      },
+      "table": "ok",
+      "address": 123,
+      "type": "ok",
+      "bit": 123
+    }
+  ]
+}

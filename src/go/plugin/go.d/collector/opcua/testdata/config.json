@@ -1,0 +1,28 @@
+{
+  "update_every": 123,
+  "autodetection_retry": 123,
+  "vnode": "ok",
+  "url": "ok",
+  "timeout": 123.123,
+  "security_policy": "ok",
+  "security_mode": "ok",
+  "client_cert": "ok",
+  "client_key": "ok",
+  "server_cert": "ok",
+  "username": "ok",
+  "password": "ok",
+  "tags": [
+    {
+      "name": "ok",
+      "unit": "ok",
+      "kind": "ok",
+      "scale": 123.123,
+      "offset": 123.123,
+      "family": "ok",
+      "labels": {
+        "ok": "ok"
+      },
+      "node_id": "ok"
+    }
+  ]
+}

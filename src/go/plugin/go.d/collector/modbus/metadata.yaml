@@ -1,0 +1,369 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-modbus
+      plugin_name: go.d.plugin
+      module_name: modbus
+      monitored_instance:
+        name: Modbus Devices
+        link: https://www.modbus.org/
+        categories:
+          - data-collection.hardware-and-sensors
+        icon_filename: modbus.svg
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - modbus
+        - modbus tcp
+        - modbus rtu
+        - plc
+        - scada
+        - industrial
+        - ot
+        - power meter
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor PLCs, drives, power meters and other devices that speak Modbus TCP or Modbus RTU.
+
+          You choose the registers to read, and give each a name, a unit and a scale. Netdata charts them next to the servers and network devices of the plant, detects anomalies in them, and tells you when a device stops answering.
+        method_description: |
+          Netdata connects to the device and reads the registers you list with the Modbus functions 1 to 4. It never writes. It reads neighboring addresses in one request, uses one connection per job, and sends one request at a time.
+
+          If a device refuses a request, Netdata splits it to find out which address is wrong or how many registers the device accepts, and remembers the result until the job restarts.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          For a serial line, the `netdata` user needs access to the serial port, usually as a member of the `dialout` group.
+      default_behavior:
+        auto_detection:
+          description: |
+            Nothing is detected or polled automatically. Netdata does not scan industrial networks and contacts only the devices you configure.
+        limits:
+          description: |
+            Modbus has no description of its data, so you have to list the registers. Modbus Security (TLS) is not supported.
+        performance_impact:
+          description: |
+            With the defaults, a device answers a few requests every 10 seconds. The `modbus.poll_requests` chart shows how many. Do not poll a controller every second unless you know that it has time to spare.
+    setup:
+      prerequisites:
+        list:
+          - title: Find the registers
+            description: |
+              Take the register list from the manual of the device or from its programmer: the table, the address, the data type and the scale of each value.
+          - title: Allow the connection
+            description: |
+              Let the Netdata host reach the device on TCP port 502. Many devices accept only a few connections, so check that one is free. Modbus has no authentication: allow the Netdata host in the firewall, not the whole network.
+      configuration:
+        file:
+          name: go.d/modbus.conf
+        options:
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
+          folding:
+            title: "Config options"
+            enabled: true
+          list:
+            - name: url
+              description: "Address of the device: `tcp://host:502`, `udp://host:502`, `rtuovertcp://host:port`, or `rtu:///dev/ttyUSB0` for a serial line."
+              default_value: "tcp://127.0.0.1:502"
+              required: true
+              group: Target
+              detailed_description: |
+                Use `rtuovertcp` for a serial converter that passes RTU frames through unchanged. A Modbus gateway uses `tcp`.
+            - name: unit_id
+              description: "Modbus unit ID, also called slave address, from 0 to 255."
+              default_value: 1
+              required: false
+              group: Target
+              detailed_description: |
+                It matters for serial lines and gateways. Many TCP devices ignore it. For several devices behind one gateway, add a job for each. Each job has its own connection to the gateway.
+            - name: timeout
+              description: "Time to wait for an answer, in seconds."
+              default_value: 2
+              required: false
+              group: Target
+              detailed_description: |
+                After a timeout, Netdata does not repeat the request. It ends the poll and tries again at the next one.
+            - name: request_delay
+              description: "Pause between two requests to the device, in seconds."
+              default_value: 0.02
+              required: false
+              group: Target
+              detailed_description: |
+                Netdata sends one request at a time over one connection. The pause leaves the device time for its own work. Raise it, for example to `0.1`, for slow devices.
+            - name: byte_order
+              description: "Order of the bytes in values of more than one register."
+              default_value: "ABCD"
+              required: false
+              group: Target
+              detailed_description: |
+                `ABCD` is big-endian, the most common order. `CDAB` has the registers reversed. `BADC` has the bytes of each register swapped, and `DCBA` has both. If a `float32` shows an absurd number, try `CDAB` first.
+            - name: serial.baud_rate
+              description: "Speed of the line, in bits per second."
+              default_value: 9600
+              required: false
+              group: Serial
+            - name: serial.data_bits
+              description: "Bits per character."
+              default_value: 8
+              required: false
+              group: Serial
+            - name: serial.parity
+              description: "Parity check of the line."
+              default_value: "none"
+              required: false
+              group: Serial
+            - name: serial.stop_bits
+              description: "Stop bits per character."
+              default_value: 1
+              required: false
+              group: Serial
+            - name: "tags[].name"
+              description: "Name of the value, in lowercase letters, digits and underscores. It names the chart."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                Use the same name for the same measurement on every machine: `modbus.tag.<name>` is the chart context, so one alert or dashboard then covers all of them. Several tags of a job can share a name if their `labels` differ, such as the zones of an oven.
+            - name: "tags[].table"
+              description: "Modbus table that holds the value."
+              default_value: "holding"
+              required: false
+              group: Tags
+              detailed_description: |
+                Manuals often number the tables: 4xxxx is `holding`, 3xxxx is `input`, 1xxxx is `discrete` and 0xxxx is `coil`.
+            - name: "tags[].address"
+              description: "Address of the first register or bit, counted from 0."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                A manual that writes 40101 means address 100 in the holding table: drop the first digit and subtract 1. If every value looks shifted by one register, the manual counts from 0 already.
+            - name: "tags[].type"
+              description: "Data type of a register value. Leave empty for `uint16`, or for the bit tables."
+              default_value: ""
+              required: false
+              group: Tags
+              detailed_description: |
+                Types of 32 bits span two registers, and types of 64 bits span four. `bool` reads one bit of a register and needs `bit`.
+            - name: "tags[].bit"
+              description: "Bit of the register to read, from 0 (lowest) to 15. Only for the type `bool`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].unit"
+              description: "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].kind"
+              description: "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`)."
+              default_value: "gauge"
+              required: false
+              group: Tags
+              detailed_description: |
+                Use `counter` for totals that only grow, such as produced parts or energy. A total that starts again from zero shows as a rate of zero for that interval.
+            - name: "tags[].scale"
+              description: "Number to multiply the raw value by. Leave empty for no scaling."
+              default_value: ""
+              required: false
+              group: Tags
+              detailed_description: |
+                Controllers often store decimals as whole numbers: 235 with a scale of `0.1` is 23.5.
+            - name: "tags[].offset"
+              description: "Number to add after scaling. Leave empty to add nothing."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].family"
+              description: "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].labels"
+              description: "Labels that tell apart tags with the same name, such as `zone` with the value `1`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: update_every
+              description: "Data collection interval, in seconds."
+              default_value: 10
+              required: false
+              group: Collection
+              detailed_description: |
+                Controllers have little time to spare for communication. Go below 10 seconds only if the device can take it.
+            - name: autodetection_retry
+              description: "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries."
+              default_value: 60
+              required: false
+              group: Collection
+              detailed_description: |
+                A machine that is switched off when Netdata starts is then monitored once it is on.
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Virtual Node
+        examples:
+          folding:
+            enabled: true
+            title: "Config"
+          list:
+            - name: Power meter
+              description: |
+                A meter with 32-bit floating point values in the input registers.
+              folding:
+                enabled: false
+              config: |
+                jobs:
+                  - name: main_incomer
+                    url: tcp://192.0.2.10:502
+                    unit_id: 1
+                    tags:
+                      - name: active_power
+                        unit: kW
+                        table: input
+                        address: 52
+                        type: float32
+                      - name: line_voltage
+                        unit: V
+                        table: input
+                        address: 0
+                        type: float32
+                        labels:
+                          phase: L1
+                      - name: line_voltage
+                        unit: V
+                        table: input
+                        address: 2
+                        type: float32
+                        labels:
+                          phase: L2
+            - name: PLC
+              description: |
+                Scaled values, a counter, one bit of a status register, and a coil.
+              config: |
+                jobs:
+                  - name: press_line_4
+                    url: tcp://192.0.2.20:502
+                    tags:
+                      - name: motor_temperature
+                        unit: Celsius
+                        address: 100
+                        type: int16
+                        scale: 0.1
+                      - name: parts
+                        unit: parts/s
+                        kind: counter
+                        address: 110
+                        type: uint32
+                      - name: fault
+                        address: 120
+                        type: bool
+                        bit: 3
+                      - name: running
+                        table: coil
+                        address: 5
+            - name: Serial line
+              description: |
+                A device on an RS-485 line. The `netdata` user must have access to the port.
+              config: |
+                jobs:
+                  - name: compressor
+                    url: rtu:///dev/ttyUSB0
+                    unit_id: 17
+                    serial:
+                      baud_rate: 19200
+                      parity: even
+                    tags:
+                      - name: pressure
+                        unit: bar
+                        address: 0
+                        scale: 0.01
+    troubleshooting:
+      problems:
+        list: []
+      errors:
+        list:
+          - error: "connect: dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens for Modbus at this address, or the device has no free connection.
+            fix: |
+              Check `url`, and that Modbus TCP is turned on in the device. Close other Modbus clients to free a connection.
+          - error: "connect: dial tcp `address`: i/o timeout"
+            cause: |
+              The device is off, the address is wrong, or a firewall drops the packets.
+            fix: |
+              Check that the Netdata host can reach the device on its Modbus port.
+          - error: "read `table` `first`-`last`: illegal data address"
+            cause: |
+              The device has no such register or bit. The other tags are still collected.
+            fix: |
+              Compare the address and the table with the manual. Manuals often count from 1, and Netdata counts from 0: 40101 is address 100 in the `holding` table.
+          - error: "read `table` `first`-`last`: illegal function"
+            cause: |
+              The device does not have this table.
+            fix: |
+              Try `input` instead of `holding`, or the reverse.
+          - error: "read `table` `first`-`last`: request timed out"
+            cause: |
+              The device accepted the connection but did not answer. A wrong `unit_id` causes it as often as a slow device.
+            fix: |
+              Check `unit_id`. If the device is slow, raise `timeout` and `request_delay`.
+          - error: "read `table` `first`-`last`: gateway target device failed to respond"
+            cause: |
+              The gateway answered, but the device behind it does not. Netdata shows the device as offline.
+            fix: |
+              Check the power and the serial wiring of the device, and `unit_id`.
+          - error: "read `table` `first`-`last`: server device busy"
+            cause: |
+              The device asks to be polled less. Netdata ends the poll and tries again at the next one.
+            fix: |
+              Raise `update_every`, or reduce the number of tags.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        The charts of your tags are not in the table below, because you define them. A tag named `motor_temperature` has the context `modbus.tag.motor_temperature`, the unit you set, one dimension named `value`, and the labels you set.
+
+        `device_status` has a value for every poll, also when the device does not answer. The other charts then have a gap: nothing was measured.
+      availability: []
+      scopes:
+        - name: device
+          description: The Modbus device that the job monitors.
+          labels: []
+          metrics:
+            - name: modbus.device_status
+              description: Device Status
+              unit: "status"
+              chart_type: stacked
+              dimensions:
+                - name: online
+                - name: offline
+            - name: modbus.tags
+              description: Tags by Read Result
+              unit: "tags"
+              chart_type: stacked
+              dimensions:
+                - name: read
+                - name: failed
+            - name: modbus.poll_duration
+              description: Poll Duration
+              unit: "ms"
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: modbus.poll_requests
+              description: Read Requests per Poll
+              unit: "requests"
+              chart_type: line
+              dimensions:
+                - name: requests

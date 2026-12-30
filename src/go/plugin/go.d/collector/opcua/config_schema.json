@@ -1,0 +1,260 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "OPC UA collector configuration.",
+    "type": "object",
+    "properties": {
+      "url": {
+        "title": "URL",
+        "description": "Address of the server, such as `opc.tcp://192.0.2.10:4840`.",
+        "type": "string",
+        "default": "opc.tcp://127.0.0.1:4840"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Time to wait for a connection or an answer, in seconds.",
+        "type": "number",
+        "minimum": 0.1,
+        "default": 5
+      },
+      "security_policy": {
+        "title": "Security policy",
+        "description": "Set of algorithms that protects the connection.",
+        "type": "string",
+        "enum": [
+          "None",
+          "Basic256Sha256",
+          "Aes128_Sha256_RsaOaep",
+          "Aes256_Sha256_RsaPss"
+        ],
+        "default": "None"
+      },
+      "security_mode": {
+        "title": "Security mode",
+        "description": "Whether messages are signed, or signed and encrypted.",
+        "type": "string",
+        "enum": [
+          "None",
+          "Sign",
+          "SignAndEncrypt"
+        ],
+        "default": "None"
+      },
+      "client_cert": {
+        "title": "Client certificate",
+        "description": "Path to the certificate of Netdata, in PEM or DER format. Required for a secure connection.",
+        "type": "string"
+      },
+      "client_key": {
+        "title": "Client key",
+        "description": "Path to the private key of the client certificate.",
+        "type": "string"
+      },
+      "server_cert": {
+        "title": "Server certificate",
+        "description": "Path to the certificate of the server. Netdata then connects to no other server. Leave empty to accept any certificate.",
+        "type": "string"
+      },
+      "username": {
+        "title": "Username",
+        "description": "User to log in as. Leave empty for anonymous access.",
+        "type": "string"
+      },
+      "password": {
+        "title": "Password",
+        "description": "Password of the user.",
+        "type": "string"
+      },
+      "tags": {
+        "title": "Tags",
+        "description": "Variables to read from the server.",
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "title": "Tag",
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "description": "Name of the value, in lowercase letters, digits and underscores. It names the chart.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "node_id": {
+              "title": "Node ID",
+              "description": "OPC UA node ID of the variable, such as `ns=2;s=Machine1.Speed`.",
+              "type": "string"
+            },
+            "unit": {
+              "title": "Unit",
+              "description": "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`.",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "description": "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`).",
+              "type": "string",
+              "enum": [
+                "gauge",
+                "counter"
+              ],
+              "default": "gauge"
+            },
+            "scale": {
+              "title": "Scale",
+              "description": "Number to multiply the raw value by. Leave empty for no scaling.",
+              "type": "number"
+            },
+            "offset": {
+              "title": "Offset",
+              "description": "Number to add after scaling. Leave empty to add nothing.",
+              "type": "number"
+            },
+            "family": {
+              "title": "Family",
+              "description": "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags.",
+              "type": "string"
+            },
+            "labels": {
+              "title": "Labels",
+              "description": "Labels that tell apart tags with the same name, such as `zone` with the value `1`.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "name",
+            "node_id"
+          ]
+        }
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 60
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url",
+      "tags"
+    ]
+  },
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "url",
+            "timeout"
+          ]
+        },
+        {
+          "title": "Security",
+          "fields": [
+            "security_policy",
+            "security_mode",
+            "client_cert",
+            "client_key",
+            "server_cert"
+          ]
+        },
+        {
+          "title": "Auth",
+          "fields": [
+            "username",
+            "password"
+          ]
+        },
+        {
+          "title": "Tags",
+          "fields": [
+            "tags"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
+          ]
+        }
+      ]
+    },
+    "security_policy": {
+      "ui:help": "The server decides which it offers. The deprecated policies Basic128Rsa15 and Basic256 are not supported."
+    },
+    "client_cert": {
+      "ui:placeholder": "/etc/netdata/opcua/client.pem"
+    },
+    "client_key": {
+      "ui:placeholder": "/etc/netdata/opcua/client.key"
+    },
+    "server_cert": {
+      "ui:placeholder": "/etc/netdata/opcua/server.der"
+    },
+    "password": {
+      "ui:widget": "password"
+    },
+    "tags": {
+      "ui:listFlavour": "list",
+      "items": {
+        "name": {
+          "ui:placeholder": "spindle_speed"
+        },
+        "node_id": {
+          "ui:placeholder": "nsu=http://plant.example;s=Machine1.Speed",
+          "ui:help": "Use the form with the namespace URI if you can. Servers may number their namespaces differently after a change."
+        },
+        "unit": {
+          "ui:placeholder": "Celsius"
+        },
+        "scale": {
+          "ui:placeholder": "0.1"
+        },
+        "offset": {
+          "ui:placeholder": "-40"
+        },
+        "family": {
+          "ui:placeholder": "Spindle"
+        }
+      }
+    },
+    "update_every": {
+      "ui:help": "The server may have to ask controllers for fresh values. Go below 10 seconds only if they can take it."
+    },
+    "autodetection_retry": {
+      "ui:help": "A machine that is switched off when Netdata starts is then monitored once it is on."
+    },
+    "vnode": {
+      "ui:placeholder": "press-line-4",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}
