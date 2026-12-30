@@ -182,7 +182,8 @@ static bool work_abandoned = false;
 // threadpool worker, see sqlite_teardown_is_unsafe(), undrained dbengine work, or a parallel weights chunk),
 // exit() would run destructors under it: libuv's library destructor joins every threadpool thread - so the process
 // would wait for the job it already gave up on, until systemd kills it - and the other destructors free state that
-// work may still use. Shutdown is complete and its status saved by then: leave without running destructors. No
+// work may still use. The SQLite latch is also set when there was no time to close the databases; leaving without
+// destructors is harmless then. Shutdown is complete and its status saved by then: leave without running destructors. No
 // stdio flush either: a thread stuck mid-write may hold a stdio lock (the logger uses raw write()).
 NORETURN void netdata_exit_process(int status) {
     if(sqlite_teardown_is_unsafe() || __atomic_load_n(&work_abandoned, __ATOMIC_RELAXED))

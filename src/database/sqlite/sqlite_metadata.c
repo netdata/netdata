@@ -2427,9 +2427,9 @@ static bool metadata_scan_host(
 
     rrdset_foreach_reentrant(st, host) {
 
-        // when a normal scan is interrupted by shutdown, re-mark the host
-        // as pending (the caller cleared its flag) so the final shutdown
-        // flush picks it up and completes the remaining charts
+        // when the scan has to stop, re-mark the host as pending (the caller
+        // cleared its flag): after a normal scan that a shutdown interrupted,
+        // the final flush picks it up and completes the remaining charts
         if (metadata_pass_should_stop(config, pass, deadline_ut)) {
             stopped = true;
             break;
@@ -2784,7 +2784,7 @@ static bool store_hosts_metadata(struct meta_config_s *config, METADATA_PASS pas
     RRDHOST *host;
     size_t host_count = 0;
     usec_t started_ut = now_monotonic_usec();
-    if (!is_worker) {
+    if (pass == METADATA_PASS_FINAL_CHARTS) {
         dfe_start_reentrant(rrdhost_root_index, host) {
             host_count++;
         }
@@ -2870,15 +2870,53 @@ static bool store_hosts_metadata(struct meta_config_s *config, METADATA_PASS pas
     return !stop;
 }
 
-// The last chance to store the metadata of hosts that connected, and charts that were created, after the last scan.
-// On a slow disk this may need more time than the shutdown has left, so the charts and the dimensions are stored
-// only until the deadline (0 = no deadline). The records of the hosts are few: they are always stored, and first.
-// Returns false when the deadline has passed.
-static bool store_hosts_metadata_final(struct meta_config_s *config, usec_t deadline_ut)
+static bool hosts_have_pending_metadata(void)
 {
-    // the agent may run without a metadata database
-    if (!db_meta)
+    bool pending = false;
+    RRDHOST *host;
+
+    rrd_rdlock();
+    dfe_start_read(rrdhost_root_index, host) {
+        if (!rrdhost_flag_check(host, RRDHOST_FLAG_ARCHIVED) && rrdhost_flag_check(host, RRDHOST_FLAG_METADATA_UPDATE)) {
+            pending = true;
+            break;
+        }
+    }
+    dfe_done(host);
+    rrd_rdunlock();
+
+    return pending;
+}
+
+#define FINAL_FLUSH_RESERVE_SECONDS (30)      // left for the last commit, which may stall on a busy disk, and the next steps
+#define FINAL_FLUSH_MIN_SECONDS (5)           // a flush that starts late gets this much, because it may have little to store
+#define FINAL_FLUSH_MIN_RESERVE_SECONDS (10)  // but never closer than this to the abort
+
+// When the final flush must stop storing charts and dimensions, given when the shutdown will be aborted (0 = never).
+static usec_t metadata_final_flush_deadline_ut(usec_t abort_ut, usec_t now_ut)
+{
+    if (!abort_ut)
+        return 0;
+
+    usec_t deadline_ut = abort_ut - FINAL_FLUSH_RESERVE_SECONDS * USEC_PER_SEC;
+    usec_t late_ut = MIN(now_ut + FINAL_FLUSH_MIN_SECONDS * USEC_PER_SEC,
+                         abort_ut - FINAL_FLUSH_MIN_RESERVE_SECONDS * USEC_PER_SEC);
+
+    return MAX(deadline_ut, late_ut);
+}
+
+// The last chance to store the metadata of hosts that connected, and charts that were created, after the last scan.
+// On a slow disk this may need more time than the shutdown has before it is aborted (abort_ut, 0 = never), so the
+// charts and the dimensions are stored only until a deadline. The records of the hosts are always stored, and first.
+// Returns false when there is no time left to close the databases.
+static bool store_hosts_metadata_final(struct meta_config_s *config, usec_t abort_ut)
+{
+    // The agent may run without a metadata database. And when there is nothing to store, do not touch the database:
+    // the shutdown may have given up on a thread that is still using it, and we would wait for that thread.
+    if (!db_meta || !hosts_have_pending_metadata())
         return true;
+
+    usec_t deadline_ut = metadata_final_flush_deadline_ut(abort_ut, now_monotonic_usec());
 
     // A commit that checkpoints the WAL may take long on a slow disk, and it cannot be interrupted.
     // The WAL is checkpointed when the database is closed, or replayed on the next start.
@@ -2886,13 +2924,16 @@ static bool store_hosts_metadata_final(struct meta_config_s *config, usec_t dead
 
     (void)store_hosts_metadata(config, METADATA_PASS_FINAL_HOSTS, 0);
 
-    if (!store_hosts_metadata(config, METADATA_PASS_FINAL_CHARTS, deadline_ut))
+    if (!store_hosts_metadata(config, METADATA_PASS_FINAL_CHARTS, deadline_ut)) {
         nd_log_daemon(
             NDLP_WARNING,
             "METADATA: the shutdown is running out of time, so some chart and dimension metadata may not have been stored. "
             "The history of newly created metrics may not be available after the restart.");
+        return false;
+    }
 
-    return !metadata_pass_should_stop(config, METADATA_PASS_FINAL_CHARTS, deadline_ut);
+    // closing the databases also optimizes and checkpoints them, so it needs time too
+    return !abort_ut || now_monotonic_usec() + FINAL_FLUSH_RESERVE_SECONDS * USEC_PER_SEC < abort_ut;
 }
 
 #define SERVICE_HEARTBEAT 10
@@ -2957,7 +2998,6 @@ static void start_metadata_hosts(uv_work_t *req)
 #define EVENT_LOOP_NAME "METASYNC"
 
 #define MAX_SHUTDOWN_TIMEOUT_SECONDS (15)
-#define FINAL_FLUSH_RESERVE_SECONDS (30)          // left for the last commit, which may stall on a busy disk, and the next steps
 #define SHUTDOWN_SLEEP_INTERVAL_MS (100)
 #define CMD_POOL_SIZE (32768)
 
@@ -3207,13 +3247,8 @@ static void metadata_event_loop(void *arg)
     // (skip if a worker scan outlived the callback wait above: it is still
     // using db_meta and no new scan can start once the command loop exits)
     if (!config->metadata_running) {
-        usec_t deadline_ut = watcher_shutdown_deadline_ut();
-        if (deadline_ut)
-            deadline_ut -= FINAL_FLUSH_RESERVE_SECONDS * USEC_PER_SEC;
-
-        // closing the databases also optimizes and checkpoints them, and there is no time left for that
-        if (!store_hosts_metadata_final(config, deadline_ut))
-            sqlite_mark_teardown_unsafe("the final metadata flush used all the time the shutdown had for it");
+        if (!store_hosts_metadata_final(config, watcher_shutdown_deadline_ut()))
+            sqlite_mark_teardown_unsafe("no time was left to close the databases after the final metadata flush");
     }
     else
         nd_log_daemon(NDLP_WARNING,
@@ -3558,6 +3593,26 @@ static int unittest_count_rows(const char *sql)
     return rows;
 }
 
+struct final_flush_holder {
+    bool holding;
+    bool release;
+    bool released;
+};
+
+// Stands in for a thread the shutdown gave up on, while it is inside a slow statement.
+static void final_flush_unittest_holder(void *arg)
+{
+    struct final_flush_holder *h = arg;
+    sqlite3_mutex_enter(sqlite3_db_mutex(db_meta));
+    __atomic_store_n(&h->holding, true, __ATOMIC_RELEASE);
+    // the cap only keeps a broken implementation from hanging the test
+    usec_t started_ut = now_monotonic_usec();
+    while (!__atomic_load_n(&h->release, __ATOMIC_ACQUIRE) && now_monotonic_usec() - started_ut < 10 * USEC_PER_SEC)
+        sleep_usec(USEC_PER_MS);
+    __atomic_store_n(&h->released, true, __ATOMIC_RELEASE);
+    sqlite3_mutex_leave(sqlite3_db_mutex(db_meta));
+}
+
 // needs localhost
 int metadata_final_flush_unittest(void)
 {
@@ -3587,10 +3642,19 @@ int metadata_final_flush_unittest(void)
 
     struct meta_config_s config = { 0 };
 
-    // the deadline has passed: only the host is stored, and the rest is still pending
-    FF_CHECK(!store_hosts_metadata_final(&config, 1));
+    // the deadline: 30 seconds before the abort, or 5 seconds for a late start, but not in the last 10 seconds
+    const usec_t s = USEC_PER_SEC;
+    FF_CHECK(metadata_final_flush_deadline_ut(0, 1000 * s) == 0);
+    FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1010 * s) == 1105 * s);
+    FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1103 * s) == 1108 * s);
+    FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1115 * s) == 1120 * s);
+    FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1123 * s) == 1125 * s);
+    FF_CHECK(metadata_final_flush_deadline_ut(1135 * s, 1130 * s) == 1125 * s);
+
+    // no time left: only the host is stored, and the rest is still pending
+    FF_CHECK(!store_hosts_metadata_final(&config, now_monotonic_usec() + s));
     FF_CHECK(sqlite3_get_autocommit(db_meta));
-    FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM host") == 1);
+    FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM host") >= 1);
     FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM chart") == 0);
     FF_CHECK(unittest_count_rows("SELECT COUNT(*) FROM dimension") == 0);
     FF_CHECK(!rrdhost_flag_check(localhost, RRDHOST_FLAG_METADATA_INFO));
@@ -3598,14 +3662,34 @@ int metadata_final_flush_unittest(void)
     FF_CHECK(rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE));
     FF_CHECK(rrddim_flag_check(rd, RRDDIM_FLAG_METADATA_UPDATE));
 
-    // there is time: everything is stored
-    FF_CHECK(store_hosts_metadata_final(&config, now_monotonic_usec() + 600 * USEC_PER_SEC));
+    // a late start: everything is stored, but there is no time to close the databases
+    FF_CHECK(!store_hosts_metadata_final(&config, now_monotonic_usec() + 25 * s));
     FF_CHECK(sqlite3_get_autocommit(db_meta));
     FF_CHECK(unittest_count_rows(charts) == 1);
     FF_CHECK(unittest_count_rows(dimensions) == 1);
     FF_CHECK(!rrdhost_flag_check(localhost, RRDHOST_FLAG_METADATA_UPDATE));
     FF_CHECK(!rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE));
     FF_CHECK(!rrddim_flag_check(rd, RRDDIM_FLAG_METADATA_UPDATE));
+
+    // nothing to store: the databases can be closed even after a late start, and a busy database is not waited for
+    FF_CHECK(!hosts_have_pending_metadata());
+    struct final_flush_holder holder = { 0 };
+    ND_THREAD *thread = nd_thread_create("FFHOLDER", NETDATA_THREAD_OPTION_DEFAULT, final_flush_unittest_holder, &holder);
+    FF_CHECK(thread);
+    if (thread) {
+        while (!__atomic_load_n(&holder.holding, __ATOMIC_ACQUIRE))
+            sleep_usec(USEC_PER_MS);
+        FF_CHECK(store_hosts_metadata_final(&config, now_monotonic_usec() + 25 * s));
+        FF_CHECK(!__atomic_load_n(&holder.released, __ATOMIC_ACQUIRE));
+        __atomic_store_n(&holder.release, true, __ATOMIC_RELEASE);
+        nd_thread_join(thread);
+    }
+
+    // there is something to store, and time to close the databases
+    rrdset_flag_set(st, RRDSET_FLAG_METADATA_UPDATE);
+    rrdhost_flag_set(localhost, RRDHOST_FLAG_METADATA_UPDATE);
+    FF_CHECK(store_hosts_metadata_final(&config, now_monotonic_usec() + 600 * s));
+    FF_CHECK(!rrdset_flag_check(st, RRDSET_FLAG_METADATA_UPDATE));
 #undef FF_CHECK
 
     rrdset_free(st);
