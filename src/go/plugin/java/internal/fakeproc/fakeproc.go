@@ -4,6 +4,7 @@
 package fakeproc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,23 +86,24 @@ func (r Root) SetAge(age time.Duration) {
 	r.Write("uptime", fmt.Sprintf("%.2f 0.00\n", uptime.Seconds()))
 }
 
-// Add writes the entries of an eligible JVM.
+// Add writes the entries of an eligible JVM. The plugin can list the processes at any
+// time, so the name that makes it a JVM comes last.
 func (r Root) Add(p jvm.Process) {
 	r.t.Helper()
-	r.WriteOf(p.PID, "comm", "java\n")
+	cgroup := "/system.slice/" + p.Application.Service + ".service"
+	if p.Application.Service == "" {
+		cgroup = "/user.slice/user-1.slice/session-1.scope"
+		if p.Application.Account != strconv.FormatUint(uint64(p.UID), 10) {
+			r.AddAccount(p.UID, p.Application.Account)
+		}
+	}
 	r.WriteOf(p.PID, "cmdline", "/usr/bin/java\x00-jar\x00/private/"+p.JAR+"\x00--password=not-returned\x00")
 	r.WriteOf(p.PID, "stat", Stat("java", "S", p.StartTime))
 	r.WriteOf(p.PID, "status", Status(p.UID, p.GID))
 	r.WriteOf(p.PID, "uid_map", userIDs)
+	r.WriteOf(p.PID, "cgroup", "0::"+cgroup+"\n")
 	r.WriteOf(p.PID, "task/1/comm", "java\n")
-	if p.Application.Service != "" {
-		r.WriteOf(p.PID, "cgroup", "0::/system.slice/"+p.Application.Service+".service\n")
-		return
-	}
-	r.WriteOf(p.PID, "cgroup", "0::/user.slice/user-1.slice/session-1.scope\n")
-	if p.Application.Account != strconv.FormatUint(uint64(p.UID), 10) {
-		r.AddAccount(p.UID, p.Application.Account)
-	}
+	r.WriteOf(p.PID, "comm", "java\n")
 }
 
 // AddAccount appends to the local account file.
@@ -138,13 +140,13 @@ func (r Root) Link(pid int, entry, target string) {
 	require.NoError(r.t, os.Symlink(target, path))
 }
 
-// Write replaces a file.
+// Write replaces a file. A reader gets the old or the new content.
 func (r Root) Write(path, content string) {
 	r.t.Helper()
 	path = r.path(path)
-	require.NoError(r.t, os.RemoveAll(path))
 	require.NoError(r.t, os.MkdirAll(filepath.Dir(path), 0o700))
-	require.NoError(r.t, os.WriteFile(path, []byte(content), 0o600))
+	require.NoError(r.t, os.WriteFile(path+".new", []byte(content), 0o600))
+	require.NoError(r.t, os.Rename(path+".new", path))
 }
 
 // Extend makes an entry this large without using disk space.
@@ -156,9 +158,15 @@ func (r Root) Extend(pid int, entry string, size int64) {
 	require.NoError(r.t, f.Truncate(size))
 }
 
+// Remove ends a process, if it exists. All its entries disappear at once.
 func (r Root) Remove(pid int) {
 	r.t.Helper()
-	require.NoError(r.t, os.RemoveAll(r.path(strconv.Itoa(pid))))
+	process := strconv.Itoa(pid)
+	ended := r.path("ended-" + process)
+	if err := os.Rename(r.path(process), ended); !errors.Is(err, os.ErrNotExist) {
+		require.NoError(r.t, err)
+	}
+	require.NoError(r.t, os.RemoveAll(ended))
 }
 
 func (r Root) path(path string) string { return filepath.Join(r.Dir, path) }
