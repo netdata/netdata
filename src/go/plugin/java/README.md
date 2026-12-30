@@ -330,7 +330,7 @@ gets a part of its ID, too.
 - HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
   either when they begin together with it. A pool usually loses its first values to the gap.
 - The chart of responses without a status code begins with the first one. It is always one second late, so the gap at
-  its beginning doesn't hide this response.
+  its beginning doesn't hide this response. It gets its last value one second after its JVM has ended.
 - The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes
   longer than all of them together, so this is its limit. With less than 20 requests in a second, it stands for the
   slowest one, so it is never shown below the average.

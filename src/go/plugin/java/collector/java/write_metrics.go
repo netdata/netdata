@@ -37,6 +37,10 @@ type observedJVM struct {
 // forget ends the charts of JVMs that are not monitored anymore.
 func (m *collectorMetrics) forget(instances []string) {
 	for _, instance := range instances {
+		if seen := m.observed[instance]; seen != nil {
+			// This chart is one second late, so its last value is still missing.
+			m.writeUnclassified(seen, nil)
+		}
 		delete(m.observed, instance)
 	}
 }

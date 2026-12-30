@@ -35,6 +35,8 @@ type chartTest struct {
 	ingress *ingest.Store
 	now     time.Time
 	export  *collectorv1.ExportMetricsServiceRequest
+	// ended has the JVMs whose monitoring has ended since the last cycle.
+	ended []string
 	// charts has the existing charts by ID, and created counts how many have begun.
 	charts  map[string]chartengine.CreateChartAction
 	created int
@@ -74,6 +76,7 @@ func (ct *chartTest) tick() values {
 			Service:     "checkout.service",
 		})
 	}
+	ct.c.metrics.forget(ct.ended)
 	ct.c.metrics.writeCycle(exports)
 	require.NoError(ct, cycle.CommitCycleSuccess())
 	attempt, err := ct.engine.PreparePlan(ct.c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
@@ -112,7 +115,12 @@ func (ct *chartTest) tick() values {
 	for _, jvm := range ct.c.metrics.contexts() {
 		offered = append(offered, jvm...)
 	}
-	assert.ElementsMatch(ct, contexts, offered, "the Function offers the charts that exist")
+	if len(ct.ended) == 0 {
+		assert.ElementsMatch(ct, contexts, offered, "the Function offers the charts that exist")
+	} else {
+		assert.Subset(ct, contexts, offered, "a chart can get its last value after its JVM")
+	}
+	ct.ended = nil
 	return got
 }
 
@@ -159,10 +167,21 @@ func (ct *chartTest) setPool(key, value string) {
 	}
 }
 
-// end stops the monitoring of a JVM.
+// noStatus counts two responses without a status code.
+func (ct *chartTest) noStatus() {
+	h := ct.scopes()[0].Metrics[0].GetHistogram()
+	missing := proto.CloneOf(h.DataPoints[0])
+	missing.Attributes = nil
+	missing.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
+	missing.BucketCounts = make([]uint64, len(missing.BucketCounts))
+	missing.Count, missing.BucketCounts[0], missing.Sum = 2, 2, proto.Float64(.002)
+	h.DataPoints = append(h.DataPoints, missing)
+}
+
+// end stops the monitoring of a JVM. The next cycle learns about it.
 func (ct *chartTest) end(instance string) {
 	ct.ingress.Remove(instance)
-	ct.c.metrics.forget([]string{instance})
+	ct.ended = append(ct.ended, instance)
 }
 
 // assertGaps checks that each existing chart got a second without values.
@@ -293,13 +312,7 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	ct.failed()
 	assert.NotContains(t, ct.send(testInstance), context)
 
-	h := ct.scopes()[0].Metrics[0].GetHistogram()
-	missing := proto.CloneOf(h.DataPoints[0])
-	missing.Attributes = nil
-	missing.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
-	missing.BucketCounts = make([]uint64, len(missing.BucketCounts))
-	missing.Count, missing.BucketCounts[0], missing.Sum = 2, 2, proto.Float64(.002)
-	h.DataPoints = append(h.DataPoints, missing)
+	ct.noStatus()
 	ct.failed()
 	got := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 3.}, got["java.http_requests"])
@@ -312,6 +325,24 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
 	assert.Equal(t, map[string]any{"unclassified": 0.}, ct.tick()[context])
 	assert.Equal(t, map[string]any{"unclassified": nil}, ct.tick()[context], "nothing arrived in the previous second")
+}
+
+// A JVM can end in the second in which its last responses wait for their late chart. The
+// next JVM of the service can have started by then.
+func TestLastResponsesWithoutStatusCode(t *testing.T) {
+	const context, next = "java.http_unclassified_responses", "8388609:12345"
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.noStatus()
+	assertGap(t, ct.send(testInstance)[context])
+
+	ct.end(testInstance)
+	ct.export = readExport(t)
+	ct.ingress.Admit(next, testApplication)
+	got := ct.send(next)
+	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
+	assertGap(t, got["java.http_requests"], "the chart continues that of the last JVM")
+	assert.NotContains(t, ct.send(next), context)
 }
 
 func TestPoolCharts(t *testing.T) {
