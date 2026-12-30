@@ -38,10 +38,10 @@ static void create_node_instance_result_job(const char *machine_guid, const char
         return;
     }
 
-    // The node is being removed or archived. A removal may clear the node_id in the database: it MUST NOT be stored
-    // after that. If the node stays, it still has no node_id, so its next state update registers it again.
+    // A removal is in progress and may clear the node_id in the database: it MUST NOT be stored after that. If the
+    // removal gives up, the node still has no node_id, so its next state update registers it again.
     if (unlikely(!pinned)) {
-        nd_log_daemon(NDLP_INFO, "Ignoring CreateNodeInstanceResult for %s: the node is being removed or archived",
+        nd_log_daemon(NDLP_INFO, "Ignoring CreateNodeInstanceResult for %s: a removal of the node is in progress",
                       machine_guid);
         return;
     }
