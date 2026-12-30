@@ -1307,9 +1307,10 @@ class TrapPromptTest(unittest.TestCase):
         self.assertEqual(1, len({self.prompts[name] for name in self.vendors}))
         self.assertEqual(4, len(self.distinct))
 
-    def test_only_syslog_of_the_other_entries_has_its_own_prompt(self):
+    def test_only_syslog_and_streaming_topology_of_the_other_entries_set_a_prompt(self):
         others = [module for module in self.modules if module['meta']['module_name'] != 'snmp_traps']
-        self.assertEqual({'Syslog from Network Devices': gen_npm_catalog.SYSLOG_PROMPT},
+        self.assertEqual({'Syslog from Network Devices': gen_npm_catalog.SYSLOG_PROMPT,
+                          'Netdata Streaming Topology': ''},
                          {module['meta']['monitored_instance']['name']: module['agent_prompt'] for module in others
                           if 'agent_prompt' in module})
 
@@ -2223,6 +2224,7 @@ class CatalogueTest(unittest.TestCase):
 
     # Integrations that opt out of a prompt. Add an id only together with an explicit `agent_prompt: ''` in its source.
     WITHOUT_PROMPT = {
+        'netdata-streaming-Netdata_Streaming_Topology',
         'service-discovery-k8s',
     }
 

@@ -1241,6 +1241,11 @@ def build_capability_modules(vendors):
     return modules
 
 
+# The view shows the streaming that is already configured. A generated prompt would tell an agent to change stream.conf,
+# which the reader did not ask for.
+TOPOLOGY_AGENT_PROMPTS = {'Netdata Streaming Topology': ''}
+
+
 def build_topology_modules():
     """Static topology catalog entries (not profile-derived).
 
@@ -1380,7 +1385,7 @@ def build_topology_modules():
             name=name, link='', categories=[CAT_TOPOLOGY], icon=icon,
             keywords=keywords,
             ov=overview(metrics_desc, method_desc, auto, platforms, multi, limits, perf, perms),
-            plugin_name=plugin, module_name=module, setup=setup))
+            plugin_name=plugin, module_name=module, setup=setup, agent_prompt=TOPOLOGY_AGENT_PROMPTS.get(name)))
     return modules
 
 
