@@ -4,7 +4,6 @@ package mssql
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
@@ -88,7 +87,7 @@ func (c *Collector) connectToServer(ctx context.Context) error {
 		}
 		c.disconnect()
 		// The server can have closed the connection since the last cycle, for example in a restart.
-		if retry || !errors.Is(err, driver.ErrBadConn) {
+		if retry || !errors.Is(err, errConnectionLost) {
 			return err
 		}
 	}

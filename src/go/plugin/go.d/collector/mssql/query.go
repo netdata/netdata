@@ -66,9 +66,15 @@ func (c *Collector) query(ctx context.Context, name string, run func(context.Con
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
-	if err := run(ctx); err != nil {
-		c.conn.lost = ctx.Err() != nil || !c.conn.usable()
-		return fmt.Errorf("%s query failed: %w", name, err)
+	err := run(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		c.conn.lost = true
+	case !c.conn.usable():
+		c.conn.lost = true
+		return fmt.Errorf("%s query failed: %w: %w", name, errConnectionLost, err)
 	}
-	return nil
+	return fmt.Errorf("%s query failed: %w", name, err)
 }

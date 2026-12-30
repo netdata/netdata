@@ -30,14 +30,20 @@ func (c *Collector) collectCurrentLocks(ctx context.Context) error {
 	limit := min(currentLocksTimeout, c.Timeout.Duration())
 	queryCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	started := time.Now()
 	counts, err := c.readCurrentLocks(queryCtx)
 	if err != nil {
-		if queryCtx.Err() == nil {
+		// Measure the time. The error does not name the deadline when the server is slow to cancel the query, and the
+		// deadline of the query itself can pass before that of queryCtx.
+		if time.Since(started) < limit {
 			return err
 		}
-		// The error does not name the deadline when the server is slow to cancel the query.
 		c.currentLocksRetryAt = time.Now().Add(currentLocksRetryDelay)
-		return fmt.Errorf("counting the current locks took longer than %s, next attempt in %s", limit, currentLocksRetryDelay)
+		return fmt.Errorf(
+			"counting the current locks took longer than %s, next attempt in %s",
+			limit,
+			currentLocksRetryDelay,
+		)
 	}
 
 	current := c.metrics.lock.current

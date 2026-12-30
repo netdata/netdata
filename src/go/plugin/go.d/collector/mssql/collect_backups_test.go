@@ -377,7 +377,19 @@ func backupSamples(t *testing.T) func(backupPoll) map[string]string {
 				if p.allAges {
 					diff = backupNowUTC.Add(-time.Minute)
 				}
-				rows.AddRow(id, name, name, appCreated, p.allAges, backupNowLocal, backupNowUTC, 7, backupNowUTC.Add(-time.Hour), diff, nil)
+				rows.AddRow(
+					id,
+					name,
+					name,
+					appCreated,
+					p.allAges,
+					backupNowLocal,
+					backupNowUTC,
+					7,
+					backupNowUTC.Add(-time.Hour),
+					diff,
+					nil,
+				)
 			}
 			expectBackups(m, 0, rows)
 		}
@@ -489,7 +501,11 @@ func TestCollector_BackupDimensionsAcrossRestart(t *testing.T) {
 	app := []string{"app"}
 	unavailable := "SET 'differential' = \nSET 'log' = \n"
 	failed := errors.New("locked")
-	require.Equal(t, fullAge+"SET 'differential' = 60\nSET 'log' = 864000\n", poll(backupPoll{online: app, measured: app, allAges: true})["app"])
+	require.Equal(
+		t,
+		fullAge+"SET 'differential' = 60\nSET 'log' = 864000\n",
+		poll(backupPoll{online: app, measured: app, allAges: true})["app"],
+	)
 	require.Equal(t, fullGap+unavailable, poll(backupPoll{online: app, restart: true, failure: failed})["app"])
 	require.Equal(t, fullAge+unavailable, poll(backupPoll{online: app, measured: app})["app"])
 	require.Equal(t, fullGap+unavailable, poll(backupPoll{online: app, failure: failed})["app"])
@@ -499,8 +515,16 @@ func TestCollector_BackupLabelIdentity(t *testing.T) {
 	poll := backupSamples(t)
 	require.Equal(t, fullAge, poll(backupPoll{online: []string{"app"}, measured: []string{" app "}})["app"])
 	for _, name := range []string{"app", "app", "app", " app ", " app ", " app "} {
-		require.Equal(t, map[string]string{"app": fullGap}, poll(backupPoll{online: []string{name}, failure: errors.New("locked")}))
+		require.Equal(
+			t,
+			map[string]string{"app": fullGap},
+			poll(backupPoll{online: []string{name}, failure: errors.New("locked")}),
+		)
 	}
 	renamed := []string{"renamed"}
-	require.Equal(t, map[string]string{"app": fullGap, "renamed": fullAge}, poll(backupPoll{online: renamed, measured: renamed}))
+	require.Equal(
+		t,
+		map[string]string{"app": fullGap, "renamed": fullAge},
+		poll(backupPoll{online: renamed, measured: renamed}),
+	)
 }

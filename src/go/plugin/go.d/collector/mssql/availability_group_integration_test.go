@@ -29,11 +29,6 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
-	require.NoError(t, c.connectToServer(t.Context()))
-	defer c.disconnect()
-	if !c.hadrEnabled {
-		t.Skip("Always On is turned off")
-	}
 
 	collectors := map[string]func(context.Context) error{
 		"health":             c.collectAGHealth,
@@ -44,10 +39,17 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 		"failover readiness": c.collectAGFailoverReadiness,
 		"page repair":        c.collectAGPageRepair,
 	}
-	if c.currentServerInfo().MajorVersion >= majorVersion2019 {
-		collectors["threads"] = c.collectAGThreads
-	}
 	require.NoError(t, runCycle(t, c, t.Context(), func(ctx context.Context) error {
+		if err := c.connectToServer(ctx); err != nil {
+			return err
+		}
+		defer c.disconnect()
+		if !c.hadrEnabled {
+			t.Skip("Always On is turned off")
+		}
+		if c.currentServerInfo().MajorVersion >= majorVersion2019 {
+			collectors["threads"] = c.collectAGThreads
+		}
 		for name, collect := range collectors {
 			err := collect(ctx)
 			if name == "cluster" && errors.Is(err, sql.ErrNoRows) {

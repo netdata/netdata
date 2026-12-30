@@ -5,6 +5,7 @@ package mssql
 import (
 	"database/sql/driver"
 	"errors"
+	"io"
 	"strconv"
 	"testing"
 
@@ -214,16 +215,23 @@ func TestCollector_FailedCycleIsDiscarded(t *testing.T) {
 
 // SQL Server can close the connection between two cycles, for example in a restart.
 func TestCollector_ConnectionClosedBetweenCycles(t *testing.T) {
-	c, m := mockCollector(t)
-	onlyParts(t, c)
-	m.ExpectQuery(querySessions).WillReturnError(driver.ErrBadConn)
-	expectSessions(m, standalone)
-	require.NoError(t, collectCycle(t, c, t.Context()))
+	for name, closed := range map[string]error{
+		"noticed when the query is sent": driver.ErrBadConn,
+		"noticed when the reply is read": io.ErrUnexpectedEOF,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			onlyParts(t, c)
+			m.ExpectQuery(querySessions).WillReturnError(closed)
+			expectSessions(m, standalone)
+			require.NoError(t, collectCycle(t, c, t.Context()))
 
-	for range 2 {
-		m.ExpectQuery(querySessions).WillReturnError(driver.ErrBadConn)
+			for range 2 {
+				m.ExpectQuery(querySessions).WillReturnError(closed)
+			}
+			require.ErrorIs(t, collectCycle(t, c, t.Context()), errConnectionLost)
+		})
 	}
-	require.ErrorIs(t, collectCycle(t, c, t.Context()), driver.ErrBadConn)
 }
 
 func TestCollector_AgesAreNotNegative(t *testing.T) {
