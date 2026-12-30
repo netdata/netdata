@@ -651,7 +651,11 @@ static void concurrent_test_thread(void *arg) {
     while(!__atomic_load_n(&stop_flag, __ATOMIC_RELAXED)) {
         // 1. Create UUID (refcount 1)
         UUIDMAP_ID id = uuidmap_create(test_uuid);
-        if(!id) continue;
+        if(!id) {
+            fprintf(stderr, "ERROR: Cannot create UUID\n");
+            stats->errors++;
+            break;
+        }
         stats->creates++;
 
         // 2. Find its pointer

@@ -1472,7 +1472,8 @@ static int test_dbengine_run(bool full) {
     else
         errors++;
 
-    return (int)(errors + value_errors + time_errors);
+    // not the count: it can become the exit code of the process
+    return (errors + value_errors + time_errors) ? 1 : 0;
 }
 
 int test_dbengine(void) {

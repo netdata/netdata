@@ -950,7 +950,7 @@ static void unittest_dict_view_thread(void *arg) {
         }
 
         dictionary_acquired_item_release(tv->view, v_item);
-        tv->handoffs++;
+        __atomic_add_fetch(&tv->handoffs, 1, __ATOMIC_RELAXED);
     }
 }
 
@@ -984,6 +984,10 @@ static int dictionary_unittest_view_threads(unsigned stress_ms) {
     view_thread = nd_thread_create("view", NETDATA_THREAD_OPTION_DONT_LOG, unittest_dict_view_thread, &tv);
 
     sleep_usec(stress_ms * USEC_PER_MS);
+
+    // on a busy host the threads may need longer to pass the first item
+    for(size_t waited = 0; waited < 1000 && !__atomic_load_n(&tv.handoffs, __ATOMIC_RELAXED); waited++)
+        sleep_usec(10 * USEC_PER_MS);
 
     __atomic_store_n(&tv.join, 1, __ATOMIC_RELAXED);
     nd_thread_join(view_thread);
