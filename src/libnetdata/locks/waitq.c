@@ -144,7 +144,6 @@ ALWAYS_INLINE void waitq_release(WAITQ *waitq) {
 // --------------------------------------------------------------------------------------------------------------------
 
 #define THREADS_PER_PRIORITY 2
-#define TEST_DURATION_SEC 2
 
 #define WAITQ_TEST(condition, message) do {        \
     if(!(condition)) {                             \
@@ -166,6 +165,8 @@ struct thread_args {
     WAITQ *wq;
     bool with_sleep;
     bool *stop_flag;
+    int *holders;
+    size_t *overlaps;
 };
 
 static const char *priority_to_string(WAITQ_PRIORITY p) {
@@ -214,7 +215,8 @@ static void stress_thread(void *arg) {
     bool with_sleep = args->with_sleep;
     bool *stop_flag = args->stop_flag;
 
-    while(!__atomic_load_n(stop_flag, __ATOMIC_ACQUIRE)) {
+    // stop is checked last: a thread that starts late still does one round
+    do {
         usec_t waiting_since_ut = now_monotonic_usec();
         waitq_acquire(wq, stats->priority);
         usec_t wait_time = now_monotonic_usec() - waiting_since_ut;
@@ -223,11 +225,15 @@ static void stress_thread(void *arg) {
         if(wait_time > stats->max_wait_time)
             stats->max_wait_time = wait_time;
 
+        if(__atomic_add_fetch(args->holders, 1, __ATOMIC_RELAXED) != 1)
+            __atomic_add_fetch(args->overlaps, 1, __ATOMIC_RELAXED);
+
         if(with_sleep)
             tinysleep();
 
+        __atomic_sub_fetch(args->holders, 1, __ATOMIC_RELAXED);
         waitq_release(wq);
-    }
+    } while(!__atomic_load_n(stop_flag, __ATOMIC_ACQUIRE));
 }
 
 static void print_thread_stats(THREAD_STATS *stats, size_t count, usec_t duration) {
@@ -251,7 +257,7 @@ static void print_thread_stats(THREAD_STATS *stats, size_t count, usec_t duratio
     }
 }
 
-static int unittest_stress(void) {
+static int unittest_stress(unsigned stress_ms) {
     int errors = 0;
     fprintf(stderr, "\nStress testing waiting queue...\n");
 
@@ -265,18 +271,20 @@ static int unittest_stress(void) {
     for(int test = 0; test < 2; test++) {
         bool with_sleep = (test == 1);
         bool stop_flag = false;
+        int holders = 0;
+        size_t overlaps = 0;
 
-        fprintf(stderr, "\nRunning %ds stress test %s sleep:\n",
-                TEST_DURATION_SEC, with_sleep ? "with" : "without");
+        fprintf(stderr, "\nRunning %u ms stress test %s sleep:\n",
+                stress_ms, with_sleep ? "with" : "without");
 
         // Prepare thread stats and args
         THREAD_STATS stats[WAITQ_STRESS_TOTAL_THREADS];
         struct thread_args thread_args[WAITQ_STRESS_TOTAL_THREADS];
         ND_THREAD *threads[WAITQ_STRESS_TOTAL_THREADS];
 
-        fprintf(stderr, "Starting %zu threads for %ds test %s sleep...\n",
+        fprintf(stderr, "Starting %zu threads for %u ms test %s sleep...\n",
                 (size_t)WAITQ_STRESS_TOTAL_THREADS,
-                TEST_DURATION_SEC,
+                stress_ms,
                 with_sleep ? "with" : "without");
 
         // Initialize stats and create threads
@@ -293,7 +301,9 @@ static int unittest_stress(void) {
                     .stats = &stats[thread_idx],  // Pass pointer to stats
                     .wq = &wq,
                     .with_sleep = with_sleep,
-                    .stop_flag = &stop_flag
+                    .stop_flag = &stop_flag,
+                    .holders = &holders,
+                    .overlaps = &overlaps
                 };
 
                 char thread_name[32];
@@ -305,14 +315,7 @@ static int unittest_stress(void) {
         }
 
         // Let it run
-        time_t start = now_monotonic_sec();
-        fprintf(stderr, "Running...");
-        while(now_monotonic_sec() - start < TEST_DURATION_SEC) {
-            fprintf(stderr, ".");
-            sleep_usec(500000); // Print a dot every 0.5 seconds
-        }
-        fprintf(stderr, "\n");
-
+        sleep_usec(stress_ms * USEC_PER_MS);
 
         fprintf(stderr, "Stopping threads...\n");
         __atomic_store_n(&stop_flag, true, __ATOMIC_RELEASE);
@@ -323,15 +326,22 @@ static int unittest_stress(void) {
             nd_thread_join(threads[i]);
 
         // Print stats
-        print_thread_stats(stats, WAITQ_STRESS_TOTAL_THREADS, TEST_DURATION_SEC * USEC_PER_SEC);
+        print_thread_stats(stats, WAITQ_STRESS_TOTAL_THREADS, stress_ms * USEC_PER_MS);
+
+        size_t executions = 0;
+        for(size_t i = 0; i < WAITQ_STRESS_TOTAL_THREADS; i++)
+            executions += stats[i].executions;
+
+        WAITQ_TEST(executions, "no thread got through the waiting queue");
+        WAITQ_TEST(!overlaps, "two threads were in the waiting queue at the same time");
     }
 
     waitq_destroy(&wq);
     return errors;
 }
 
-int unittest_waiting_queue(void) {
+int unittest_waiting_queue(unsigned stress_ms) {
    int errors = unittest_order_wrap();
-   errors += unittest_stress();
+   errors += unittest_stress(stress_ms);
    return errors;
 }

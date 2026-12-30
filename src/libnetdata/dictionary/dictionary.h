@@ -394,7 +394,7 @@ size_t dictionary_pending_deletes(DICTIONARY *dict);
 // for all cases that the caller does not provide a stats structure, this is where they are accumulated.
 extern struct dictionary_stats dictionary_stats_category_other;
 
-int dictionary_unittest(size_t entries);
+int dictionary_unittest(size_t entries, unsigned stress_ms);
 int dictionary_unittest_benchmark(void);
 
 #endif /* NETDATA_DICTIONARY_H */

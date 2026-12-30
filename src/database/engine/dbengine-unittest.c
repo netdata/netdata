@@ -6,11 +6,14 @@
 
 #ifdef ENABLE_DBENGINE
 
-#define CHARTS 64
-#define DIMS 16 // CHARTS * DIMS dimensions
+#define CHARTS 64 // the most charts the region test uses
+#define DIMS 16 // region_charts * DIMS dimensions
 #define REGIONS 11
 #define POINTS_PER_REGION 16384
 static const int REGION_UPDATE_EVERY[REGIONS] = {1, 15, 3, 20, 2, 6, 30, 12, 5, 4, 10};
+
+// how many of the CHARTS the region test uses: fewer in -W unittest, all of them in -W dbenginetest
+static size_t region_charts = CHARTS;
 
 #define START_TIMESTAMP MAX(2 * API_RELATIVE_TIME_MAX, 200000000)
 
@@ -133,25 +136,25 @@ static void test_dbengine_create_charts(RRDHOST *host, RRDSET *st[CHARTS], RRDDI
                                         int update_every) {
     fprintf(stderr, "DBENGINE Creating Test Charts...\n");
 
-    int i, j;
+    size_t i, j;
     char name[101];
 
-    for (i = 0 ; i < CHARTS ; ++i) {
-        snprintfz(name, sizeof(name) - 1, "dbengine-chart-%d", i);
+    for (i = 0 ; i < region_charts ; ++i) {
+        snprintfz(name, sizeof(name) - 1, "dbengine-chart-%zu", i);
 
         // create the chart
         st[i] = rrdset_create(host, "netdata", name, name, "netdata", NULL, "Unit Testing", "a value", "unittest",
                               NULL, 1, update_every, RRDSET_TYPE_LINE);
         rrdset_flag_set(st[i], RRDSET_FLAG_STORE_FIRST);
         for (j = 0 ; j < DIMS ; ++j) {
-            snprintfz(name, sizeof(name) - 1, "dim-%d", j);
+            snprintfz(name, sizeof(name) - 1, "dim-%zu", j);
 
             rd[i][j] = rrddim_add(st[i], name, NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
         }
     }
 
     // Initialize DB with the very first entries
-    for (i = 0 ; i < CHARTS ; ++i) {
+    for (i = 0 ; i < region_charts ; ++i) {
         for (j = 0 ; j < DIMS ; ++j) {
             rd[i][j]->collector.last_collected_time.tv_sec =
                 st[i]->last_collected_time.tv_sec = st[i]->last_updated.tv_sec = START_TIMESTAMP - 1;
@@ -159,7 +162,7 @@ static void test_dbengine_create_charts(RRDHOST *host, RRDSET *st[CHARTS], RRDDI
                 st[i]->last_collected_time.tv_usec = st[i]->last_updated.tv_usec = 0;
         }
     }
-    for (i = 0 ; i < CHARTS ; ++i) {
+    for (i = 0 ; i < region_charts ; ++i) {
         st[i]->usec_since_last_update = USEC_PER_SEC;
 
         for (j = 0; j < DIMS; ++j) {
@@ -171,7 +174,7 @@ static void test_dbengine_create_charts(RRDHOST *host, RRDSET *st[CHARTS], RRDDI
         rrdset_timed_done(st[i], now, false);
     }
     // Flush pages for subsequent real values
-    for (i = 0 ; i < CHARTS ; ++i) {
+    for (i = 0 ; i < region_charts ; ++i) {
         for (j = 0; j < DIMS; ++j) {
             rrdeng_store_metric_flush_current_page((rd[i][j])->tiers[0].sch);
         }
@@ -192,7 +195,7 @@ static time_t test_dbengine_create_metrics(
     // for the database to save the metrics at the right time, we need to set
     // the last data collection time to be just before the first data collection.
     time_t time_now = time_start;
-    for (size_t c = 0 ; c < CHARTS ; ++c) {
+    for (size_t c = 0 ; c < region_charts ; ++c) {
         for (size_t d = 0 ; d < DIMS ; ++d) {
             storage_engine_store_change_collection_frequency(rd[c][d]->tiers[0].sch, (uint32_t)update_every);
 
@@ -210,7 +213,7 @@ static time_t test_dbengine_create_metrics(
 
     // set the samples to the database
     for (size_t p = 0; p < POINTS_PER_REGION ; ++p) {
-        for (size_t c = 0 ; c < CHARTS ; ++c) {
+        for (size_t c = 0 ; c < region_charts ; ++c) {
             st[c]->usec_since_last_update = USEC_PER_SEC * update_every;
 
             for (size_t d = 0; d < DIMS; ++d)
@@ -240,7 +243,7 @@ static size_t test_dbengine_check_metrics(
 
     // initialize all queries
     struct storage_engine_query_handle handles[CHARTS * DIMS] = { 0 };
-    for (size_t c = 0 ; c < CHARTS ; ++c) {
+    for (size_t c = 0 ; c < region_charts ; ++c) {
         for (size_t d = 0; d < DIMS; ++d) {
             storage_engine_query_init(rd[c][d]->tiers[0].seb,
                                       rd[c][d]->tiers[0].smh,
@@ -255,7 +258,7 @@ static size_t test_dbengine_check_metrics(
     size_t value_errors = 0, time_errors = 0, update_every_errors = 0;
     time_t time_now = time_start;
     for(size_t p = 0; p < POINTS_PER_REGION ;p++) {
-        for (size_t c = 0 ; c < CHARTS ; ++c) {
+        for (size_t c = 0 ; c < region_charts ; ++c) {
             for (size_t d = 0; d < DIMS; ++d) {
                 STORAGE_POINT sp = storage_engine_query_next_metric(&handles[c * DIMS + d]);
                 storage_point_check(current_region, c, d, p, time_now, update_every, sp,
@@ -267,20 +270,20 @@ static size_t test_dbengine_check_metrics(
     }
 
     // finalize the queries
-    for (size_t c = 0 ; c < CHARTS ; ++c) {
+    for (size_t c = 0 ; c < region_charts ; ++c) {
         for (size_t d = 0; d < DIMS; ++d) {
             storage_engine_query_finalize(&handles[c * DIMS + d]);
         }
     }
 
     if(value_errors)
-        fprintf(stderr, "%zu value errors encountered (out of %d checks)\n", value_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu value errors encountered (out of %zu checks)\n", value_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     if(time_errors)
-        fprintf(stderr, "%zu time errors encountered (out of %d checks)\n", time_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu time errors encountered (out of %zu checks)\n", time_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     if(update_every_errors)
-        fprintf(stderr, "%zu update every errors encountered (out of %d checks)\n", update_every_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu update every errors encountered (out of %zu checks)\n", update_every_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     return value_errors + time_errors + update_every_errors;
 }
@@ -294,12 +297,12 @@ static size_t dbengine_test_rrdr_single_region(
 
     time_t update_every = REGION_UPDATE_EVERY[current_region];
     fprintf(stderr, "RRDR Single Region Test on "
-                    "region %zu, start time %lld, end time %lld, update every %lld, on %d dimensions...\n",
-            current_region, (long long)time_start, (long long)time_end, (long long)update_every, CHARTS * DIMS);
+                    "region %zu, start time %lld, end time %lld, update every %lld, on %zu dimensions...\n",
+            current_region, (long long)time_start, (long long)time_end, (long long)update_every, region_charts * DIMS);
 
     size_t errors = 0, value_errors = 0, time_errors = 0, update_every_errors = 0;
     long points = (time_end - time_start) / update_every;
-    for(size_t c = 0; c < CHARTS ;c++) {
+    for(size_t c = 0; c < region_charts ;c++) {
         ONEWAYALLOC *owa = onewayalloc_create(0);
         RRDR *r = rrd2rrdr_legacy(owa, st[c], points, time_start, time_end,
                                   RRDR_GROUPING_AVERAGE, 0, RRDR_OPTION_NATURAL_POINTS,
@@ -350,13 +353,13 @@ static size_t dbengine_test_rrdr_single_region(
     }
 
     if(value_errors)
-        fprintf(stderr, "%zu value errors encountered (out of %d checks)\n", value_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu value errors encountered (out of %zu checks)\n", value_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     if(time_errors)
-        fprintf(stderr, "%zu time errors encountered (out of %d checks)\n", time_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu time errors encountered (out of %zu checks)\n", time_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     if(update_every_errors)
-        fprintf(stderr, "%zu update every errors encountered (out of %d checks)\n", update_every_errors, POINTS_PER_REGION * CHARTS * DIMS);
+        fprintf(stderr, "%zu update every errors encountered (out of %zu checks)\n", update_every_errors, POINTS_PER_REGION * region_charts * DIMS);
 
     return errors + value_errors + time_errors + update_every_errors;
 }
@@ -1369,7 +1372,9 @@ static size_t test_dbengine_query_interrupt_checks(RRDSET *st, time_t after, tim
     return errors;
 }
 
-int test_dbengine(void) {
+static int test_dbengine_run(bool full) {
+    region_charts = full ? CHARTS : 8;
+
     // provide enough threads to dbengine
     setenv("UV_THREADPOOL_SIZE", "48", 1);
 
@@ -1381,7 +1386,11 @@ int test_dbengine(void) {
     // the host is created in dbengine mode explicitly; do not change the global default, the engine is shut down
     // below and later suites create hosts with the default mode
     fprintf(stderr, "Initializing localhost with hostname 'unittest-dbengine'");
+    // small datafiles when there are few metrics, so that the regions still span several indexed datafiles
+    int saved_disk_quota_mb = default_rrdeng_disk_quota_mb;
+    default_rrdeng_disk_quota_mb = full ? 256 : RRDENG_MIN_DISK_SPACE_MB;
     RRDHOST *host = dbengine_rrdhost_find_or_create("unittest-dbengine");
+    default_rrdeng_disk_quota_mb = saved_disk_quota_mb;
     if(!host)
         fatal("Failed to initialize host");
 
@@ -1403,7 +1412,7 @@ int test_dbengine(void) {
         time_t update_every = REGION_UPDATE_EVERY[current_region];
 
         if(update_every != update_every_old) {
-            for (size_t c = 0 ; c < CHARTS ; ++c)
+            for (size_t c = 0 ; c < region_charts ; ++c)
                 rrdset_set_update_every_s(st[c], update_every);
         }
 
@@ -1418,7 +1427,7 @@ int test_dbengine(void) {
         errors += test_dbengine_check_metrics(st, rd, current_region, time_start[current_region], time_end[current_region]);
 
     // check again in reverse order
-    for(size_t current_region = 0; current_region < REGIONS ;current_region++) {
+    for(size_t current_region = 0; full && current_region < REGIONS ;current_region++) {
         size_t region = REGIONS - 1 - current_region;
         errors += test_dbengine_check_metrics(st, rd, region, time_start[region], time_end[region]);
     }
@@ -1443,9 +1452,6 @@ int test_dbengine(void) {
     errors += test_dbengine_single_missing_sample_reuse(host);
     errors += test_dbengine_corrupt_extent_is_not_cached(host);
 
-    // prevent closing the database before the test is finished
-    sleep(5);
-
     // free the host first: its charts use the ctx, and later suites run the maintenance that frees charts on all hosts
     struct rrdengine_instance *ctx = (struct rrdengine_instance *)host->db[0].si;
     rrd_wrlock();
@@ -1466,7 +1472,17 @@ int test_dbengine(void) {
     else
         errors++;
 
-    return (int)(errors + value_errors + time_errors);
+    // not the count: it can become the exit code of the process
+    return (errors + value_errors + time_errors) ? 1 : 0;
+}
+
+int test_dbengine(void) {
+    return test_dbengine_run(false);
+}
+
+// the region test with all the charts and an extra read in reverse order: several minutes under ASAN
+int test_dbengine_full(void) {
+    return test_dbengine_run(true);
 }
 
 #endif

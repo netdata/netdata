@@ -42,7 +42,7 @@ static inline int string_strncmp(STRING *string, const char *s, size_t n) {
 
 void string_statistics(size_t *inserts, size_t *deletes, size_t *searches, size_t *entries, size_t *references, size_t *memory, size_t *memory_index, size_t *duplications, size_t *releases);
 
-int string_unittest(size_t entries);
+int string_unittest(size_t entries, unsigned stress_ms);
 
 void string_init(void);
 

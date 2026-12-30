@@ -26,6 +26,20 @@ static bool vnode_test_offline(RRDHOST *host) {
     return !rrdhost_flag_check(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
 }
 
+// Moves the clock of the staleness detection forward, instead of waiting for the timeout to pass:
+// the vnodes of the parser were last seen earlier, and the next HOST command scans them.
+// vnode_test_timeouts() and vnode_test_shorter_deadline() use the real clock.
+static bool vnode_test_expire(PARSER *parser) {
+    Word_t index = 0;
+    bool first_then_next = true;
+    uint32_t *last_seen;
+    while((last_seen = (uint32_t *)JudyLFirstThenNext(parser->user.vnodes.JudyL, &index, &first_then_next)))
+        *last_seen -= 10;
+
+    parser->user.vnodes.last_host_stale_check = 0;
+    return vnode_test_command(parser, "HOST localhost");
+}
+
 static int vnode_test_timeouts(void) {
     const char *timed_guid = "a11ce000-0000-4000-8000-000000000001";
     const char *omitted_guid = "a11ce000-0000-4000-8000-000000000002";
@@ -196,12 +210,8 @@ static int vnode_test_removal(bool scan_before_destroy) {
         goto cleanup;
 
     RRDHOST *host = rrdhost_find_by_guid(guid);
-    usec_t deadline = now_monotonic_usec() + 3 * USEC_PER_SEC;
-    while(!vnode_test_offline(host) && now_monotonic_usec() < deadline) {
-        if(!vnode_test_command(parser, "HOST localhost"))
-            goto cleanup;
-        sleep_usec(50 * USEC_PER_MS);
-    }
+    if(!vnode_test_expire(parser))
+        goto cleanup;
     if(!vnode_test_offline(host)) {
         netdata_log_error("VNODE unittest: host did not expire before removal");
         goto cleanup;
@@ -220,12 +230,8 @@ static int vnode_test_removal(bool scan_before_destroy) {
     }
 
     if(scan_before_destroy) {
-        deadline = now_monotonic_usec() + 3 * USEC_PER_SEC;
-        while(JudyLCount(parser->user.vnodes.JudyL, 0, -1, PJE0) && now_monotonic_usec() < deadline) {
-            if(!vnode_test_command(parser, "HOST localhost"))
-                goto cleanup;
-            sleep_usec(50 * USEC_PER_MS);
-        }
+        if(!vnode_test_expire(parser))
+            goto cleanup;
         if(JudyLCount(parser->user.vnodes.JudyL, 0, -1, PJE0)) {
             netdata_log_error("VNODE unittest: stale scan retained the removed host's GUID");
             goto cleanup;
@@ -299,12 +305,8 @@ static int vnode_test_recovery(bool redefine, unsigned peer, bool health_enabled
     if(!host || !vnode_test_live_state(host, expected_health))
         goto cleanup;
 
-    usec_t deadline = now_monotonic_usec() + 3 * USEC_PER_SEC;
-    while(!vnode_test_offline(host) && now_monotonic_usec() < deadline) {
-        if(!vnode_test_command(parser, "HOST localhost"))
-            goto cleanup;
-        sleep_usec(50 * USEC_PER_MS);
-    }
+    if(!vnode_test_expire(parser))
+        goto cleanup;
     if(!vnode_test_offline(host))
         goto cleanup;
 
@@ -572,12 +574,8 @@ static int vnode_test_function_outlives_host(void) {
     }
 
     // the vnode expires and it is removed, as remove-stale-node does
-    usec_t deadline = now_monotonic_usec() + 3 * USEC_PER_SEC;
-    while(!vnode_test_offline(host) && now_monotonic_usec() < deadline) {
-        if(!vnode_test_command(parser, "HOST localhost"))
-            goto cleanup;
-        sleep_usec(50 * USEC_PER_MS);
-    }
+    if(!vnode_test_expire(parser))
+        goto cleanup;
     if(!vnode_test_offline(host) || !rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock)) {
         netdata_log_error("VNODE unittest: the vnode with pending calls cannot be removed");
         goto cleanup;

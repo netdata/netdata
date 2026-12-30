@@ -149,6 +149,7 @@ int help(int exitcode) {
             "                           SQLite users and that teardown waits for running SQLite\n"
             "                           operations, and exit.\n\n"
 #ifdef ENABLE_DBENGINE
+            "  -W dbenginetest          Run the full DB engine test (several minutes) and exit.\n\n"
             "  -W createdataset=N       Create a DB engine dataset of N seconds and exit.\n\n"
             "  -W stresstest=A,B,C,D,E,F,G\n"
             "                           Run a DB engine stress test for A seconds,\n"
@@ -231,7 +232,7 @@ int https_client_timeout_unittest(void);
 int https_client_chunked_unittest(void);
 int mqtt_wss_client_timeout_unittest(void);
 int pgc_unittest(void);
-int mrg_unittest(void);
+int mrg_unittest(unsigned stress_ms);
 int pagecache_flush_drop_unittest(void);
 int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
@@ -336,6 +337,10 @@ static void unittest_libs_shutdown(void) {
     sqlite_library_shutdown();
     rrdlabels_aral_destroy(false);
 }
+
+// how long each concurrency stress test runs: short in `-W unittest`, long in its own `-W <name>`
+#define UNITTEST_STRESS_MS 500
+#define UNITTEST_STRESS_LONG_MS 5000
 
 // Standalone `-W <name>` unittest driver: bring up sqlite + RRD, run one test,
 // tear everything down, and return the test's exit code.
@@ -628,8 +633,8 @@ int netdata_main(int argc, char **argv) {
                             if (test_dbengine()) return 1;
 #endif
                             if (test_sqlite()) return 1;
-                            if (string_unittest(10000)) return 1;
-                            if (dictionary_unittest(10000)) return 1;
+                            if (string_unittest(10000, UNITTEST_STRESS_MS)) return 1;
+                            if (dictionary_unittest(10000, UNITTEST_STRESS_MS)) return 1;
                             if (aral_unittest(10000)) return 1;
                             if (rrdlabels_unittest()) return 1;
                             if (rrdhost_labels_unittest()) return 1;
@@ -669,11 +674,11 @@ int netdata_main(int argc, char **argv) {
                             if (json_c_parser_unittest()) return 1;
                             if (stream_path_json_unittest())
                                 return 1;
-                            if (unittest_waiting_queue()) return 1;
+                            if (unittest_waiting_queue(UNITTEST_STRESS_MS)) return 1;
                             if (rw_spinlock_unittest()) return 1;
-                            if (uuidmap_unittest()) return 1;
+                            if (uuidmap_unittest(UNITTEST_STRESS_MS)) return 1;
 #ifdef ENABLE_DBENGINE
-                            if (mrg_unittest()) return 1;
+                            if (mrg_unittest(UNITTEST_STRESS_MS)) return 1;
                             if (pagecache_flush_drop_unittest()) return 1;
 #endif
                             if (paths_unittest()) return 1;
@@ -706,7 +711,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "dicttest") == 0) {
                             unittest_running = true;
-                            return dictionary_unittest(10000);
+                            return dictionary_unittest(10000, UNITTEST_STRESS_LONG_MS);
                         }
                         else if(strcmp(optarg, "dicttest-benchmark") == 0) {
                             unittest_running = true;
@@ -727,11 +732,11 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "waitqtest") == 0) {
                             unittest_running = true;
-                            return unittest_waiting_queue();
+                            return unittest_waiting_queue(UNITTEST_STRESS_LONG_MS);
                         }
                         else if(strcmp(optarg, "uuidmaptest") == 0) {
                             unittest_running = true;
-                            return uuidmap_unittest();
+                            return uuidmap_unittest(UNITTEST_STRESS_LONG_MS);
                         }
                         else if(strcmp(optarg, "threadstest") == 0) {
                             unittest_running = true;
@@ -763,7 +768,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "stringtest") == 0)  {
                             unittest_running = true;
-                            return string_unittest(10000);
+                            return string_unittest(10000, UNITTEST_STRESS_LONG_MS);
                         }
                         else if(strcmp(optarg, "rrdlabelstest") == 0) {
                             unittest_running = true;
@@ -909,6 +914,10 @@ int netdata_main(int argc, char **argv) {
                             return stream_sender_commit_unittest();
                         }
 #ifdef ENABLE_DBENGINE
+                        else if(strcmp(optarg, "dbenginetest") == 0) {
+                            inicfg_set(&netdata_config, CONFIG_SECTION_DB, "dbengine page type", "gorilla");
+                            return unittest_run_with_rrd(test_dbengine_full);
+                        }
                         else if(strcmp(optarg, "mctest") == 0) {
                             unittest_running = true;
                             return mc_unittest();
@@ -928,7 +937,7 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "mrgtest") == 0) {
                             unittest_running = true;
-                            return mrg_unittest();
+                            return mrg_unittest(UNITTEST_STRESS_LONG_MS);
                         }
                         else if(strcmp(optarg, "pagecachetest") == 0) {
                             unittest_running = true;

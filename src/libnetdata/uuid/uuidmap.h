@@ -78,6 +78,6 @@ struct aral_statistics *uuidmap_aral_statistics(void);
 
 UUIDMAP_ID uuidmap_dup(UUIDMAP_ID id);
 
-int uuidmap_unittest(void);
+int uuidmap_unittest(unsigned stress_ms);
 
 #endif //NETDATA_UUIDMAP_H
