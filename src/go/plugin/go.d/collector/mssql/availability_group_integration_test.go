@@ -29,7 +29,8 @@ func TestIntegration_AvailabilityGroups(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 	defer c.Cleanup(t.Context())
 	require.NoError(t, c.Check(t.Context()))
-	require.NoError(t, c.detectAvailabilityGroups(t.Context()))
+	require.NoError(t, c.connectToServer(t.Context()))
+	defer c.disconnect()
 	if !c.hadrEnabled {
 		t.Skip("Always On is turned off")
 	}

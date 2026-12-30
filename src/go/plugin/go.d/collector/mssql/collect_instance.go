@@ -4,29 +4,23 @@ package mssql
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 )
-
-func (c *Collector) collectInstance(ctx context.Context) error {
-	return runInOrder(ctx,
-		c.collectSessions,
-		c.collectBlockedProcesses,
-		c.collectOldestTransaction,
-		c.collectProcessMemory,
-		c.collectOSMemory,
-	)
-}
 
 func (c *Collector) collectSessions(ctx context.Context) error {
 	var start time.Time
 	var user, internal int64
 	var version string
 	var edition int
-	if err := c.queryRow(ctx, querySessions, "sessions", &start, &user, &internal, &version, &edition); err != nil {
+	var hadr sql.NullBool // NULL on editions without Always On
+	err := c.queryRow(ctx, querySessions, "sessions", &start, &user, &internal, &version, &edition, &hadr)
+	if err != nil {
 		return err
 	}
+	c.hadrEnabled = hadr.Bool
 	c.refreshServerInfo(version, edition)
 	c.forgetOtherServer(start)
 
@@ -37,7 +31,7 @@ func (c *Collector) collectSessions(ctx context.Context) error {
 	return nil
 }
 
-// forgetOtherServer resets I/O baselines and backup history after a restart or server change.
+// forgetOtherServer resets I/O baselines, backup history and databases after a restart or server change.
 // Backup chart membership follows database names and can survive the change.
 func (c *Collector) forgetOtherServer(start time.Time) {
 	if start.Equal(c.serverStart) {
@@ -46,6 +40,7 @@ func (c *Collector) forgetOtherServer(start time.Time) {
 	c.serverStart = start
 	c.databaseIO = nil
 	c.backups = backupHistory{}
+	c.userDatabases, c.onlineDatabases = nil, nil
 }
 
 func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
@@ -56,9 +51,9 @@ func (c *Collector) collectBlockedProcesses(ctx context.Context) error {
 	}
 
 	m := &c.metrics.instance
-	m.blockedProcesses.Observe(float64(blocked))
+	m.blocked.ObserveOptional(map[string]float64{"processes": float64(blocked)})
 	// A wait can start after the server read its clock for this statement.
-	m.longestBlockDuration.Observe(float64(max(0, longestWaitMs)) / 1000)
+	m.longestBlock.ObserveOptional(map[string]float64{"duration": float64(max(0, longestWaitMs)) / 1000})
 	return nil
 }
 
@@ -70,7 +65,7 @@ func (c *Collector) collectOldestTransaction(ctx context.Context) error {
 	}
 
 	// The start of a transaction is rounded and can be slightly ahead.
-	c.metrics.instance.oldestTransactionAge.Observe(float64(max(0, age)))
+	c.metrics.instance.oldestTransaction.ObserveOptional(map[string]float64{"age": float64(max(0, age))})
 	return nil
 }
 
@@ -82,9 +77,9 @@ func (c *Collector) collectProcessMemory(ctx context.Context) error {
 	}
 
 	m := &c.metrics.instance
-	m.processMemoryResident.Observe(float64(resident))
-	m.processMemoryVirtual.Observe(float64(virtual))
-	m.processMemoryUtilization.Observe(float64(utilization))
+	m.processMemory.ObserveOptional(map[string]float64{
+		"resident": float64(resident), "virtual": float64(virtual), "utilization": float64(utilization),
+	})
 	m.processPageFaults.ObserveTotal(float64(pageFaults))
 	return nil
 }
@@ -97,9 +92,9 @@ func (c *Collector) collectOSMemory(ctx context.Context) error {
 	}
 
 	m := &c.metrics.instance
-	m.osMemoryUsed.Observe(float64(used))
-	m.osMemoryAvailable.Observe(float64(available))
-	m.osPagefileUsed.Observe(float64(pagefileUsed))
-	m.osPagefileAvailable.Observe(float64(pagefileAvailable))
+	m.osMemory.ObserveOptional(map[string]float64{"used": float64(used), "available": float64(available)})
+	m.osPagefile.ObserveOptional(map[string]float64{
+		"used": float64(pagefileUsed), "available": float64(pagefileAvailable),
+	})
 	return nil
 }

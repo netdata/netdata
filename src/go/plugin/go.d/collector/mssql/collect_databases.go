@@ -16,40 +16,36 @@ func isWorkloadDatabase(name string) bool {
 }
 
 func (c *Collector) collectDatabaseSize(ctx context.Context) error {
-	return c.queryRows(ctx, queryDatabaseSize, "database size", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryDatabaseSize, "database size", func(rows *sql.Rows) (func(), error) {
 		var database string
 		var size int64
-		if err := rows.Scan(&database, &size); err != nil {
-			return err
+		if err := rows.Scan(&database, &size); err != nil || !isWorkloadDatabase(database) {
+			return nil, err
 		}
-		if isWorkloadDatabase(database) {
+		return func() {
 			c.metrics.database.dataFileSize.Observe(float64(size), c.metrics.databaseLabels(database))
-		}
-		return nil
+		}, nil
 	})
 }
 
-// collectDatabaseStatus reads the state of the databases, and keeps those with charts that are online in
-// c.onlineDatabases for the backup metrics. It returns the names of the user databases visible in this poll, including
-// offline ones.
-func (c *Collector) collectDatabaseStatus(ctx context.Context) (map[string]bool, error) {
+// collectDatabaseStatus reads the state of the databases, and keeps the lists of databases that other parts need.
+func (c *Collector) collectDatabaseStatus(ctx context.Context) error {
 	m := &c.metrics.database
-	clear(c.onlineDatabases)
-	c.onlineDatabases = c.onlineDatabases[:0]
+	var onlineDatabases []string
 	userDatabases := make(map[string]bool)
-	err := c.queryRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) error {
+	err := c.writeRows(ctx, queryDatabaseStatus, "database status", func(rows *sql.Rows) (func(), error) {
 		var id, state int64
 		var database string
 		var readOnly bool
 		if err := rows.Scan(&id, &database, &state, &readOnly); err != nil {
-			return err
+			return nil, err
 		}
 		if id > 4 {
 			// Match RTRIM(instance_name) before trimming display labels. Leading spaces are significant.
 			userDatabases[strings.TrimRight(database, " ")] = true
 		}
 		if !isWorkloadDatabase(database) {
-			return nil
+			return nil, nil
 		}
 
 		accessMode := "read_write"
@@ -57,12 +53,17 @@ func (c *Collector) collectDatabaseStatus(ctx context.Context) (map[string]bool,
 			accessMode = "read_only"
 		}
 		if state == 0 {
-			c.onlineDatabases = append(c.onlineDatabases, database)
+			onlineDatabases = append(onlineDatabases, database)
 		}
-		labels := c.metrics.databaseLabels(database)
-		m.state.ObserveStateSet(databaseStates.point(state), labels)
-		m.accessMode.ObserveStateSet(activeState(accessMode), labels)
-		return nil
+		return func() {
+			labels := c.metrics.databaseLabels(database)
+			m.state.ObserveStateSet(databaseStates.point(state), labels)
+			m.accessMode.ObserveStateSet(activeState(accessMode), labels)
+		}, nil
 	})
-	return userDatabases, err
+	if err != nil {
+		return err
+	}
+	c.userDatabases, c.onlineDatabases = userDatabases, onlineDatabases
+	return nil
 }

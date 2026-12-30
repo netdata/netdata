@@ -32,7 +32,8 @@ const querySessions = `
 SELECT
   (SELECT sqlserver_start_time FROM sys.dm_os_sys_info) AS server_start,
   SUM(CASE WHEN is_user_process = 1 THEN 1 ELSE 0 END) AS user_connections,
-  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `
+  SUM(CASE WHEN is_user_process = 0 THEN 1 ELSE 0 END) AS system_connections,` + serverInfoColumns + `,
+  CAST(SERVERPROPERTY('IsHadrEnabled') AS bit) AS hadr_enabled
 FROM sys.dm_exec_sessions;
 `
 
@@ -494,10 +495,6 @@ FROM distribution.dbo.MSpublications p
 LEFT JOIN distribution.dbo.MSsubscriptions s
   ON p.publication_id = s.publication_id
 GROUP BY p.publisher_db, p.publication;
-`
-
-const queryHadrEnabled = `
-SELECT CAST(SERVERPROPERTY('IsHadrEnabled') AS int);
 `
 
 // ISNULL returns the type of its first argument. The states are tinyint, which cannot hold -1, so they

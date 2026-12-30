@@ -10,19 +10,20 @@ import (
 
 func (c *Collector) collectWaits(ctx context.Context) error {
 	m := &c.metrics.wait
-	return c.queryRows(ctx, queryWaitStats, "wait stats", func(rows *sql.Rows) error {
+	return c.writeRows(ctx, queryWaitStats, "wait stats", func(rows *sql.Rows) (func(), error) {
 		var waitType string
 		var totalMS, resourceMS, signalMS, maxMS, tasks int64
 		if err := rows.Scan(&waitType, &totalMS, &resourceMS, &signalMS, &maxMS, &tasks); err != nil {
-			return err
+			return nil, err
 		}
 
-		labels := c.metrics.waitTypeLabels(strings.TrimSpace(waitType))
-		m.totalTime.ObserveTotal(float64(totalMS), labels)
-		m.resourceTime.ObserveTotal(float64(resourceMS), labels)
-		m.signalTime.ObserveTotal(float64(signalMS), labels)
-		m.maxTime.Observe(float64(maxMS), labels)
-		m.tasks.ObserveTotal(float64(tasks), labels)
-		return nil
+		return func() {
+			labels := c.metrics.waitTypeLabels(strings.TrimSpace(waitType))
+			m.totalTime.ObserveTotal(float64(totalMS), labels)
+			m.resourceTime.ObserveTotal(float64(resourceMS), labels)
+			m.signalTime.ObserveTotal(float64(signalMS), labels)
+			m.maxTime.Observe(float64(maxMS), labels)
+			m.tasks.ObserveTotal(float64(tasks), labels)
+		}, nil
 	})
 }

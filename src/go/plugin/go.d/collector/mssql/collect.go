@@ -4,66 +4,121 @@ package mssql
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"time"
 )
 
-// collect reads every metric area. A failure in the performance counters or in the instance, database
-// or wait views fails the cycle. Jobs, replication and availability groups need their own grants and may
-// not exist on the instance. Load, tempdb, backup history and current locks are also optional.
-// After a successful reading, failures in these queries can produce empty chart updates.
+// part is a share of the metrics that can be missing without the others.
+type part struct {
+	name string
+	// read collects the part and writes it only when the reading is complete.
+	read func(context.Context) error
+	// gap marks the values as missing after a failed read, or when the cycle ended before it. It is nil when the
+	// charts get no update instead: metrix has no gaps for counters, states and most values with labels.
+	gap func()
+}
+
+// newParts returns the parts in the order of the first cycle. The queries that need no memory grant come first,
+// because the others wait when SQL Server is short of memory. Locks and backups can take the longest.
+func (c *Collector) newParts() []part {
+	m := &c.metrics.instance
+	return []part{
+		{name: "database status", read: c.collectDatabaseStatus},
+		{name: "performance counters", read: c.collectPerformanceCounters, gap: gaps(
+			m.bufferCacheHit, m.bufferPageLife, m.memory, m.memoryPending, m.memoryExternal)},
+		{name: "database size", read: c.collectDatabaseSize},
+		{name: "process memory", read: c.collectProcessMemory, gap: gaps(m.processMemory)},
+		{name: "OS memory", read: c.collectOSMemory, gap: gaps(m.osMemory, m.osPagefile)},
+		{name: "schedulers", read: c.collectSchedulers, gap: gaps(m.tasksWaiting, m.workers)},
+		{name: "tempdb space", read: c.collectTempdb, gap: gaps(m.tempdbSpace)},
+		{name: "blocked processes", read: c.collectBlockedProcesses, gap: gaps(m.blocked, m.longestBlock)},
+		{name: "active sessions", read: c.collectActiveSessions, gap: gaps(m.activeSessions)},
+		{name: "oldest transaction", read: c.collectOldestTransaction, gap: gaps(m.oldestTransaction)},
+		{name: "database IO", read: c.collectDatabaseIO},
+		{name: "wait stats", read: c.collectWaits},
+		{name: "SQL Server Agent jobs", read: c.collectJobs, gap: c.missJobs},
+		{name: "replication", read: c.collectReplication},
+		{name: "availability groups", read: c.collectAvailabilityGroups},
+		{name: "backup history", read: c.collectBackups, gap: c.missBackups},
+		{name: "locks by resource", read: c.collectCurrentLocks, gap: c.missCurrentLocks},
+	}
+}
+
+// collect fails only when the server cannot be reached or identified. A part that fails is missing in this cycle.
 func (c *Collector) collect(ctx context.Context) error {
-	if err := c.ensureConnection(ctx); err != nil {
+	c.cyclesSinceIO++
+	if err := c.connectToServer(ctx); err != nil {
 		return err
 	}
-	if err := c.detectAvailabilityGroups(ctx); err != nil {
-		return err
-	}
+	defer c.disconnect()
+	return c.collectParts(ctx)
+}
 
-	if err := c.collectInstance(ctx); err != nil {
-		return err
+func (c *Collector) collectParts(ctx context.Context) error {
+	for i, p := range c.parts {
+		err := p.read(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			c.Limit("mssql:"+p.name, 1, time.Hour).Warningf("%v", err)
+			p.miss()
+		}
+		if c.conn.lost {
+			c.endCycleAt(i)
+			return nil
+		}
 	}
-	counters, err := c.readPerformanceCounters(ctx)
-	if err != nil {
-		return err
-	}
-	if err := c.collectDatabaseSize(ctx); err != nil {
-		return err
-	}
-	userDatabases, err := c.collectDatabaseStatus(ctx)
-	if err != nil {
-		return err
-	}
-	io, err := c.readDatabaseIO(ctx)
-	if err != nil {
-		return err
-	}
-	if err := c.collectWaits(ctx); err != nil {
-		return err
-	}
-	c.writePerformanceCounters(counters, userDatabases)
-	c.collectLoad(ctx)
-	c.collectTempdb(ctx)
-	c.collectBackups(ctx)
-	jobs := c.collectJobs(ctx)
-	c.collectReplication(ctx)
-	if c.hadrEnabled {
-		c.collectAvailabilityGroups(ctx)
-	}
-	c.collectCurrentLocks(ctx) // last, because it can take the longest
-
-	// Advance baselines and inventory only for the snapshot that will be published.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	c.writeDatabaseIO(io)
-	c.databaseIO = io
-	c.agentJobs = jobs
 	return nil
 }
 
-// checkRequiredViews fails detection when a later collection would fail: a required performance
-// counter is missing, or an instance-level view is not readable.
-// Optional data, such as SQL Server Agent jobs, is not checked.
+// connectToServer reads the sessions, which also tells the server apart from the one of the last cycle.
+func (c *Collector) connectToServer(ctx context.Context) error {
+	for retry := false; ; retry = true {
+		if err := c.connect(ctx); err != nil {
+			return err
+		}
+		err := c.collectSessions(ctx)
+		if err == nil {
+			return nil
+		}
+		c.disconnect()
+		// The server can have closed the connection since the last cycle, for example in a restart.
+		if retry || !errors.Is(err, driver.ErrBadConn) {
+			return err
+		}
+	}
+}
+
+// endCycleAt skips the parts after the one that lost the connection, and moves that one to the end. Otherwise it would
+// keep the same parts from being read in every cycle.
+func (c *Collector) endCycleAt(i int) {
+	failed, skipped := c.parts[i], c.parts[i+1:]
+	if len(skipped) > 0 {
+		names := make([]string, len(skipped))
+		for i, p := range skipped {
+			p.miss()
+			names[i] = p.name
+		}
+		c.Limit("mssql:partial", 1, time.Hour).Warningf(
+			"partial collection: the cycle ended at %s, which timed out or lost the connection; not read: %s",
+			failed.name, strings.Join(names, ", "))
+	}
+	c.parts = append(slices.Delete(c.parts, i, i+1), failed)
+}
+
+func (p part) miss() {
+	if p.gap != nil {
+		p.gap()
+	}
+}
+
+// checkRequiredViews fails detection when a required performance counter is missing or an instance-level view is not
+// readable. Optional data, such as SQL Server Agent jobs, is not checked.
 func (c *Collector) checkRequiredViews(ctx context.Context) error {
 	if _, err := c.readPerformanceCounters(ctx); err != nil {
 		return err
@@ -71,7 +126,7 @@ func (c *Collector) checkRequiredViews(ctx context.Context) error {
 
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout.Duration())
 	defer cancel()
-	if _, err := c.db.ExecContext(ctx, queryCheckInstanceViews); err != nil {
+	if _, err := c.conn.ExecContext(ctx, queryCheckInstanceViews); err != nil {
 		return fmt.Errorf("instance views check failed: %w", err)
 	}
 	return nil

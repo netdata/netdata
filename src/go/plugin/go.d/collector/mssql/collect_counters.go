@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
@@ -44,6 +45,14 @@ type counterGroup struct {
 }
 
 type counterValues map[string]int64
+
+// gauge returns a missing value for a counter that the server does not have.
+func (v counterValues) gauge(name string) float64 {
+	if n, ok := v[name]; ok {
+		return float64(n)
+	}
+	return math.NaN()
+}
 
 // readPerformanceCounters fails when a counter that every SQL Server has is missing. Other counters can be
 // missing in old versions and leave a gap.
@@ -86,11 +95,15 @@ func (c *Collector) readPerformanceCounters(ctx context.Context) ([]counterGroup
 	return groups, nil
 }
 
-func (c *Collector) writePerformanceCounters(groups []counterGroup, userDatabases map[string]bool) {
+func (c *Collector) collectPerformanceCounters(ctx context.Context) error {
+	groups, err := c.readPerformanceCounters(ctx)
+	if err != nil {
+		return err
+	}
 	for _, group := range groups {
 		switch group.object {
 		case objectDatabases:
-			c.writeDatabaseCounters(group.name, group.values, userDatabases[group.name])
+			c.writeDatabaseCounters(group.name, group.values, c.userDatabases[group.name])
 		case objectLocks:
 			c.writeLockCounters(group.name, group.values)
 		case objectSQLStatistics:
@@ -107,6 +120,7 @@ func (c *Collector) writePerformanceCounters(groups []counterGroup, userDatabase
 			c.writeBufferManager(group.values)
 		}
 	}
+	return nil
 }
 
 func (c *Collector) writeSQLStatistics(counters counterValues) {
@@ -148,18 +162,12 @@ func (c *Collector) writeSQLErrors(kind string, counters counterValues) {
 
 func (c *Collector) writeMemoryManager(counters counterValues) {
 	m := &c.metrics.instance
-	for name, n := range counters {
-		switch name {
-		case "Total Server Memory (KB)":
-			m.memoryTotal.Observe(float64(n * 1024))
-		case "Connection Memory (KB)":
-			m.memoryConnection.Observe(float64(n * 1024))
-		case "Memory Grants Pending":
-			m.memoryPendingGrants.Observe(float64(n))
-		case "External benefit of memory":
-			m.memoryExternalBenefit.Observe(float64(n))
-		}
-	}
+	m.memory.ObserveOptional(map[string]float64{
+		"total":      counters.gauge("Total Server Memory (KB)") * 1024,
+		"connection": counters.gauge("Connection Memory (KB)") * 1024,
+	})
+	m.memoryPending.ObserveOptional(map[string]float64{"grants": counters.gauge("Memory Grants Pending")})
+	m.memoryExternal.ObserveOptional(map[string]float64{"benefit": counters.gauge("External benefit of memory")})
 }
 
 func (c *Collector) writeBufferManager(counters counterValues) {
@@ -173,8 +181,6 @@ func (c *Collector) writeBufferManager(counters counterValues) {
 			m.bufferPageWrites.ObserveTotal(value)
 		case "Checkpoint pages/sec":
 			m.bufferCheckpointPages.ObserveTotal(value)
-		case "Page life expectancy":
-			m.bufferPageLifeExpectancy.Observe(value)
 		case "Lazy writes/sec":
 			m.bufferLazyWrites.ObserveTotal(value)
 		case "Page lookups/sec":
@@ -182,10 +188,13 @@ func (c *Collector) writeBufferManager(counters counterValues) {
 		}
 	}
 
+	m.bufferPageLife.ObserveOptional(map[string]float64{"expectancy": counters.gauge("Page life expectancy")})
 	// The ratio counter is only meaningful relative to its base counter.
+	ratio := math.NaN()
 	if base := counters["Buffer cache hit ratio base"]; base > 0 {
-		m.bufferCacheHitRatio.Observe(float64(counters["Buffer cache hit ratio"] * 100 / base))
+		ratio = float64(counters["Buffer cache hit ratio"] * 100 / base)
 	}
+	m.bufferCacheHit.ObserveOptional(map[string]float64{"ratio": ratio})
 }
 
 func (c *Collector) writeDatabaseCounters(database string, values counterValues, user bool) {

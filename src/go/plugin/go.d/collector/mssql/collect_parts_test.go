@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package mssql
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// partFixture is the full answer of a server to one part, and a chart that shows it.
+type partFixture struct {
+	first  string // the first query of the part
+	expect func(sqlmock.Sqlmock)
+	chart  string
+	gap    bool // the chart shows a gap without the part, otherwise it has no update
+}
+
+func partFixtures() map[string]partFixture {
+	answer := func(query string, rows func() *sqlmock.Rows) func(sqlmock.Sqlmock) {
+		return func(m sqlmock.Sqlmock) { m.ExpectQuery(query).WillReturnRows(rows()) }
+	}
+	now := serverStart.Add(100 * time.Hour)
+	return map[string]partFixture{
+		"database status": {
+			first: queryDatabaseStatus,
+			expect: answer(queryDatabaseStatus, func() *sqlmock.Rows {
+				return databaseStatusRows().AddRow(5, "AppDB", 0, false)
+			}),
+			chart: "database_state_AppDB",
+		},
+		"performance counters": {
+			first:  queryPerformanceCounters,
+			expect: answer(queryPerformanceCounters, allCounterRows),
+			chart:  "memory_pending_grants",
+			gap:    true,
+		},
+		"database size": {
+			first: queryDatabaseSize,
+			expect: answer(queryDatabaseSize, func() *sqlmock.Rows {
+				return sqlmock.NewRows([]string{"database", "size"}).AddRow("AppDB", 9000)
+			}),
+			chart: "database_data_file_size_AppDB",
+		},
+		"process memory": {
+			first:  queryProcessMemory,
+			expect: answer(queryProcessMemory, processMemoryRows),
+			chart:  "process_memory_utilization",
+			gap:    true,
+		},
+		"OS memory": {
+			first:  queryOSMemory,
+			expect: answer(queryOSMemory, osMemoryRows),
+			chart:  "os_memory",
+			gap:    true,
+		},
+		"schedulers": {
+			first: querySchedulers,
+			expect: answer(querySchedulers, func() *sqlmock.Rows {
+				return schedulerRows().AddRow(9100, 1200, 6, 4, 11, 95, 576, serverStart)
+			}),
+			chart: "worker_threads",
+			gap:   true,
+		},
+		"tempdb space": {
+			first:  queryTempdbSpace,
+			expect: expectTempdb,
+			chart:  "tempdb_space",
+			gap:    true,
+		},
+		"blocked processes": {
+			first:  mssqlfunc.QueryBlockedSessions,
+			expect: answer(mssqlfunc.QueryBlockedSessions, blockedRows),
+			chart:  "longest_block_duration",
+			gap:    true,
+		},
+		"active sessions": {
+			first:  queryActiveSessions,
+			expect: answer(queryActiveSessions, activeSessionRows),
+			chart:  "active_sessions",
+			gap:    true,
+		},
+		"oldest transaction": {
+			first:  mssqlfunc.QueryOldestTransaction,
+			expect: answer(mssqlfunc.QueryOldestTransaction, oldestTransactionRows),
+			chart:  "oldest_transaction_age",
+			gap:    true,
+		},
+		"database IO": {
+			first: queryDatabaseIO,
+			expect: answer(queryDatabaseIO, func() *sqlmock.Rows {
+				return appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12)
+			}),
+			chart: "database_io_stall_AppDB",
+		},
+		"wait stats": {
+			first:  queryWaitStats,
+			expect: expectWaits,
+			chart:  "wait_total_time_PAGEIOLATCH_SH",
+		},
+		"SQL Server Agent jobs": {
+			first: queryJobAccess,
+			expect: func(m sqlmock.Sqlmock) {
+				expectJobInventory(m).WillReturnRows(jobRows().AddRow("j", "nightly", 0))
+			},
+			chart: "job_status_nightly",
+			gap:   true,
+		},
+		"replication": {
+			first:  queryReplicationAccess,
+			expect: expectReplication,
+			chart:  "replication_latency_AppDB_Pub",
+		},
+		"availability groups": {
+			first:  queryAGHealth,
+			expect: expectAvailabilityGroup,
+			chart:  "ag_threads_TestAG",
+		},
+		"backup history": {
+			first: queryBackupAccess,
+			expect: func(m sqlmock.Sqlmock) {
+				expectBackupAccess(m, 1)
+				m.ExpectQuery(queryBackups).WillReturnRows(backupRows().
+					AddRow(5, "AppDB", "app", serverStart, true, now, now, 7, now, now, now))
+			},
+			chart: "database_time_without_backup_AppDB",
+			gap:   true,
+		},
+		"locks by resource": {
+			first:  queryLocksByResource,
+			expect: expectLocks,
+			chart:  "locks_by_resource_OBJECT",
+			gap:    true,
+		},
+	}
+}
+
+// Whatever part fails, the cycle publishes the others, and no chart is removed. After a timeout or a network error the
+// connection is gone. Then the parts after the failed one are missing once, and the next cycle reads them first.
+func TestCollector_FailedPart(t *testing.T) {
+	failures := map[string]struct {
+		fail     func(*sqlmock.ExpectedQuery)
+		connLost bool
+	}{
+		"error": {fail: func(q *sqlmock.ExpectedQuery) { q.WillReturnError(errors.New("denied")) }},
+		"timeout": {
+			fail:     func(q *sqlmock.ExpectedQuery) { q.WillDelayFor(time.Minute).WillReturnRows(sqlmock.NewRows(nil)) },
+			connLost: true,
+		},
+		"network error": {
+			fail:     func(q *sqlmock.ExpectedQuery) { q.WillReturnError(io.ErrUnexpectedEOF) },
+			connLost: true,
+		},
+	}
+	for failure, test := range failures {
+		for i, failed := range New().parts {
+			t.Run(failure+" "+failed.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var log bytes.Buffer
+					c, m := mockCollector(t)
+					c.Logger = logger.NewWithWriter(&log)
+					engine := collecttest.NewChartEngine(t, c)
+					fixtures := partFixtures()
+					names := make([]string, len(c.parts))
+					for i, p := range c.parts {
+						require.Contains(t, fixtures, p.name)
+						names[i] = p.name
+					}
+
+					now := int64(0)
+					// cycle answers the named parts and fails the failing one, when it has one.
+					cycle := func(answered []string, failing string) {
+						t.Helper()
+						expectSessions(m, agReplica)
+						missing := make(map[string]bool, len(names))
+						for _, name := range names {
+							missing[name] = true
+						}
+						for _, name := range answered {
+							if name != failing {
+								delete(missing, name)
+								fixtures[name].expect(m)
+							}
+						}
+						if failing != "" {
+							test.fail(m.ExpectQuery(fixtures[failing].first))
+						}
+						plan := collecttest.CollectPlan(t, c, engine)
+						require.NoError(t, m.ExpectationsWereMet())
+						assert.Empty(t, removedCharts(plan))
+						now += 10
+						charts := chartSamples(t, plan, now)
+						assert.Contains(t, charts["user_connections"], "= 15\n")
+						for name, p := range fixtures {
+							switch {
+							case !missing[name]:
+								require.Contains(t, charts, p.chart, name)
+								assert.NotContains(t, charts[p.chart], "= \n", name)
+							case p.gap:
+								require.Contains(t, charts, p.chart, name)
+								assert.Equal(t, strings.Count(charts[p.chart], "SET "), strings.Count(charts[p.chart], "= \n"), name)
+							default:
+								assert.NotContains(t, charts, p.chart, name)
+							}
+						}
+						// The pauses of the locks and the backups would hide the order of the queries.
+						c.currentLocksRetryAt, c.backups.retryAt = time.Time{}, time.Time{}
+					}
+
+					cycle(names, "")
+					if test.connLost {
+						cycle(names[:i], failed.name)
+						skipped := strings.Join(names[i+1:], ", ")
+						assert.Equal(t, skipped != "", strings.Contains(log.String(), "not read: "+skipped), log.String())
+					}
+					for range 2 {
+						cycle(names, failed.name)
+					}
+					cycle(names, "")
+				})
+			})
+		}
+	}
+}
+
+// Half of a result must not look like a complete one.
+func TestCollector_InterruptedResults(t *testing.T) {
+	interrupted := errors.New("connection reset")
+	tests := map[string]struct {
+		query string
+		rows  *sqlmock.Rows
+	}{
+		"database status": {queryDatabaseStatus, databaseStatusRows().AddRow(5, "AppDB", 0, false).AddRow(6, "Other", 0, false)},
+		"database size": {queryDatabaseSize, sqlmock.NewRows([]string{"database", "size"}).
+			AddRow("AppDB", 9000).AddRow("Other", 1)},
+		"database IO": {queryDatabaseIO, appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12)},
+		"wait stats": {queryWaitStats, sqlmock.NewRows([]string{"type", "total", "resource", "signal", "max", "tasks"}).
+			AddRow("PAGEIOLATCH_SH", 700, 600, 100, 14, 500).AddRow("LCK_M_X", 1, 1, 1, 1, 1)},
+		"availability groups": {queryAGHealth, agHealthRows().AddRow("TestAG", 2, 1, -1).AddRow("Other", 2, 1, -1)},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, m := mockCollector(t)
+			onlyParts(t, c, name)
+			c.userDatabases = map[string]bool{"Known": true}
+			c.serverStart = serverStart
+			expectSessions(m, agReplica)
+			m.ExpectQuery(test.query).WillReturnRows(test.rows.RowError(1, interrupted))
+
+			require.NoError(t, collectCycle(t, c, t.Context()))
+
+			for _, metric := range []string{
+				"database_state", "database_data_file_size", "database_io_stall_read", "wait_total_ms", "ag_sync_health_status",
+			} {
+				_, ok := c.MetricStore().Read().MetricMeta(metric)
+				assert.False(t, ok, metric)
+			}
+			assert.Equal(t, map[string]bool{"Known": true}, c.userDatabases)
+		})
+	}
+}
+
+// A cycle must not leave the only connection of the pool reserved, whatever its result.
+func TestCollector_ConnectionIsReturned(t *testing.T) {
+	c, m := mockCollector(t)
+	onlyParts(t, c, "tempdb space")
+	check := func(want error, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, want)
+		assert.Zero(t, c.db.Stats().InUse)
+		assert.Nil(t, c.conn)
+	}
+	denied := errors.New("denied")
+
+	m.ExpectQuery(queryServerInfo).WillReturnError(denied)
+	check(denied, c.Check(t.Context()))
+	m.ExpectQuery(querySessions).WillReturnError(denied)
+	check(denied, collectCycle(t, c, t.Context()))
+	expectSessions(m, standalone)
+	m.ExpectQuery(queryTempdbSpace).WillReturnError(sql.ErrNoRows)
+	check(nil, collectCycle(t, c, t.Context()))
+	expectSessions(m, standalone)
+	expectTempdb(m)
+	check(nil, collectCycle(t, c, t.Context()))
+}

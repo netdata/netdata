@@ -14,7 +14,6 @@ import (
 
 func TestCollector_AvailabilityGroups(t *testing.T) {
 	c, m := mockCollector(t)
-	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 
 	require.NoError(t, collectCycle(t, c, t.Context()))
@@ -106,8 +105,7 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 	} {
 		t.Run(version, func(t *testing.T) {
 			c, m := mockCollector(t)
-			expectHadrEnabled(m, 1)
-			expectRequiredOn(m, version)
+			expectRequiredOn(m, sqlServer{version: version, started: serverStart, hadr: true})
 			expectOptional(m)
 			expectJobInventory(m).WillReturnRows(jobRows())
 			expectReplication(m)
@@ -185,11 +183,10 @@ func TestCollector_AvailabilityGroupPartialData(t *testing.T) {
 func TestCollector_AvailabilityGroupFailureKeepsOtherMetrics(t *testing.T) {
 	c, m := mockCollector(t)
 	engine := collecttest.NewChartEngine(t, c)
-	expectHadrEnabled(m, 1)
 	expectAllMetrics(m)
 	collecttest.CollectPlan(t, c, engine)
 
-	expectRequired(m)
+	expectRequiredOn(m, agReplica)
 	expectOptional(m)
 	expectJobInventory(m).WillReturnError(errors.New("unavailable"))
 	m.ExpectQuery(queryReplicationAccess).WillReturnError(errors.New("unavailable"))

@@ -3,7 +3,6 @@
 package mssql
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -36,7 +35,7 @@ func TestCollector_CounterDatabases(t *testing.T) {
 		AddRow(6, "Offline", 6, false).
 		AddRow(7, "model_AppDB", 0, false))
 
-	require.NoError(t, runCycle(t, c, t.Context(), databaseCounters(c)))
+	require.NoError(t, runParts(t, c, "database status", "performance counters"))
 
 	all := []string{"AppDB", "BeingCreated", "Offline", "master"}
 	user := []string{"AppDB", "Offline", "model_AppDB"}
@@ -81,7 +80,7 @@ func TestCollector_DatabaseCounterIdentity(t *testing.T) {
 			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().
 				AddRow(1, "master", 0, false).AddRow(5, test.user, 0, false))
 
-			require.NoError(t, runCycle(t, c, t.Context(), databaseCounters(c)))
+			require.NoError(t, runParts(t, c, "database status", "performance counters"))
 			assert.Equal(t, map[string]float64{
 				"database_log_size_used":    100 * 1024,
 				"database_log_size_free":    (16376 - 100) * 1024,
@@ -102,22 +101,6 @@ func databaseMetricValues(t *testing.T, c *Collector, wantDatabase string) map[s
 		}
 	})
 	return got
-}
-
-// databaseCounters runs the part of a cycle that the counters of databases depend on.
-func databaseCounters(c *Collector) func(context.Context) error {
-	return func(ctx context.Context) error {
-		counters, err := c.readPerformanceCounters(ctx)
-		if err != nil {
-			return err
-		}
-		userDatabases, err := c.collectDatabaseStatus(ctx)
-		if err != nil {
-			return err
-		}
-		c.writePerformanceCounters(counters, userDatabases)
-		return nil
-	}
 }
 
 func databasesByMetric(c *Collector) map[string][]string {
@@ -210,7 +193,7 @@ func TestCollector_DatabaseLogCounters(t *testing.T) {
 			m.ExpectQuery(queryPerformanceCounters).WillReturnRows(rows)
 			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().AddRow(5, "AppDB", 0, false))
 
-			require.NoError(t, runCycle(t, c, t.Context(), databaseCounters(c)))
+			require.NoError(t, runParts(t, c, "database status", "performance counters"))
 
 			assert.Equal(t, test.want, databaseMetricValues(t, c, "AppDB"))
 		})
