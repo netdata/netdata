@@ -223,12 +223,19 @@ func expectInstance(mock sqlmock.Sqlmock, server sqlServer) {
 
 // expectOldestTransaction covers a user session whose transaction has the given age in seconds. The transactions of a
 // system session and of no session are older.
-func expectOldestTransaction(mock sqlmock.Sqlmock, age int64) {
+func expectOldestTransaction(mock sqlmock.Sqlmock, age int) {
+	started := sqlmock.NewRows([]string{"transaction", "started", "now"})
+	for transaction, age := range map[int]int{901: 9000, 902: age - 1, 903: age, 904: 9999} {
+		started.AddRow(transaction, serverStart, serverStart.Add(time.Duration(age)*time.Second))
+	}
 	mock.ExpectQuery(mssqlfunc.QueryOldestTransaction).WillReturnRows(
 		sqlmock.NewRows([]string{"session"}).AddRow(9),
-		sqlmock.NewRows([]string{"session", "transaction"}).AddRow(9, 901).AddRow(51, 902).AddRow(52, 903),
-		sqlmock.NewRows([]string{"transaction", "age"}).
-			AddRow(901, 9000).AddRow(902, age-1).AddRow(903, age).AddRow(904, 9999),
+		sqlmock.NewRows([]string{"session", "transaction"}).
+			AddRow(9, 901).
+			AddRow(51, 902).
+			AddRow(52, 903).
+			AddRow(53, 905),
+		started.AddRow(905, nil, serverStart), // without a start
 	)
 }
 

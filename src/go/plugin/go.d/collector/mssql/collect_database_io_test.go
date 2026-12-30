@@ -35,12 +35,15 @@ func TestCollector_DatabaseIOIntervals(t *testing.T) {
 	file := func(id int, guid, handle string, reads, stall int64) *ioRows {
 		return databaseIORows().AddRow(id, "AppDB", 11000, 1, guid, handle, 0, reads, stall, 0, 0)
 	}
+	newer := file(5, "a", "h", 104, 1050)
+	newer.io.AddRow(5, "AppDB", 11000, 2, "k", 999, 9999, 0, 0)
 	for name, test := range map[string]struct {
 		second        *ioRows
 		rate, latency float64
 		gap, idle     bool
 	}{
 		"some reads":        {second: file(5, "a", "h", 104, 1050), rate: 0.4, latency: 12.5},
+		"file not listed":   {second: newer, rate: 0.4, latency: 12.5},
 		"fast reads":        {second: file(5, "a", "h", 110, 1000), rate: 1},
 		"idle":              {second: file(5, "a", "h", 100, 1000), idle: true},
 		"database replaced": {second: file(6, "a", "h", 101, 10000), gap: true},

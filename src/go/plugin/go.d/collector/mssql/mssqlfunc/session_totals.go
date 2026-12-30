@@ -38,7 +38,7 @@ FROM sys.dm_os_tasks AS t
 WHERE t.exec_context_id > 0 AND t.session_id IS NOT NULL AND t.worker_address IS NOT NULL;
 
 IF @@ROWCOUNT > 0
-  SELECT w.worker_address, w.task_address, i.ms_ticks - w.wait_started_ms_ticks,
+  SELECT w.worker_address, w.task_address, COALESCE(i.ms_ticks - w.wait_started_ms_ticks, 0),
     CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
   FROM sys.dm_os_workers AS w
   CROSS JOIN sys.dm_os_sys_info AS i
@@ -129,9 +129,9 @@ func (a *SessionActivity) add(session int, waitType string) {
 	a.Requests[session] = activity
 }
 
-// QueryOldestTransaction reads the system sessions, the transactions of all sessions and the ages of all transactions
-// in seconds. A statement that runs outside an explicit transaction is listed only when it changes data, so the reads
-// of Netdata are not.
+// QueryOldestTransaction reads the system sessions, the transactions of all sessions, and the start of all transactions
+// with the time of the server. A statement that runs outside an explicit transaction is listed only when it changes
+// data, so the reads of Netdata are not.
 //
 // Both times are local, so the age is off by the size of a clock change during the transaction.
 // AT TIME ZONE would be exact, but its first use after a server start takes seconds of CPU time.
@@ -142,7 +142,7 @@ FROM sys.dm_tran_session_transactions
 WHERE session_id <> @@SPID;
 
 IF @@ROWCOUNT > 0
-  SELECT transaction_id, DATEDIFF(second, transaction_begin_time, GETDATE())
+  SELECT transaction_id, transaction_begin_time, GETDATE()
   FROM sys.dm_tran_active_transactions;
 `
 
@@ -150,7 +150,7 @@ IF @@ROWCOUNT > 0
 func ReadOldestTransaction(ctx context.Context, db Queryer) (time.Duration, error) {
 	system := make(map[int]bool)
 	open := make(map[int64]bool) // transactions of user sessions
-	var oldest int64
+	var oldest time.Duration
 	err := forEachResult(ctx, db, QueryOldestTransaction,
 		scanSessionIDs(system),
 		func(rows *sql.Rows) error {
@@ -165,12 +165,14 @@ func ReadOldestTransaction(ctx context.Context, db Queryer) (time.Duration, erro
 			return nil
 		},
 		func(rows *sql.Rows) error {
-			var transaction, age int64
-			if err := rows.Scan(&transaction, &age); err != nil {
+			var transaction int64
+			var started sql.NullTime
+			var now time.Time
+			if err := rows.Scan(&transaction, &started, &now); err != nil {
 				return err
 			}
-			if open[transaction] {
-				oldest = max(oldest, age)
+			if open[transaction] && started.Valid {
+				oldest = max(oldest, now.Sub(started.Time))
 			}
 			return nil
 		},
@@ -178,7 +180,7 @@ func ReadOldestTransaction(ctx context.Context, db Queryer) (time.Duration, erro
 	if err != nil {
 		return 0, err
 	}
-	return time.Duration(oldest) * time.Second, nil
+	return oldest.Truncate(time.Second), nil
 }
 
 func scanSessionIDs(ids map[int]bool) func(*sql.Rows) error {
