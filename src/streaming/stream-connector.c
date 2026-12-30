@@ -260,8 +260,25 @@ bool stream_connect(struct sender_state *s, uint16_t default_port, time_t timeou
         return false;
     }
 
+    // Non-blocking, so that TLS cannot wait for the parent when we read the reply or close the socket.
+    sock_setnonblock(s->sock.fd, true);
+
+    // Wait up to a second at a time: a thread removing the host waits for us to finish with its sender.
     char response[4096];
-    bytes = nd_sock_recv_timeout(&s->sock, response, sizeof(response) - 1, 0, timeout);
+    usec_t started_ut = now_monotonic_usec();
+    bool incomplete;
+    do {
+        if(stream_connector_is_signaled_to_stop(s)) {
+            // still queued: it is removed from there, now that we do not use it
+            nd_sock_close(&s->sock);
+            return false;
+        }
+
+        s->sock.error = ND_SOCK_ERR_NONE; // a closed connection returns 0 too, but does not set the error
+        bytes = nd_sock_recv_timeout(&s->sock, response, sizeof(response) - 1, 0, 1);
+        incomplete = (bytes == 0 && s->sock.error == ND_SOCK_ERR_TIMEOUT) || (bytes < 0 && errno == EWOULDBLOCK);
+    } while(incomplete && (timeout <= 0 || now_monotonic_usec() - started_ut < (usec_t)timeout * USEC_PER_SEC));
+
     if(bytes <= 0) { // timeout is 0
         nd_sock_close(&s->sock);
 
@@ -321,6 +338,10 @@ struct connector {
         // all other threads leave new senders here, to be connected to their parents
         SPINLOCK spinlock;
         SENDERS_JudyLSet senders;
+
+        // the queued sender the connector thread is connecting now, without holding the spinlock
+        // while it is set, only the connector thread may remove that sender from the queue
+        struct sender_state *connecting;
     } queue;
 };
 
@@ -421,7 +442,7 @@ void stream_connector_add(struct sender_state *s) {
     stream_connector_requeue(s, STRCNT_CMD_CONNECT);
 }
 
-static void stream_connector_remove(struct sender_state *s) {
+static void stream_connector_remove(struct sender_state *s, STRCNT_CMD cmd) {
     struct connector *sc = stream_connector_get(s);
     __atomic_sub_fetch(&sc->nodes, 1, __ATOMIC_RELAXED);
 
@@ -430,7 +451,9 @@ static void stream_connector_remove(struct sender_state *s) {
            rrdhost_hostname(s->host), s->remote_ip, stream_handshake_error_to_string(s->exit.reason));
 
     STREAM_HANDSHAKE reason = s->exit.reason ? s->exit.reason : STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP;
-    pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
+    // The dispatcher already reported the disconnect for senders it returned for removal.
+    if(cmd == STRCNT_CMD_CONNECT)
+        pulse_host_status(s->host, PULSE_HOST_STATUS_SND_OFFLINE, reason);
     stream_sender_remove(s, reason);
 }
 
@@ -476,6 +499,7 @@ static void stream_connector_thread(void *ptr) {
             };
             ND_LOG_STACK_PUSH(lgs);
 
+            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT | STRCNT_CMD_REMOVE);
             if(stream_connector_is_signaled_to_stop(s)) {
                 cancelled_nodes++;
                 SENDERS_DEL(&sc->queue.senders, idx);
@@ -483,18 +507,18 @@ static void stream_connector_thread(void *ptr) {
 
                 // do not have the connector lock when calling these
                 stream_sender_on_disconnect(s);
-                stream_connector_remove(s);
+                stream_connector_remove(s, cmd);
 
                 spinlock_lock(&sc->queue.spinlock);
                 continue;
             }
 
-            STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT| STRCNT_CMD_REMOVE);
             if(unlikely(exiting))
                 cmd = STRCNT_CMD_REMOVE;
 
             switch(cmd) {
                 case STRCNT_CMD_CONNECT:
+                    sc->queue.connecting = s;
                     spinlock_unlock(&sc->queue.spinlock);
                     worker_is_busy(WORKER_SENDER_CONNECTOR_JOB_CONNECTING);
 
@@ -502,7 +526,14 @@ static void stream_connector_thread(void *ptr) {
                     bool move_to_sender =
                         stream_connect(s, stream_send.parents.default_port, stream_send.parents.timeout_s);
 
+                    if(move_to_sender && stream_connector_is_signaled_to_stop(s)) {
+                        // stopped while connecting: leave it queued, it is removed from there
+                        nd_sock_close(&s->sock);
+                        move_to_sender = false;
+                    }
+
                     spinlock_lock(&sc->queue.spinlock);
+                    sc->queue.connecting = NULL;
 
                     if (move_to_sender) {
                         connected_nodes++;
@@ -563,6 +594,11 @@ void stream_connector_remove_host(RRDHOST *host) {
         if(s != host->sender)
             continue;
 
+        // The connector thread is using it. It has been signaled to stop, so it will be removed when the
+        // connection attempt ends.
+        if(s == sc->queue.connecting)
+            break;
+
         ND_LOG_STACK lgs[] = {
             ND_LOG_FIELD_STR(NDF_NIDL_NODE, s->host->hostname),
             ND_LOG_FIELD_UUID(NDF_MESSAGE_ID, &streaming_to_parent_msgid),
@@ -570,12 +606,13 @@ void stream_connector_remove_host(RRDHOST *host) {
         };
         ND_LOG_STACK_PUSH(lgs);
 
+        STRCNT_CMD cmd = idx & (STRCNT_CMD_CONNECT | STRCNT_CMD_REMOVE);
         SENDERS_DEL(&sc->queue.senders, idx);
         spinlock_unlock(&sc->queue.spinlock);
 
         // do not have the connector lock when calling these
         stream_sender_on_disconnect(s);
-        stream_sender_remove(s, s->exit.reason);
+        stream_connector_remove(s, cmd);
 
         spinlock_lock(&sc->queue.spinlock);
         break;
