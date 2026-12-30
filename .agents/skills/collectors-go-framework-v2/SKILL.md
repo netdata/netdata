@@ -60,8 +60,9 @@ shape. Older V2 collectors can supply local patterns, but check for stale style 
   RECOMMENDED for static definitions. Changing native membership uses `ChartTemplateSet()`; its ownership,
   normalization, fixed-policy and replacement contracts are in
   `src/go/plugin/framework/chartengine/README.md#named-active-template-sets`.
-- `Collect(ctx)` MUST return `error` and write metrics to `metrix`; it MUST NOT
-  return a V1 `map[string]int64`.
+- `Collect(ctx)` MUST return `error` and MUST NOT return a V1 `map[string]int64`.
+- For jobs publishing completed intervals, check the scheduler and verify stored per-second values across
+  delayed and missed ticks. See `src/go/plugin/framework/jobruntime/README.md#chart-sample-times`.
 - Receivers and long-running background loops MAY implement optional `collectorapi.CollectorV2Runner.Run(ctx, ready)`.
   Keep exclusive acquisition and operational polling out of `Init`/`Check`, which may run while an incumbent is active.
   Readiness, retry, cancellation, panic, cleanup and output fencing MUST follow

@@ -173,6 +173,7 @@ type reportServer struct {
 	lastRead    reportRead // the last statement that is sent
 	// afterRead changes the server when the reports were read.
 	afterRead func(*reportServer)
+	jobNames  func(sqlmock.Sqlmock) // the last read, when a report has a job of SQL Server Agent
 }
 
 // reportRead is one of the reads of a fill, which can end after any of them.
@@ -218,8 +219,8 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	}
 	expectServer := func() {
 		mock.ExpectQuery("FROM sys.dm_os_sys_info AS i").WillReturnRows(
-			sqlmock.NewRows(make([]string, 8)).
-				AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0),
+			sqlmock.NewRows(make([]string, 9)).
+				AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0, 0),
 		)
 	}
 	expectSession := func() {
@@ -294,6 +295,9 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	}
 	for _, expect := range reads {
 		expect()
+	}
+	if s.jobNames != nil {
+		s.jobNames(mock)
 	}
 
 	filler := NewGapFiller(db, "blocked")
@@ -513,6 +517,7 @@ func TestGapFiller_SessionDetails(t *testing.T) {
 			BlockedBy:     "51",
 			TransactionID: 5200,
 			Query:         "query of 52",
+			RootBlocker:   "Session 51 (transaction 5100)",
 			Root: &sessionhistory.Root{
 				Session:     51,
 				Application: "app51",

@@ -143,7 +143,9 @@ func scanRows[R, T any](
 				yield(none, err)
 				return
 			}
-			r, p = empty, fieldParser{}
+			r, p = empty, fieldParser{
+				journalUsec: entry.JournalUsec(),
+			}
 			err = entry.Fields(func(name, value []byte) error {
 				if string(name) == FieldEvent {
 					p.readEvent(value)
@@ -184,9 +186,10 @@ const (
 
 // fieldParser decodes the evidence from one row and keeps the first error.
 type fieldParser struct {
-	event string
-	seen  uint8
-	err   error
+	journalUsec uint64
+	event       string
+	seen        uint8
+	err         error
 }
 
 func (p *fieldParser) readEvent(value []byte) {
@@ -250,6 +253,8 @@ func (p *fieldParser) sampleHeader(r *Sample, name string, value []byte) {
 
 func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 	switch name {
+	case FieldInterval:
+		r.Interval = p.duration(value)
 	case FieldSession:
 		r.Session.ID = p.int(value)
 	case FieldLoginTime:
@@ -281,6 +286,8 @@ func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 		r.TransactionID = p.int64(value)
 	case FieldTransactionStart:
 		r.TransactionStart = p.time(value)
+	case FieldRootBlocker:
+		r.RootBlocker = string(value)
 	case FieldQuery:
 		r.Query = string(value)
 	default:

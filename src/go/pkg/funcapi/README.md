@@ -17,6 +17,17 @@ the strongest requirement applies.
 | `RequireCloud` | Same-Space membership and sensitive-data access | `0x0013` |
 | `RequireCommercial` | Same-Space membership, sensitive-data access, and a commercial Space | `0x0017` |
 
+## Function registration
+
+The controller advertises version 3 and a 60-second timeout by default.
+`FunctionConfig.TimeoutSeconds` sets the advertised budget in whole seconds.
+Use `MethodTimeoutHandler` to enforce a shorter handler deadline independently of the caller.
+
+For a GET-only snapshot, set `Version: 1` and `RawRequest: true`, leave `ManagedInfo` disabled
+and return a complete v1 envelope via `RawResponse` for both info and data. Clients use the
+advertised version to select the request transport. Check `RawMethodRequest.HasPayload` to
+reject payload frames even when the body is empty.
+
 ## Accepted selector forms
 
 `ParamOption.Aliases` and `ParamConfig.ValueSeparator` serialize optional discovery metadata for alternate input
@@ -54,6 +65,16 @@ row's parent, as the parent row's `UniqueKey` value, so the dashboard can draw t
 `ValidateTreeParent` requires at most one declaration, naming another column, and a `unique_key` column; the Function
 controller answers a managed data response that fails it with 500. Wire semantics belong to the
 [tree rows section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#tree-rows) of the Function contract.
+
+## Time charts
+
+`FunctionResponse.TimeChart` adds one chart over time to a managed data response, never to info: stacked bars that the
+handler computed, such as the sessions of each query of the table. The handler sets the start, the width and the number
+of the bars, and the series in stacking order with one value for each bar. `math.NaN()` is a bar without data, which is
+not 0. The framework writes the chart as `histogram`, in the format of log histograms, and answers a response with a
+chart that fails `ValidateTimeChart` with 500. A `RawResponse` producer writes `histogram` into its own envelope;
+`TimeChart` is ignored there. Wire semantics belong to the
+[time charts section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#time-charts) of the Function contract.
 
 ## Topology focus metadata
 

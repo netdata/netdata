@@ -1106,7 +1106,7 @@ static int test_prototype_rejects_non_finite_delay_multiplier(int *passed) {
         ap.config.calculation = expression_parse("1", &failed_at, &error);
 
         const char *msg = NULL;
-        if(!ap.config.calculation || health_prototype_add(&ap, &msg) || !msg ||
+        if(!ap.config.calculation || health_prototype_add(&ap, false, &msg) || !msg ||
            strcmp(msg, "non-finite delay multiplier") != 0) {
             fprintf(stderr,
                     "FAILED [prototype rejects non-finite delay multiplier %g]: msg='%s'\n",
@@ -1142,7 +1142,7 @@ static int test_prototype_rejects_non_finite_delay_multiplier(int *passed) {
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(ap._internal.next, second, _internal.prev, _internal.next);
 
     const char *msg = NULL;
-    if(!ap.config.calculation || health_prototype_add(&ap, &msg) || !msg ||
+    if(!ap.config.calculation || health_prototype_add(&ap, false, &msg) || !msg ||
        strcmp(msg, "non-finite delay multiplier") != 0) {
         fprintf(stderr, "FAILED [prototype rejects non-finite multiplier in later rule]: msg='%s'\n",
                 msg ? msg : "");
@@ -1168,7 +1168,7 @@ static int test_prototype_rejects_non_positive_update_every(int *passed) {
         ap.config.update_every = tests[i];
 
         const char *msg = NULL;
-        if(health_prototype_add(&ap, &msg) || !msg || strcmp(msg, "missing update frequency") != 0) {
+        if(health_prototype_add(&ap, false, &msg) || !msg || strcmp(msg, "missing update frequency") != 0) {
             fprintf(stderr,
                     "FAILED [prototype rejects update_every=%d]: msg='%s'\n",
                     tests[i], msg ? msg : "");
@@ -1240,7 +1240,7 @@ static int test_prototype_rejects_missing_on(int *passed) {
         bad->match.on.context = NULL;
 
         const char *msg = NULL;
-        if(!ap.config.calculation || health_prototype_add(&ap, &msg) || !msg ||
+        if(!ap.config.calculation || health_prototype_add(&ap, false, &msg) || !msg ||
            strcmp(msg, tests[i].expected_msg) != 0) {
             fprintf(stderr, "FAILED [prototype rejects %s]: msg='%s'\n",
                     tests[i].description, msg ? msg : "");

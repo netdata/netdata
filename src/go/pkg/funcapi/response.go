@@ -16,6 +16,11 @@ type FunctionConfig struct {
 	Help         string   // Description for UI
 	Tags         string   // Function tags for registration; empty defaults to "top"
 	ResponseType string   // Response schema type; empty defaults to "table" when dispatched
+	// Version advertises the Function protocol version. Zero defaults to v3.
+	// V1 is for GET-only snapshots that own both the raw request and response.
+	Version int
+	// TimeoutSeconds is the advertised request budget. Zero defaults to 60 seconds.
+	TimeoutSeconds int
 
 	RequireSameSpace  bool // Requires a signed-in member of the Agent's Space.
 	RequireCloud      bool // Requires same-Space membership and sensitive-data access.
@@ -82,6 +87,10 @@ type FunctionResponse struct {
 	// RowLinks are actions offered on every row of a data response; info responses never carry them.
 	// Ignored with RawResponse: a raw producer writes row_links into its own envelope.
 	RowLinks []RowLink
+
+	// TimeChart is a chart over time shown with the table. Only data responses carry it, info responses never do.
+	// Ignored with RawResponse: a raw producer writes histogram into its own envelope.
+	TimeChart *TimeChart
 
 	// Chart configuration for visualization (embedded for JSON compatibility)
 	ChartingConfig

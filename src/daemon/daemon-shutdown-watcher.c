@@ -28,7 +28,21 @@ static void shutdown_timed_out(const char *step) {
     abort();
 }
 
+// systemd gives us 150, we timeout at 135
+#define WATCHER_SHUTDOWN_TIMEOUT_S 135
+
+static usec_t shutdown_deadline_ut = 0;
+
+usec_t watcher_shutdown_deadline_ut(void)
+{
+    return __atomic_load_n(&shutdown_deadline_ut, __ATOMIC_RELAXED);
+}
+
 void watcher_shutdown_begin(void) {
+    // set it here, so that it is available before any step runs
+    __atomic_store_n(
+        &shutdown_deadline_ut, now_monotonic_usec() + WATCHER_SHUTDOWN_TIMEOUT_S * USEC_PER_SEC, __ATOMIC_RELAXED);
+
     completion_mark_complete(&shutdown_begin_completion);
 }
 
@@ -67,9 +81,7 @@ static void watcher_wait_for_step(const watcher_step_id_t step_id, usec_t shutdo
     daemon_status_file_shutdown_step(watcher_steps[step_id].msg, buffer_tostring(steps_timings));
 
     // Wait with a timeout
-    time_t timeout = 135; // systemd gives us 150, we timeout at 135
-
-    time_t remaining_seconds = timeout - (time_t)(step_start_duration / USEC_PER_SEC);
+    time_t remaining_seconds = WATCHER_SHUTDOWN_TIMEOUT_S - (time_t)(step_start_duration / USEC_PER_SEC);
     if(remaining_seconds < 0)
         remaining_seconds = 0;
 
@@ -124,7 +136,7 @@ void watcher_main(void *arg)
     completion_wait_for(&shutdown_begin_completion);
     netdata_log_info("Shutdown process started");
 
-    usec_t shutdown_start_time = now_monotonic_usec();
+    usec_t shutdown_start_time = watcher_shutdown_deadline_ut() - WATCHER_SHUTDOWN_TIMEOUT_S * USEC_PER_SEC;
 
     watcher_wait_for_step(
         WATCHER_STEP_ID_DISABLE_MAINTENANCE_NEW_QUERIES_NEW_WEB_REQUESTS_NEW_STREAMING_CONNECTIONS, shutdown_start_time);

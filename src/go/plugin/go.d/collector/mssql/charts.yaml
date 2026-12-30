@@ -224,17 +224,26 @@ groups:
 
   - family: errors
     metrics:
-      - sql_errors_total
+      - sql_errors_user
+      - sql_errors_info
+      - sql_errors_database_offline
+      - sql_errors_kill_connection
     charts:
       - context: sql_errors
-        title: SQL errors
+        title: SQL errors by kind
         units: errors/s
         priority: 70007
         lifecycle:
           expire_after_cycles: 0
         dimensions:
-          - selector: sql_errors_total
-            name: errors
+          - selector: sql_errors_user
+            name: user
+          - selector: sql_errors_info
+            name: informational
+          - selector: sql_errors_database_offline
+            name: database_offline
+          - selector: sql_errors_kill_connection
+            name: kill_connection
 
   - family: buffer
     metrics:
@@ -615,7 +624,7 @@ groups:
           - selector: database_backup_restore_throughput
             name: throughput
       - context: database_time_without_backup
-        title: Time without a backup
+        title: Time since the last backup, or since creation if there is none
         units: seconds
         lifecycle:
           expire_after_cycles: 0

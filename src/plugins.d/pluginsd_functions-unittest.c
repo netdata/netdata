@@ -236,14 +236,19 @@ static int c6ut_execute(PARSER *parser, const char *fn, usec_t *stop_ut,
     return c6ut_execute_tx(parser, fn, &uuid, stop_ut, wb, res, cancel_hook, NULL);
 }
 
-static void c6ut_result_begin(PARSER *parser, const char *tx, const char *status) {
+static void c6ut_result_begin_typed(PARSER *parser, const char *tx, const char *status, const char *format) {
     char w0[] = "FUNCTION_RESULT_BEGIN";
-    char w2[16], w3[] = "text/plain", w4[] = "1";
+    char w2[16], w3[64], w4[] = "1";
     strncpyz(w2, status, sizeof(w2) - 1);
+    strncpyz(w3, format, sizeof(w3) - 1);
     char txbuf[UUID_COMPACT_STR_LEN];
     strncpyz(txbuf, tx, sizeof(txbuf) - 1);
     char *words[] = { w0, txbuf, w2, w3, w4 };
     pluginsd_function_result_begin(words, 5, parser);
+}
+
+static void c6ut_result_begin(PARSER *parser, const char *tx, const char *status) {
+    c6ut_result_begin_typed(parser, tx, status, "text/plain");
 }
 
 // mimic the parser's defer completion (parser.h): invoke the action, then
@@ -1598,6 +1603,83 @@ int pluginsd_functions_unittest(void) {
 
         if(errors == before)
             fprintf(stderr, "  OK payload: only strict JSON payloads reach the plugin, labelled application/json\n");
+    }
+
+    // 16. RESULT_BEGIN: only data content types and final statuses are passed on
+    {
+        int before = errors;
+        static const struct {
+            const char *status;
+            const char *format;
+            int expected_code;
+            HTTP_CONTENT_TYPE expected_type;
+        } cases[] = {
+            { "200", "application/json",         200, CT_APPLICATION_JSON },
+            { "200", "json",                     200, CT_APPLICATION_JSON },
+            { "200", "application/yaml",         200, CT_APPLICATION_YAML },
+            { "200", "text/yaml",                200, CT_TEXT_YAML },
+            { "200", "text/plain",               200, CT_TEXT_PLAIN },
+            { "200", "text",                     200, CT_TEXT_PLAIN },
+            { "200", "no/such-type",             200, CT_TEXT_PLAIN },
+            { "200", "text/html",                200, CT_TEXT_PLAIN },
+            { "200", "html",                     200, CT_TEXT_PLAIN },
+            { "200", "image/svg+xml",            200, CT_TEXT_PLAIN },
+            { "200", "text/xml",                 200, CT_TEXT_PLAIN },
+            { "200", "text/xsl",                 200, CT_TEXT_PLAIN },
+            { "200", "application/xml",          200, CT_TEXT_PLAIN },
+            { "200", "xml",                      200, CT_TEXT_PLAIN },
+            { "200", "application/javascript",   200, CT_TEXT_PLAIN },
+            { "200", "application/pdf",          200, CT_TEXT_PLAIN },
+            { "200", "prometheus",               200, CT_TEXT_PLAIN },
+            { "200", "text/event-stream",        200, CT_TEXT_PLAIN },
+            { "200", "application/octet-stream", 200, CT_TEXT_PLAIN },
+            { "200", "",                         200, CT_APPLICATION_JSON }, // the Agent's default stays
+            { "202", "application/json",         202, CT_APPLICATION_JSON },
+            { "298", "application/json",         298, CT_APPLICATION_JSON },
+            { "299", "application/json",         299, CT_APPLICATION_JSON },
+            { "400", "application/json",         400, CT_APPLICATION_JSON },
+            { "499", "application/json",         499, CT_APPLICATION_JSON },
+            { "503", "application/json",         503, CT_APPLICATION_JSON },
+            { "591", "application/json",         591, CT_APPLICATION_JSON },
+            { "599", "application/json",         599, CT_APPLICATION_JSON },
+            { "0",   "application/json",         591, CT_APPLICATION_JSON },
+            { "-1",  "application/json",         591, CT_APPLICATION_JSON },
+            { "1",   "application/json",         591, CT_APPLICATION_JSON },
+            { "101", "application/json",         591, CT_APPLICATION_JSON },
+            { "199", "application/json",         591, CT_APPLICATION_JSON },
+            { "300", "application/json",         591, CT_APPLICATION_JSON },
+            { "302", "application/json",         591, CT_APPLICATION_JSON },
+            { "304", "application/json",         304, CT_APPLICATION_JSON },
+            { "399", "application/json",         591, CT_APPLICATION_JSON },
+            { "600", "application/json",         591, CT_APPLICATION_JSON },
+        };
+
+        struct c6ut_sends sends = { 0 };
+        PARSER *parser = c6ut_parser_create(&sends);
+        usec_t stop_ut = now_monotonic_usec() + 60 * USEC_PER_SEC;
+
+        for(size_t i = 0; i < _countof(cases); i++) {
+            struct c6ut_result res = { 0 };
+            CLEAN_BUFFER *wb = buffer_create(0, NULL);
+            wb->content_type = CT_APPLICATION_JSON;
+            char tx[UUID_COMPACT_STR_LEN];
+
+            c6ut_execute(parser, "c16-result-fn", &stop_ut, wb, &res, tx, NULL);
+            c6ut_result_begin_typed(parser, tx, cases[i].status, cases[i].format);
+            c6ut_defer_complete(parser);
+
+            if(res.calls != 1 || res.code != cases[i].expected_code || wb->content_type != cases[i].expected_type) {
+                fprintf(stderr, "  FAILED result: '%s' '%s' delivered %zu times as %d '%s', expected once as %d '%s'\n",
+                        cases[i].status, cases[i].format, res.calls, res.code, content_type_id2string(wb->content_type),
+                        cases[i].expected_code, content_type_id2string(cases[i].expected_type));
+                errors++;
+            }
+        }
+
+        parser_destroy(parser);
+
+        if(errors == before)
+            fprintf(stderr, "  OK result: only data content types and final statuses are passed on\n");
     }
 
     fprintf(stderr, "%s() %s (%d error%s)\n\n",

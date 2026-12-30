@@ -14,13 +14,13 @@ install_dependencies() {
         msys/libuv-devel ucrt64/mingw-w64-ucrt-x86_64-libuv mingw64/mingw-w64-x86_64-libuv \
         liblz4-devel mingw64/mingw-w64-x86_64-lz4 ucrt64/mingw-w64-ucrt-x86_64-lz4 \
         openssl-devel mingw64/mingw-w64-x86_64-openssl ucrt64/mingw-w64-ucrt-x86_64-openssl \
-        protobuf-devel ucrt64/mingw-w64-ucrt-x86_64-protobuf \
+        ucrt64/mingw-w64-ucrt-x86_64-protobuf \
         msys/pcre2-devel mingw64/mingw-w64-x86_64-pcre2 ucrt64/mingw-w64-ucrt-x86_64-pcre2 \
         msys/brotli-devel mingw64/mingw-w64-x86_64-brotli ucrt64/mingw-w64-ucrt-x86_64-brotli \
         msys/ccache ucrt64/mingw-w64-ucrt-x86_64-ccache mingw64/mingw-w64-x86_64-ccache \
-        mingw64/mingw-w64-x86_64-go ucrt64/mingw-w64-ucrt-x86_64-go \
-        mingw64/mingw-w64-x86_64-nsis \
-        msys/libcurl msys/libcurl-devel
+        ucrt64/mingw-w64-ucrt-x86_64-go \
+        msys/libcurl msys/libcurl-devel &&
+        "$(dirname "${BASH_SOURCE[0]}")/../windows/install-msys2-protobuf.sh"
 }
 
 NETDATA_PACKAGE_KIND="bundle"

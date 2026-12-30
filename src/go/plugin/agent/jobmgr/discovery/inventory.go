@@ -349,12 +349,12 @@ func (ii *InventoryIndex) deliver(ctx context.Context) error {
 			ii.pending[name] = slices.Clone(remaining)
 		}
 		if err := failures[i]; err != nil {
-			ii.observe(name, "inventory delivery failed", err)
 			// Retirement cuts attempts before cancelling discovery. Keep the
 			// observation pending while the pipeline drains during shutdown.
 			if jobmgr.ContainsOnlyErrorLeaves(err, jobmgr.ErrProcessAttemptRetired, jobmgr.ErrProcessAttemptStopped) {
 				continue
 			}
+			ii.observe(name, "inventory delivery failed", err)
 			resultErr = errors.Join(resultErr, err)
 		}
 	}

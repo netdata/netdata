@@ -52,6 +52,9 @@ typedef enum __attribute__ ((__packed__)) rrddim_flags {
     RRDDIM_FLAG_META_HIDDEN                     = (1 << 2),  // Status of hidden option in the metadata database
     RRDDIM_FLAG_ML_MODEL_LOAD                   = (1 << 3),  // Do ML LOAD for this dimension
 
+    RRDDIM_FLAG_DELETE_COMMITTED                = (1 << 4),  // the reaper is freeing this dimension: its
+                                                             // destroy_lock stays held until it is freed
+
     // this is 8 bit
 } RRDDIM_FLAGS;
 
@@ -306,6 +309,7 @@ int rrddim_unhide(RRDSET *st, const char *id);
 
 void rrddim_is_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
 void rrddim_isnot_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
+bool rrddim_revive_obsolete___safe_from_collector_thread(RRDSET *st, RRDDIM *rd);
 
 collected_number rrddim_timed_set_by_pointer(RRDSET *st, RRDDIM *rd, struct timeval collected_time, collected_number value);
 collected_number rrddim_set_by_pointer(RRDSET *st, RRDDIM *rd, collected_number value);

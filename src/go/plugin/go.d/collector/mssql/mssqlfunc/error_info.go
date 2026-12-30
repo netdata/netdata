@@ -230,12 +230,10 @@ var errorInfoColumns = func() []valueColumn[*errorInfoRow] {
 	}
 	message := textColumnMeta("Message", "The text of the error, or a notice about the list")
 	message.Filter = funcapi.FieldFilterNone
-	message.FullWidth, message.Wrap = true, true
+	message.FullWidth = true
 	number := countColumnMeta("Error", "SQL Server error number")
 	number.Filter = funcapi.FieldFilterMultiselect
 	number.Summary = funcapi.FieldSummaryCount
-	query := queryColumnMeta("Query", "The text that the client sent, as SQL Server recorded it with the error")
-	query.Wrap = true
 
 	visible := []column{
 		{
@@ -288,8 +286,11 @@ var errorInfoColumns = func() []valueColumn[*errorInfoRow] {
 			value:      ofError(func(e *reportedError) any { return optional(e.database) }),
 		},
 		{
-			ColumnMeta: query,
-			value:      ofError(func(e *reportedError) any { return optional(e.query) }),
+			ColumnMeta: queryColumnMeta(
+				"Query",
+				"The text that the client sent, as SQL Server recorded it with the error",
+			),
+			value: ofError(func(e *reportedError) any { return optional(e.query) }),
 		},
 	}
 	for i := range visible {

@@ -109,6 +109,7 @@ func (f *funcRunningQueries) readRows(
 	if err := reader.readDetails(ctx, rows); err != nil {
 		return nil, err
 	}
+	reader.nameAgentJobs(ctx, nil, rows)
 	return rows, nil
 }
 

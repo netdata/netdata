@@ -3,9 +3,12 @@
 package joboutput
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,6 +70,29 @@ func TestDynCfgRequestSourceUsesQuotedProtocolGrammar(t *testing.T) {
 	for value, want := range tests {
 		t.Run(value, func(t *testing.T) {
 			require.Equal(t, want, netdataapi.ValidSingleQuotedProtocolField(value))
+		})
+	}
+}
+
+func TestDynCfgRejectsPayloadThatIsNotAnObject(t *testing.T) {
+	payload := []byte(`["option_str"]`)
+	tests := map[string]string{
+		"test": "invalid configuration format: failed to create configuration from payload: " +
+			json.Unmarshal(payload, new(confgroup.Config)).Error(),
+		"userconfig": json.Unmarshal(payload, new(collectorapi.MockConfiguration)).Error(),
+	}
+	for command, wantMessage := range tests {
+		t.Run(command, func(t *testing.T) {
+			controller, _, _, _, state := newDynCfgJobTestHarness(t)
+			result, err := controller.Handle(t.Context(), DynCfgJobRequest{
+				Args:        []string{"go.d:collector:module", command, "job"},
+				Payload:     payload,
+				ContentType: "application/json",
+				HasPayload:  true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, messageResult(400, wantMessage), result)
+			require.Zero(t, state.collectorCleanup, "a rejected payload must not construct a collector")
 		})
 	}
 }

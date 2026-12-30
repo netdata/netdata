@@ -184,6 +184,7 @@ static bool work_abandoned = false;
 // would wait for the job it already gave up on, until systemd kills it - and the other destructors free state that
 // work may still use. Shutdown is complete and its status saved by then: leave without running destructors. No
 // stdio flush either: a thread stuck mid-write may hold a stdio lock (the logger uses raw write()).
+// The SQLite latch is also set when no time was left to close the databases; this is harmless then.
 NORETURN void netdata_exit_process(int status) {
     if(sqlite_teardown_is_unsafe() || __atomic_load_n(&work_abandoned, __ATOMIC_RELAXED))
         _exit(status);

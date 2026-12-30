@@ -6,7 +6,9 @@
 #include "ml_features.h"
 
 #include <array>
+#include <cstdint>
 #include <ctime>
+#include <limits>
 #include <vector>
 
 typedef struct web_buffer BUFFER;
@@ -28,18 +30,51 @@ struct ml_kmeans_t {
     ml_kmeans_t &operator=(const ml_kmeans_inlined_t &inlined);
 };
 
+// Converts Unix seconds read from ml.db or a child to the type kept in a model.
+// Returns false when they do not fit: negative, past 2106, or not a valid time_t.
+static inline bool ml_model_time_from_int64(int64_t t, uint32_t *model_time)
+{
+    if (t < 0 || t > (int64_t) std::numeric_limits<uint32_t>::max())
+        return false;
+
+    if constexpr (sizeof(time_t) < sizeof(int64_t)) {
+        if (t > (int64_t) std::numeric_limits<time_t>::max())
+            return false;
+    }
+
+    *model_time = (uint32_t) t;
+    return true;
+}
+
+// For locally trained models, which cannot be refused.
+static inline uint32_t ml_model_time_clamped(int64_t t)
+{
+    if (t < 0)
+        return 0;
+
+    if (t > (int64_t) std::numeric_limits<uint32_t>::max())
+        return std::numeric_limits<uint32_t>::max();
+
+    return (uint32_t) t;
+}
+
+// A trained model, as kept in memory: there are many per dimension, so its
+// size dominates the memory of ML.
 struct ml_kmeans_inlined_t {
     std::array<DSample, 2> cluster_centers;
     calculated_number_t min_dist;
     calculated_number_t max_dist;
-    time_t after;
-    time_t before;
+
+    // Unix seconds, good until 2106. Unsigned: widen before subtracting.
+    uint32_t after;
+    uint32_t before;
 
     ml_kmeans_inlined_t() : min_dist(0), max_dist(0), after(0), before(0)
     {
     }
 
-    explicit ml_kmeans_inlined_t(const ml_kmeans_t &km) : min_dist(km.min_dist), max_dist(km.max_dist), after(km.after), before(km.before)
+    explicit ml_kmeans_inlined_t(const ml_kmeans_t &km) : min_dist(km.min_dist), max_dist(km.max_dist),
+        after(ml_model_time_clamped(km.after)), before(ml_model_time_clamped(km.before))
     {
         if (km.cluster_centers.size() == 2) {
             cluster_centers[0] = km.cluster_centers[0];
@@ -63,11 +98,13 @@ struct ml_kmeans_inlined_t {
         }
         min_dist = km.min_dist;
         max_dist = km.max_dist;
-        after = km.after;
-        before = km.before;
+        after = ml_model_time_clamped(km.after);
+        before = ml_model_time_clamped(km.before);
         return *this;
     }
 };
+
+static_assert(sizeof(ml_kmeans_inlined_t) == 120, "a larger model costs memory for every model of every dimension");
 
 inline ml_kmeans_t::ml_kmeans_t(const ml_kmeans_inlined_t &inlined_km)
 {
@@ -78,8 +115,8 @@ inline ml_kmeans_t::ml_kmeans_t(const ml_kmeans_inlined_t &inlined_km)
     min_dist = inlined_km.min_dist;
     max_dist = inlined_km.max_dist;
 
-    after = inlined_km.after;
-    before = inlined_km.before;
+    after = (time_t) inlined_km.after;
+    before = (time_t) inlined_km.before;
 }
 
 inline ml_kmeans_t &ml_kmeans_t::operator=(const ml_kmeans_inlined_t &inlined_km)
@@ -92,8 +129,8 @@ inline ml_kmeans_t &ml_kmeans_t::operator=(const ml_kmeans_inlined_t &inlined_km
     min_dist = inlined_km.min_dist;
     max_dist = inlined_km.max_dist;
 
-    after = inlined_km.after;
-    before = inlined_km.before;
+    after = (time_t) inlined_km.after;
+    before = (time_t) inlined_km.before;
     return *this;
 }
 

@@ -1130,8 +1130,7 @@ static void test_parameter_combinations()
 }
 
 // Test: timestamps > INT32_MAX must survive serialize -> deserialize unchanged.
-// Before the bounds-check fix, the (time_t) cast of json_object_get_int64()
-// would silently truncate on 32-bit time_t, breaking model ordering/pruning.
+// Models keep them as uint32_t, so they must not go through a signed 32-bit type.
 static void test_kmeans_timestamp_roundtrip()
 {
     fprintf(stderr, "  test_kmeans_timestamp_roundtrip...\n");
@@ -1153,8 +1152,8 @@ static void test_kmeans_timestamp_roundtrip()
     }
     original.min_dist = 1.5;
     original.max_dist = 9.5;
-    original.after    = large_after;
-    original.before   = large_before;
+    original.after    = (uint32_t) large_after;
+    original.before   = (uint32_t) large_before;
 
     BUFFER *wb = buffer_create(0, NULL);
     buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
@@ -1183,8 +1182,8 @@ static void test_kmeans_timestamp_roundtrip()
     buffer_free(wb);
 }
 
-// Test: deserialize must reject models carrying negative timestamps.
-// Negative Unix timestamps are never valid for ML model windows.
+// Test: deserialize must reject models with times that a model cannot store,
+// and accept both ends of the range.
 static void test_kmeans_timestamp_rejection()
 {
     fprintf(stderr, "  test_kmeans_timestamp_rejection...\n");
@@ -1209,21 +1208,54 @@ static void test_kmeans_timestamp_rejection()
         return r;
     };
 
-    {
-        struct json_object *r = make_full_root(-1LL, 100LL);
-        ml_kmeans_inlined_t km;
-        bool ok = ml_kmeans_deserialize(&km, r);
-        ML_TEST_ASSERT(!ok, "negative 'after' must be rejected");
-        json_object_put(r);
-    }
+    const int64_t last = sizeof(time_t) < 8 ? (int64_t) INT32_MAX : (int64_t) UINT32_MAX;
 
-    {
-        struct json_object *r = make_full_root(100LL, -1LL);
+    const struct { int64_t after, before; bool ok; const char *msg; } cases[] = {
+        { 0,          100,       true,  "a model that starts at 0 must be accepted" },
+        { last - 100, last,      true,  "a model that ends at the last storable second must be accepted" },
+        { -1,         100,       false, "negative 'after' must be rejected" },
+        { 100,        -1,        false, "negative 'before' must be rejected" },
+        { last + 1,   last,      false, "'after' past the last storable second must be rejected" },
+        { 100,        last + 1,  false, "'before' past the last storable second must be rejected" },
+        { 100,        INT64_MAX, false, "INT64_MAX must be rejected" },
+    };
+
+    for (const auto &c : cases) {
+        struct json_object *r = make_full_root(c.after, c.before);
         ml_kmeans_inlined_t km;
         bool ok = ml_kmeans_deserialize(&km, r);
-        ML_TEST_ASSERT(!ok, "negative 'before' must be rejected");
+        ML_TEST_ASSERT(ok == c.ok, c.msg);
+        if (ok && c.ok)
+            ML_TEST_ASSERT((int64_t) km.after == c.after && (int64_t) km.before == c.before,
+                           "accepted times must survive unchanged");
         json_object_put(r);
     }
+}
+
+static void test_kmeans_model_times()
+{
+    fprintf(stderr, "  test_kmeans_model_times...\n");
+
+    // A clock near 1970 keeps distinct, ordered times, and the delete cutoff goes below 0 instead of wrapping around.
+    ml_kmeans_t km;
+    km.after = 1000;
+    km.before = 4600;
+    ml_kmeans_inlined_t early(km);
+    ML_TEST_ASSERT(early.after == 1000 && early.before == 4600, "early times must be kept as they are");
+    ML_TEST_ASSERT(ml_models_delete_before(early, 18, 10800) == (time_t) 4600 - 18 * 10800,
+                   "the delete cutoff must not underflow");
+
+    ml_kmeans_t back(early);
+    ML_TEST_ASSERT(back.after == km.after && back.before == km.before, "conversion back must restore the times");
+
+    // Local training cannot refuse a model: both conversions clamp instead of wrapping around.
+    km.after = -10;
+    km.before = -5;
+    ml_kmeans_inlined_t constructed(km);
+    ML_TEST_ASSERT(constructed.after == 0 && constructed.before == 0, "the constructor must clamp negative times to 0");
+    early = km;
+    ML_TEST_ASSERT(early.after == 0 && early.before == 0, "the assignment must clamp negative times to 0");
+    ML_TEST_ASSERT(ml_model_time_clamped(INT64_MAX) == UINT32_MAX, "local times past the range must clamp to its end");
 }
 
 static void test_downstream_model_short_circuit_and_requeue()
@@ -2215,7 +2247,7 @@ static void test_pending_models_keep_install_order()
         for (time_t i = 0; i < per_thread; i++) {
             ml_model_info_t info = {};
             spinlock_lock(&dim_lock);
-            info.inlined_kmeans.before = next_seq++;
+            info.inlined_kmeans.before = (uint32_t) next_seq++;
             ml_pending_models_add(info);
             spinlock_unlock(&dim_lock);
         }
@@ -2452,6 +2484,622 @@ extern "C" int ml_queue_host_order_unittest(RRDHOST *host)
     return ml_host_test_failures ? 1 : 0;
 }
 
+// ---- life-cycle tests ------------------------------------------------------------------------------------------
+//
+// Real training threads (ml_train_main()) work on real charts while the tests remove or stop what they work on. No
+// hook in the ML code is needed to stop a thread at a known point, its own locks do it:
+//
+//   sorting   the test holds the dimension's tier-0 spinlock, so ml_queue_dimension_pass_key() parks with the
+//             dimension acquired
+//   training  the test holds the dimension's slock from a moment it sees training_in_progress, so the training
+//             parks when it finishes, before it uses the node, the chart and the dimension for the last time
+//
+// Every polling wait is bounded. The bound is below the 30 s ml_dimension_delete() polls for a running training, so
+// falling back to that poll fails the test too.
+
+extern "C" {
+#include "daemon/commands.h"
+#include "daemon/pipename.h"
+void run_maintenace(void);
+}
+
+static constexpr time_t ML_LIFE_POINTS = 4 * 3600;      // a training takes milliseconds: enough to be caught running
+static constexpr size_t ML_LIFE_WORKERS = 4;
+static constexpr usec_t ML_LIFE_TIMEOUT_UT = 20 * USEC_PER_SEC;
+
+static size_t ml_life_failures = 0;
+#define ML_LIFE_CHECK(cond, msg) do { \
+    if (!(cond)) { fprintf(stderr, " >>> ML life-cycle: FAIL: %s (line %d)\n", msg, __LINE__); ml_life_failures++; } \
+} while (0)
+
+static bool ml_life_wait_for(const std::function<bool()> &cond)
+{
+    usec_t deadline_ut = now_monotonic_usec() + ML_LIFE_TIMEOUT_UT;
+    do {
+        if (cond())
+            return true;
+        sleep_usec(100);
+    } while (now_monotonic_usec() < deadline_ut);
+    return false;
+}
+
+// For what the rest of a test depends on: going on without it would use freed memory or release a lock not held.
+static void ml_life_require(bool ok, const char *what)
+{
+    if (!ok) {
+        fprintf(stderr, " >>> ML life-cycle: FAIL: %s, aborting the test run\n", what);
+        abort();
+    }
+}
+
+// An operation running on its own thread, so that one that blocks cannot hang the test run.
+struct ml_life_op {
+    const char *what;
+    std::function<void()> fn;
+    std::atomic<bool> done{false};
+    ND_THREAD *thread = nullptr;
+
+    static void run(void *arg)
+    {
+        ml_life_op *op = static_cast<ml_life_op *>(arg);
+        op->fn();
+        op->done = true;
+    }
+
+    ml_life_op(const char *what, std::function<void()> fn) : what(what), fn(std::move(fn))
+    {
+        thread = nd_thread_create("ML_LIFE", NETDATA_THREAD_OPTION_DEFAULT, run, this);
+        if (!thread)
+            fatal("ML life-cycle: cannot create a thread for: %s", what);
+    }
+
+    void wait()
+    {
+        if (!ml_life_wait_for([this] { return done.load(); })) {
+            // the thread references this test's locals: it can be neither joined nor left behind
+            fprintf(stderr, " >>> ML life-cycle: FAIL: '%s' did not return, aborting the test run\n", what);
+            abort();
+        }
+        nd_thread_join(thread);
+    }
+};
+
+static void ml_life_run(const char *what, const std::function<void()> &fn)
+{
+    ml_life_op op(what, fn);
+    op.wait();
+}
+
+struct ml_life_chart {
+    RRDHOST *host;
+    RRDSET *st;
+    RRDDIM *rd;
+    ml_dimension_t *dim;
+    std::string id;
+};
+
+enum ml_life_phase { ML_LIFE_SORTING, ML_LIFE_TRAINING };
+
+static const char *ml_life_phase_name(ml_life_phase phase)
+{
+    return phase == ML_LIFE_SORTING ? "sorting" : "training";
+}
+
+static RRDHOST *ml_life_host_create(const char *guid, const char *hostname)
+{
+    RRDHOST *host = rrdhost_find_or_create(
+        hostname, hostname, guid, "linux", "UTC", "UTC", 0, "unittest", "0", 1, ML_LIFE_POINTS, RRD_DB_MODE_ALLOC,
+        false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
+    if (!host)
+        fatal("ML life-cycle: cannot create host '%s'", hostname);
+    rrdhost_pin_release(host);
+
+    ml_host_start(host);
+    ML_LIFE_CHECK(host->ml_host && ml_running_load(host), "ML runs on the new node");
+    return host;
+}
+
+static ml_life_chart ml_life_chart_create(RRDHOST *host, const char *name)
+{
+    ml_life_chart c;
+    c.host = host;
+    c.st = rrdset_create(host, "mllife", name, name, "mllife", NULL, "Unit Testing", "a value", "unittest",
+                         NULL, 1, 1, RRDSET_TYPE_LINE);
+    c.rd = rrddim_add(c.st, "dim", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    c.dim = reinterpret_cast<ml_dimension_t *>(c.rd->ml_dimension);
+    c.id = rrdset_id(c.st);
+    if (!c.dim)
+        fatal("ML life-cycle: chart '%s' has no ML state", c.id.c_str());
+
+    uint32_t noise = 1;
+    time_t now = now_realtime_sec();
+    for (time_t t = now - ML_LIFE_POINTS + 1; t <= now; t++) {
+        noise = noise * 1664525u + 1013904223u;
+        storage_engine_store_metric(c.rd->tiers[0].sch, (usec_t) t * USEC_PER_SEC, (NETDATA_DOUBLE)(noise >> 16),
+                                    0, 0, 1, 0, SN_DEFAULT_FLAGS);
+    }
+    return c;
+}
+
+// Returns with a training thread parked in `phase` on this dimension, which MUST be the only one queued. The caller
+// MUST call ml_life_unpark().
+static void ml_life_park(const ml_life_chart &c, ml_life_phase phase)
+{
+    if (phase == ML_LIFE_SORTING) {
+        ml_queue_t *q = Cfg.training_queue;
+        // take the lock while nothing is sorted: a sorter that is already past it would look like a parked one
+        ml_life_require(ml_life_wait_for([&c, q] {
+            spinlock_lock(&c.rd->tiers[0].spinlock);
+            netdata_mutex_lock(&q->mutex);
+            bool sorting = q->create_sorting;
+            netdata_mutex_unlock(&q->mutex);
+            if (sorting)
+                spinlock_unlock(&c.rd->tiers[0].spinlock);
+            return !sorting;
+        }), "no sort is running");
+        ml_life_require(ml_life_wait_for([&c, q] {
+            netdata_mutex_lock(&q->mutex);
+            bool sorting = q->create_sorting && q->waiters == ML_LIFE_WORKERS - 1;
+            netdata_mutex_unlock(&q->mutex);
+            // the sorter takes the pass first and the dimension next: until it has both, the dimension is not in use
+            return sorting && dictionary_referenced_items(c.st->rrddim_root_index) == 1;
+        }), "a training thread is parked sorting the dimension");
+        return;
+    }
+
+    ml_life_require(ml_life_wait_for([&c] {
+        spinlock_lock(&c.dim->slock);
+        if (c.dim->training_in_progress)
+            return true;    // still holding slock
+        // a finished training leaves the dimension constant, and constant dimensions are not trained
+        c.dim->mt = METRIC_TYPE_VARIABLE;
+        spinlock_unlock(&c.dim->slock);
+        return false;
+    }), "a training thread is parked training the dimension");
+}
+
+static void ml_life_unpark(const ml_life_chart &c, ml_life_phase phase)
+{
+    spinlock_unlock(phase == ML_LIFE_SORTING ? &c.rd->tiers[0].spinlock : &c.dim->slock);
+}
+
+static bool ml_life_queue_is_idle()
+{
+    ml_queue_t *q = Cfg.training_queue;
+    netdata_mutex_lock(&q->mutex);
+    bool idle = q->create_next.empty() && q->create_current.empty() && !q->create_sorting &&
+                q->waiters == ML_LIFE_WORKERS;
+    netdata_mutex_unlock(&q->mutex);
+    return idle;
+}
+
+// A deleted item is counted as referenced until its last reference goes, then as pending until it is freed.
+static bool ml_life_deletes_are_done(DICTIONARY *dict)
+{
+    dictionary_garbage_collect(dict);
+    return !dictionary_referenced_items(dict) && !dictionary_pending_deletes(dict);
+}
+
+static bool ml_life_chart_is_gone(RRDHOST *host, const std::string &id)
+{
+    // the name index is a view of the id index: the chart is freed when both have let it go
+    return !rrdset_find(host, id.c_str(), true) && ml_life_deletes_are_done(host->rrdset_root_index_name) &&
+           ml_life_deletes_are_done(host->rrdset_root_index);
+}
+
+static void ml_life_chart_delete(const ml_life_chart &c)
+{
+    ml_life_run("delete a chart", [&c] { rrdset_free(c.st); });
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_chart_is_gone(c.host, c.id); }), "the chart is freed");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+}
+
+static void ml_life_test_delete_dimension(RRDHOST *host, ml_life_phase phase)
+{
+    fprintf(stderr, "  delete a dimension while %s...\n", ml_life_phase_name(phase));
+    ml_life_chart c = ml_life_chart_create(host, "dimension");
+
+    ml_life_park(c, phase);
+    ml_life_run("delete a dimension", [&c] { rrddim_free(c.st, c.rd); });
+    ML_LIFE_CHECK(!rrddim_find(c.st, "dim", true), "the deleted dimension cannot be found");
+    ML_LIFE_CHECK(dictionary_referenced_items(c.st->rrddim_root_index) == 1 &&
+                  c.rd->ml_dimension == (rrd_ml_dimension_t *) c.dim,
+                  "the dimension and its ML state stay allocated while the thread uses them");
+    ml_life_unpark(c, phase);
+
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_deletes_are_done(c.st->rrddim_root_index); }),
+                  "the dimension is freed after the thread releases it");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "the deleted dimension leaves the training queue");
+
+    ml_life_chart_delete(c);
+}
+
+static void ml_life_test_delete_chart(RRDHOST *host, ml_life_phase phase)
+{
+    fprintf(stderr, "  delete a chart while %s...\n", ml_life_phase_name(phase));
+    ml_life_chart c = ml_life_chart_create(host, "chart");
+
+    ml_life_park(c, phase);
+    ml_life_run("delete a chart", [&c] { rrdset_free(c.st); });
+    ML_LIFE_CHECK(!rrdset_find(host, c.id.c_str(), true), "the deleted chart cannot be found");
+    ML_LIFE_CHECK(dictionary_referenced_items(host->rrdset_root_index) == 1 && c.st->ml_chart &&
+                  c.rd->ml_dimension == (rrd_ml_dimension_t *) c.dim,
+                  "the chart, its dimension and their ML state stay allocated while the thread uses them");
+    ml_life_unpark(c, phase);
+
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return ml_life_chart_is_gone(c.host, c.id); }),
+                  "the chart is freed after the thread releases it");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+}
+
+// the same through the service that frees obsolete charts: it skips a chart in use and retries
+static void ml_life_test_obsolete_chart(RRDHOST *host, ml_life_phase phase)
+{
+    fprintf(stderr, "  free an obsolete chart while %s...\n", ml_life_phase_name(phase));
+    ml_life_chart c = ml_life_chart_create(host, "obsolete");
+
+    time_t saved = rrdset_free_obsolete_time_s;
+    rrdset_free_obsolete_time_s = -10;      // no idle time needed
+
+    ml_life_park(c, phase);
+    rrdset_is_obsolete___safe_from_collector_thread(c.st);
+    ml_life_run("free obsolete charts", run_maintenace);
+    RRDSET_ACQUIRED *rsa = rrdset_acquire(host, c.id.c_str());
+    ML_LIFE_CHECK(rsa && rrdset_acquired_to_rrdset(rsa) == c.st, "an obsolete chart in use is not freed");
+    rrdset_acquired_release(rsa);
+    ml_life_unpark(c, phase);
+
+    ML_LIFE_CHECK(ml_life_wait_for([&c] {
+        run_maintenace();
+        return ml_life_chart_is_gone(c.host, c.id);
+    }), "the obsolete chart is freed once the thread releases it");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+
+    rrdset_free_obsolete_time_s = saved;
+}
+
+static bool ml_life_is_training(const ml_life_chart &c)
+{
+    spinlock_lock(&c.dim->slock);
+    bool training = c.dim->training_in_progress;
+    spinlock_unlock(&c.dim->slock);
+    return training;
+}
+
+static bool ml_life_is_reset(const ml_life_chart &c)
+{
+    spinlock_lock(&c.dim->slock);
+    bool reset = c.dim->km_contexts.empty() && c.dim->ts == TRAINING_STATUS_UNTRAINED;
+    spinlock_unlock(&c.dim->slock);
+    return reset;
+}
+
+static void ml_life_check_trains_again(const ml_life_chart &c)
+{
+    ml_life_park(c, ML_LIFE_TRAINING);
+    ml_life_unpark(c, ML_LIFE_TRAINING);
+    ML_LIFE_CHECK(ml_life_wait_for([&c] {
+        spinlock_lock(&c.dim->slock);
+        bool trained = !c.dim->km_contexts.empty() && c.dim->ts == TRAINING_STATUS_TRAINED;
+        spinlock_unlock(&c.dim->slock);
+        return trained;
+    }), "a training after the start installs its model");
+
+    size_t queued = 0;
+    for (size_t i = 0; i < 1000; i++)
+        queued = std::max(queued, ml_queue_size(Cfg.training_queue).create_new_model);
+    ML_LIFE_CHECK(queued <= 1, "a stop and a start do not queue the dimension twice");
+}
+
+static void ml_life_test_stop_node(RRDHOST *host)
+{
+    fprintf(stderr, "  stop ML on a node while training, then start it...\n");
+    ml_life_chart c = ml_life_chart_create(host, "stop");
+
+    ml_life_park(c, ML_LIFE_TRAINING);
+    {
+        ml_life_op stop("stop ML on a node", [host] { ml_host_stop(host); });
+        ML_LIFE_CHECK(ml_life_wait_for([host] { return !ml_running_load(host); }), "the stop begins during the training");
+        ml_life_unpark(c, ML_LIFE_TRAINING);
+        stop.wait();
+    }
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return !ml_life_is_training(c); }), "the training ends");
+    ML_LIFE_CHECK(ml_life_is_reset(c), "the model of a training that a stop overtook is dropped");
+
+    ml_host_start(host);
+    ml_life_check_trains_again(c);
+    ml_life_chart_delete(c);
+}
+
+static void ml_life_test_restart_node(RRDHOST *host)
+{
+    fprintf(stderr, "  stop and start ML on a node within one training...\n");
+    ml_life_chart c = ml_life_chart_create(host, "restart");
+
+    // The stop takes slock, so this training cannot be parked: it runs, and the attempt counts only when the training
+    // is seen running after the start. The stop leaves the dimension constant, so it cannot be a later training.
+    bool overlapped = false;
+    for (size_t i = 0; i < 100 && !overlapped; i++) {
+        ml_life_park(c, ML_LIFE_TRAINING);
+        ml_life_unpark(c, ML_LIFE_TRAINING);
+        ml_host_stop(host);
+        ml_host_start(host);
+        overlapped = ml_life_is_training(c);
+        ML_LIFE_CHECK(ml_life_wait_for([&c] { return !ml_life_is_training(c); }), "the training ends");
+        ML_LIFE_CHECK(ml_life_is_reset(c), "the model of a training older than the stop is dropped after the start");
+    }
+    ML_LIFE_CHECK(overlapped, "a stop and a start complete within one training");
+    ML_LIFE_CHECK(ml_running_load(host), "ML runs after the start");
+
+    ml_life_check_trains_again(c);
+    ml_life_chart_delete(c);
+}
+
+static void ml_life_test_restart_node_while_sorting(RRDHOST *host)
+{
+    fprintf(stderr, "  stop and start ML on a node while sorting...\n");
+    ml_life_chart c = ml_life_chart_create(host, "sort");
+
+    ml_life_park(c, ML_LIFE_SORTING);
+    ml_life_run("stop and start ML on a node", [host] { ml_host_stop(host); ml_host_start(host); });
+    ml_life_unpark(c, ML_LIFE_SORTING);
+
+    ml_life_check_trains_again(c);
+    ml_life_chart_delete(c);
+}
+
+static void ml_life_setup()
+{
+    Cfg.training_window = ML_LIFE_POINTS;
+    Cfg.min_training_window = 900;
+    Cfg.max_training_vectors = ML_LIFE_POINTS;      // use every sample, for the longest training
+    Cfg.max_samples_to_smooth = 3;
+    Cfg.train_every = 0;                            // no pacing between trainings
+    Cfg.num_models_to_use = 2;
+    Cfg.delete_models_older_than = 86400;
+    Cfg.diff_n = 1;
+    Cfg.lag_n = 5;
+    Cfg.max_kmeans_iters = 1000;
+    Cfg.flush_models_batch_size = 8;                // there is no ml.db: a flush discards the batch
+    Cfg.enable_statistics_charts = false;
+    Cfg.random_nums.assign(1, 0);
+    Cfg.training_queue = ml_queue_init();
+    ml_queue_set_pass_key_fn(Cfg.training_queue, ml_queue_dimension_pass_key, nullptr);
+    spinlock_init(&Cfg.pending_models_spinlock);
+    Cfg.num_worker_threads = ML_LIFE_WORKERS;
+    Cfg.workers.resize(ML_LIFE_WORKERS);
+    Cfg.detection_thread = NULL;
+    Cfg.training_stop = false;
+    Cfg.enable_anomaly_detection = 1;
+
+    for (size_t i = 0; i < ML_LIFE_WORKERS; i++) {
+        ml_worker_t *worker = &Cfg.workers[i];
+        worker->id = i;
+        worker->training_cns = new calculated_number_t[ML_LIFE_POINTS * (Cfg.lag_n + 1)]();
+        worker->scratch_training_cns = new calculated_number_t[ML_LIFE_POINTS * (Cfg.lag_n + 1)]();
+        ml_kmeans_init(&worker->training_kmeans);
+        netdata_mutex_init(&worker->nd_mutex);
+        worker->stream_payload_buffer = buffer_create(0, NULL);
+        worker->stream_wb_buffer = buffer_create(0, NULL);
+        worker->nd_thread = nd_thread_create("TRAIN", NETDATA_THREAD_OPTION_DEFAULT, ml_train_main, worker);
+        if (!worker->nd_thread)
+            fatal("ML life-cycle: cannot create a training thread");
+    }
+}
+
+static void ml_life_teardown()
+{
+    ml_workers_free();
+    Cfg.workers.clear();
+    Cfg.pending_models.clear();
+    Cfg.random_nums.clear();
+    Cfg.enable_anomaly_detection = 0;
+}
+
+static void ml_life_host_free(RRDHOST *host)
+{
+    ml_life_run("free the node", [host] {
+        rrd_wrlock();
+        rrdhost_free___while_having_rrd_wrlock(host);
+        rrd_wrunlock();
+    });
+}
+
+static int ml_life_result(const char *name)
+{
+    fprintf(stderr, "ML %s tests: %zu failures\n", name, ml_life_failures);
+    return ml_life_failures ? 1 : 0;
+}
+
+extern "C" int ml_lifecycle_unittest(void)
+{
+    fprintf(stderr, "\nML life-cycle tests:\n");
+    ml_life_failures = 0;
+    ml_life_setup();
+
+    RRDHOST *host = ml_life_host_create("a11ce000-0000-4000-8000-0000000000b1", "ml-life-cycle");
+    for (ml_life_phase phase : { ML_LIFE_SORTING, ML_LIFE_TRAINING }) {
+        ml_life_test_delete_dimension(host, phase);
+        ml_life_test_delete_chart(host, phase);
+        ml_life_test_obsolete_chart(host, phase);
+    }
+    ml_life_test_stop_node(host);
+    ml_life_test_restart_node(host);
+    ml_life_test_restart_node_while_sorting(host);
+
+    fprintf(stderr, "  stop the training threads while training...\n");
+    ml_life_chart c = ml_life_chart_create(host, "shutdown");
+    ml_life_park(c, ML_LIFE_TRAINING);
+    {
+        ml_life_op stop("stop the training threads", ml_stop_threads);
+        ML_LIFE_CHECK(ml_life_wait_for([] { return Cfg.training_stop.load(); }), "the stop begins during the training");
+        ml_life_unpark(c, ML_LIFE_TRAINING);
+        stop.wait();
+    }
+    ML_LIFE_CHECK(!ml_life_is_training(c), "no training is left behind");
+
+    // a collector that outlives the training threads can still create dimensions
+    size_t queued = ml_queue_size(Cfg.training_queue).create_new_model;
+    ml_life_chart_create(host, "late");
+    ML_LIFE_CHECK(ml_queue_size(Cfg.training_queue).create_new_model == queued + 1,
+                  "a dimension created after the stop is queued harmlessly");
+
+    ml_life_host_free(host);
+    ml_life_teardown();
+    return ml_life_result("life-cycle");
+}
+
+// ---- node removal ----------------------------------------------------------------------------------------------
+
+// `netdatacli remove-stale-node`. The node is a vnode whose collector stopped feeding it: pluginsd_vnode_offline()
+// clears these two flags and nothing else, so it is offline (removable) but not orphan, and ML still trains it.
+static void ml_life_node_goes_stale(RRDHOST *host)
+{
+    __atomic_and_fetch(&host->flags, (RRDHOST_FLAGS) ~(RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE),
+                       __ATOMIC_RELEASE);
+    ML_LIFE_CHECK(!rrdhost_is_online(host) && !rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN),
+                  "a stale vnode is offline and not orphan");
+}
+
+static void ml_life_node_remove_by_command(const char *guid)
+{
+    std::string args(guid);
+    char *message = NULL;
+    // cmd_t has the two node commands in the opposite order of the command table: this index is remove-stale-node
+    execute_command(CMD_MARK_NODE, &args[0], &message);
+
+    static std::string last;    // the command is retried until the node is gone: print what changes
+    if (message && last != message) {
+        last = message;
+        fprintf(stderr, "    remove-stale-node: %s\n", message);
+    }
+    freez(message);
+}
+
+// The orphan cleanup of the service thread, for an ephemeral child that disconnected two hours ago.
+static void ml_life_node_goes_orphan(RRDHOST *host)
+{
+    __atomic_or_fetch(&host->options, RRDHOST_OPTION_EPHEMERAL_HOST, __ATOMIC_RELEASE);
+    host->stream.rcv.status.last_disconnected = now_realtime_sec() - 7200;
+    __atomic_store_n(&host->health.evloop_iteration, health_evloop_current_iteration() - 11, __ATOMIC_RELAXED);
+    rrdhost_flag_set(host, RRDHOST_FLAG_ORPHAN);
+}
+
+static void ml_life_test_remove_node(const char *guid, ml_life_phase phase, bool by_command)
+{
+    fprintf(stderr, "  remove a node by %s while %s...\n",
+            by_command ? "remove-stale-node" : "the orphan cleanup", ml_life_phase_name(phase));
+
+    RRDHOST *host = ml_life_host_create(guid, "ml-node-removal");
+    ml_life_chart c = ml_life_chart_create(host, "node");
+    std::function<void()> remove = run_maintenace;
+    if (by_command) {
+        remove = [guid] { ml_life_node_remove_by_command(guid); };
+        ml_life_node_goes_stale(host);      // before the training starts
+    }
+
+    ml_life_park(c, phase);
+    if (!by_command)
+        ml_life_node_goes_orphan(host);     // ML does not start on orphans: this one was being trained already
+
+    ml_life_run("remove a node", remove);
+    ML_LIFE_CHECK(rrdhost_find_by_guid(guid) == host, "a node in use by a training thread is not freed");
+
+    // if the node was freed above, this is where the training thread uses it
+    ml_life_unpark(c, phase);
+
+    ML_LIFE_CHECK(ml_life_wait_for([&] {
+        if (rrdhost_find_by_guid(guid))
+            remove();
+        return !rrdhost_find_by_guid(guid);
+    }), "the node is removed once the thread releases it");
+    ML_LIFE_CHECK(ml_life_wait_for(ml_life_queue_is_idle), "its dimension leaves the training queue");
+}
+
+static void ml_life_take_as_remover(RRDHOST *host)
+{
+    ml_life_require(ml_life_wait_for([host] { return rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock); }),
+                    "a remover can take the node between two uses by ML");
+}
+
+// A removal that starts and gives up: meanwhile ML cannot use the node, but it keeps its dimensions queued.
+static void ml_life_test_refused_pin(const char *guid)
+{
+    fprintf(stderr, "  refuse the node to ML during a removal that gives up...\n");
+    RRDHOST *host = ml_life_host_create(guid, "ml-node-pin");
+    ml_life_chart c = ml_life_chart_create(host, "refused");
+    DimensionLookupInfo DLI(host->machine_guid, c.st->id, c.rd->id);
+
+    ml_life_take_as_remover(host);
+    {
+        AcquiredDimension refused(DLI);
+        ML_LIFE_CHECK(!refused.acquired() && refused.unavailable_temporarily() &&
+                      strcmp(refused.acquire_failure(), "host is being removed") == 0,
+                      "a node being removed is temporarily unavailable, with its own reason");
+    }
+    // (the worker is not used when the dimension cannot be acquired)
+    ml_worker_result res = ml_worker_create_new_model(nullptr, { DLI });
+    ML_LIFE_CHECK(res == ML_WORKER_RESULT_DIMENSION_UNAVAILABLE && ml_should_requeue_create_new_model(res),
+                  "a dimension of a node being removed is requeued, not dropped");
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+
+    ml_life_park(c, ML_LIFE_TRAINING);
+    ml_life_unpark(c, ML_LIFE_TRAINING);
+
+    ml_life_chart_delete(c);
+    ml_life_take_as_remover(host);     // ML leaves no pin behind
+    rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+    ml_life_host_free(host);
+}
+
+// `which`: 0 to 4 for one case, anything else for all of them (a sanitizer ends the process at the first one it stops)
+extern "C" int ml_node_removal_unittest(int which)
+{
+    fprintf(stderr, "\nML node removal tests:\n");
+    ml_life_failures = 0;
+
+    // commands run only when the command server is up: give it a pipe of its own, never the one of an installed agent
+    char pipedir[] = "/tmp/netdata-ml-unittest-XXXXXX";
+    if (!mkdtemp(pipedir)) {
+        fprintf(stderr, " >>> ML node removal: FAIL: cannot create a directory for the command pipe\n");
+        return 1;
+    }
+    char pipename[FILENAME_MAX + 1];
+    snprintfz(pipename, sizeof(pipename), "%s/netdata.pipe", pipedir);
+    setenv("NETDATA_PIPENAME", pipename, 1);
+    if (strcmp(daemon_pipename(), pipename) != 0) {
+        fprintf(stderr, " >>> ML node removal: FAIL: the command pipe is already set to '%s'\n", daemon_pipename());
+        rmdir(pipedir);
+        return 1;
+    }
+    commands_init();    // starts the server
+    commands_init();    // enables all the commands
+
+    time_t saved_orphan = rrdhost_cleanup_orphan_to_archive_time_s, saved_ephemeral = rrdhost_free_ephemeral_time_s;
+    rrdhost_cleanup_orphan_to_archive_time_s = rrdhost_free_ephemeral_time_s = 3600;
+    ml_life_setup();
+
+    static const char *guids[] = {
+        "a11ce000-0000-4000-8000-0000000000c1", "a11ce000-0000-4000-8000-0000000000c2",
+        "a11ce000-0000-4000-8000-0000000000c3", "a11ce000-0000-4000-8000-0000000000c4",
+    };
+    for (int i = 0; i < 4; i++) {
+        if (which < 0 || which > 4 || which == i)
+            ml_life_test_remove_node(guids[i], (i & 1) ? ML_LIFE_TRAINING : ML_LIFE_SORTING, i < 2);
+    }
+    if (which < 0 || which >= 4)
+        ml_life_test_refused_pin("a11ce000-0000-4000-8000-0000000000c5");
+
+    ml_life_run("stop the training threads", ml_stop_threads);
+    ml_life_teardown();
+    rrdhost_cleanup_orphan_to_archive_time_s = saved_orphan;
+    rrdhost_free_ephemeral_time_s = saved_ephemeral;
+    commands_exit();
+    unlink(pipename);
+    rmdir(pipedir);
+    return ml_life_result("node removal");
+}
+
 extern "C" int ml_unittest()
 {
     fprintf(stderr, "\nML unit tests:\n");
@@ -2490,6 +3138,7 @@ extern "C" int ml_unittest()
     test_parameter_combinations();
     test_kmeans_timestamp_roundtrip();
     test_kmeans_timestamp_rejection();
+    test_kmeans_model_times();
     test_downstream_model_short_circuit_and_requeue();
     test_reset_generation_cancels_model_publish();
     test_dimension_lookup_info_short_machine_guid();

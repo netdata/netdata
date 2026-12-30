@@ -184,7 +184,8 @@ Interactive, on-demand tabular data: process lists, network connections, FDB tab
 topology snapshots, flow records. Functions complement metrics; they don't replace them.
 
 Build a Function when the answer is **interactive/tabular live data**. If the answer is a numeric time series, that's a
-metric.
+metric. Exception: a table whose series change with every request, such as the biggest queries of a timeframe, can carry
+one chart over time (`src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#time-charts`).
 
 Response shape is one of `info_response`, `data_response`, `topology_response`, `flows_response`, `error_response`,
 `not_modified_response` (defined in `src/plugins.d/FUNCTION_UI_SCHEMA.json`). New topology payloads use the dedicated

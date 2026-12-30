@@ -125,6 +125,63 @@ type ReportSample struct {
 	Sessions []sessionhistory.Session
 }
 
+// applications yields the application names of all sessions and of the roots of their trees.
+func (f *GapFill) applications(yield func(*string) bool) bool {
+	for _, sample := range f.Samples {
+		for i := range sample.Sessions {
+			session := &sample.Sessions[i]
+			if !yield(&session.Application) || session.Root != nil && !yield(&session.Root.Application) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// IdentifyBlockers adds the login times that reports do not have, from the samples of the Agent around the gaps. A
+// blocker is then the same one in both. Give it the rows at the top of the blocking trees that the history has.
+func IdentifyBlockers(fills []GapFill, tops iter.Seq2[sessionhistory.StoredSession, error]) error {
+	if !slices.ContainsFunc(fills, func(f GapFill) bool { return len(f.Samples) > 0 }) {
+		return nil
+	}
+	type transaction struct {
+		server  sessionhistory.Server
+		session int
+		id      int64
+	}
+	logins := make(map[transaction]time.Time)
+	for top, err := range tops {
+		if err != nil {
+			return err
+		}
+		key := transaction{top.Server, top.Session.ID, top.TransactionID}
+		// A session that waits itself can have a later login time than the one that identifies it as a blocker.
+		if top.Head == sessionhistory.HeadSession && logins[key].IsZero() {
+			logins[key] = top.LoginTime
+		}
+	}
+	for _, fill := range fills {
+		for _, sample := range fill.Samples {
+			identified := make(map[string]string) // by the ID without a login time
+			for i := range sample.Sessions {
+				top := &sample.Sessions[i]
+				login := logins[transaction{sample.Server, top.ID, top.TransactionID}]
+				if top.Head != sessionhistory.HeadSession || top.TransactionID == 0 || login.IsZero() {
+					continue
+				}
+				reported := top.BlockerID()
+				top.LoginTime = login
+				identified[reported] = top.BlockerID()
+			}
+			for i := range sample.Sessions {
+				waiting := &sample.Sessions[i]
+				waiting.RootBlocker = cmp.Or(identified[waiting.RootBlocker], waiting.RootBlocker)
+			}
+		}
+	}
+	return nil
+}
+
 // threshold is the one that applied during the gap or, when that is not known, the one that applies now.
 func (s *reportSource) threshold(gap ReportGap) time.Duration {
 	if gap.Threshold.Known {
@@ -215,7 +272,9 @@ func (s *reportSource) fill(
 	}
 	from, to := gap.ServerFrom, gap.ServerTo
 	ahead := gap.To.Sub(gap.ServerTo) // the clock of the Agent
-	agentTime := func(t time.Time) time.Time { return earlier(later(t.Add(ahead), gap.From), gap.To) }
+	// The reports come after the sample at the start of the gap. With the same time, that sample would count for nothing.
+	first := gap.From.Add(time.Microsecond)
+	agentTime := func(t time.Time) time.Time { return earlier(later(t.Add(ahead), first), gap.To) }
 
 	threshold := s.threshold(gap)
 	round := max(reportedRound, threshold)

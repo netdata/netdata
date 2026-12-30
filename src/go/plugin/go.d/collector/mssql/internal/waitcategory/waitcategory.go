@@ -198,15 +198,56 @@ var idleByName = map[string]bool{
 	"XE_LIVE_TARGET_TVF":          true, // the client of an Extended Events session waits for events
 }
 
-// ForActivity groups intentional waits as idle for the active sessions chart.
-// A task with no wait is running or ready for a CPU.
-func ForActivity(waitType string) string {
+// Activity is what a task does, as the active sessions chart groups it.
+type Activity int
+
+// When the tasks of a session or of a parallel query do different things, the lowest activity counts.
+// Waiting for other workers comes last because it says nothing about what holds them up.
+const (
+	ActivityCPU Activity = iota
+	ActivityLock
+	ActivityBufferIO
+	ActivityTransactionLogIO
+	ActivityOtherDiskIO
+	ActivityNetworkIO
+	ActivityLatch
+	ActivityBufferLatch
+	ActivityMemory
+	ActivityPreemptive
+	ActivityReplication
+	ActivityOther
+	ActivityParallelism
+	ActivityIdle
+)
+
+var activityByCategory = map[string]Activity{
+	CPU:              ActivityCPU,
+	Lock:             ActivityLock,
+	BufferIO:         ActivityBufferIO,
+	TransactionLogIO: ActivityTransactionLogIO,
+	OtherDiskIO:      ActivityOtherDiskIO,
+	NetworkIO:        ActivityNetworkIO,
+	Latch:            ActivityLatch,
+	BufferLatch:      ActivityBufferLatch,
+	Memory:           ActivityMemory,
+	Preemptive:       ActivityPreemptive,
+	Replication:      ActivityReplication,
+	Parallelism:      ActivityParallelism,
+	Idle:             ActivityIdle,
+	UserWait:         ActivityIdle, // the query asked to wait
+}
+
+// ActivityOf returns the activity of a task. One without a wait type runs or is ready for a CPU. The less common wait
+// categories count together as ActivityOther.
+func ActivityOf(waitType string) Activity {
 	if waitType == "" {
-		return CPU
+		return ActivityCPU
 	}
-	category := Of(waitType)
-	if category == UserWait || idleByName[waitType] {
-		return Idle
+	if idleByName[waitType] {
+		return ActivityIdle
 	}
-	return category
+	if activity, ok := activityByCategory[Of(waitType)]; ok {
+		return activity
+	}
+	return ActivityOther
 }

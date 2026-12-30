@@ -26,14 +26,19 @@ func TestArtifacts(t *testing.T) {
 			Defaults: true,
 		})
 
-	// Health writes the unit of the percentage chart as "%" and counts deadlocks over the lookup window.
+	// Health writes the unit of a percentage chart as "%". Other alerts show another unit than their chart: a share of the
+	// time, a count over the lookup window, or what the state of a job means.
 	alerts := collecttest.ParseHealthAlerts(health)
-	for i := range alerts {
+	for i, alert := range alerts {
 		switch {
-		case alerts[i].Units == "%":
+		case alert.Name == "mssql_blocked_time_share":
+			alerts[i].Units = "seconds"
+		case alert.Units == "%":
 			alerts[i].Units = "percentage"
-		case alerts[i].Units == "deadlocks":
+		case alert.Units == "deadlocks":
 			alerts[i].Units = "deadlocks/s"
+		case alert.On == "mssql.job_last_execution_status":
+			alerts[i].Units = "status"
 		}
 	}
 	module, err := collecttest.DecodeMetadataModule(metadata, "")

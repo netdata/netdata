@@ -34,6 +34,8 @@ var configSchemaGlobs = []string{
 	"../../scripts.d/development/*/config_schema.json",
 	"../../statsd/collector/*/config_schema.json",
 	"../../ipmi/collector/*/config_schema.json",
+	"../../java/collector/*/config_schema.json",
+	"../../java/jvmsd/config_schema_*.json",
 	"../../wmi/collector/*/config_schema.json",
 	"../../dem/collector/*/config_schema*.json",
 	"../../ebpf/collector/*/config_schema.json",

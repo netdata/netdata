@@ -126,20 +126,24 @@ func TestScan(t *testing.T) {
 	})
 }
 
-func TestScan_FromUsecReadsTheSameEntries(t *testing.T) {
+func TestScan_TimeLimitsReadTheSameEntries(t *testing.T) {
 	dir, files := scanTestStream(t)
 	type row struct {
 		message string
 		at      uint64
 	}
-	scanFrom := func(from uint64, newest bool) (rows []row) {
-		for entry, err := range Scan(t.Context(), ScanConfig{Dir: dir, FromUsec: from, NewestFirst: newest}) {
-			require.NoError(t, err)
-			at, err := entry.reader.GetRealtimeUsec()
+	scan := func(from, to uint64, newest bool) (rows []row) {
+		cfg := ScanConfig{
+			Dir:         dir,
+			FromUsec:    from,
+			ToUsec:      to,
+			NewestFirst: newest,
+		}
+		for entry, err := range Scan(t.Context(), cfg) {
 			require.NoError(t, err)
 			require.NoError(t, entry.Fields(func(name, value []byte) error {
 				if string(name) == "MESSAGE" {
-					rows = append(rows, row{string(value), at})
+					rows = append(rows, row{string(value), entry.JournalUsec()})
 				}
 				return nil
 			}))
@@ -147,7 +151,7 @@ func TestScan_FromUsecReadsTheSameEntries(t *testing.T) {
 		return rows
 	}
 
-	all := scanFrom(0, false) // reads every file
+	all := scan(0, 0, false) // reads every file
 	require.Len(t, all, 9)
 	require.Len(t, files, 7)
 	for i, path := range files {
@@ -155,22 +159,48 @@ func TestScan_FromUsecReadsTheSameEntries(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, i == len(files)-1, header.state == stateOnline, "only the last file is active")
 	}
+	limits := []uint64{0}
+	for _, entry := range all {
+		limits = append(limits, entry.at-1, entry.at, entry.at+1)
+	}
 	for _, newest := range []bool{false, true} {
-		for _, entry := range all {
-			for _, from := range []uint64{entry.at - 1, entry.at, entry.at + 1} {
+		for _, from := range limits {
+			for _, to := range limits {
 				var want []row
 				for _, r := range all {
-					if r.at >= from {
+					if r.at >= from && (to == 0 || r.at <= to) {
 						want = append(want, r)
 					}
 				}
 				if newest {
 					slices.Reverse(want)
 				}
-				assert.Equal(t, want, scanFrom(from, newest), "from %s%+d, newest first %v", entry.message, int64(from-entry.at), newest)
+				assert.Equal(t, want, scan(from, to, newest), "from %d to %d, newest first %v", from, to, newest)
 			}
 		}
 	}
+}
+
+func TestScan_FilesAfterToUsec(t *testing.T) {
+	dir, files := scanTestStream(t)
+	last := files[len(files)-1]
+	header, err := readJournalHeader(last, chainHeader)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(last, 4096)) // the header is intact, the entries are gone
+
+	read := func(to uint64) error {
+		for _, err := range Scan(t.Context(), ScanConfig{
+			Dir:    dir,
+			ToUsec: to,
+		}) {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	assert.NoError(t, read(header.headRealtime-1), "a file that starts later is not opened")
+	assert.ErrorContains(t, read(header.headRealtime), filepath.Base(last))
 }
 
 func TestScan_FilesBeforeFromUsec(t *testing.T) {

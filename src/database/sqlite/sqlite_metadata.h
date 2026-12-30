@@ -40,7 +40,7 @@ void vacuum_database(sqlite3 *database, const char *db_alias, int threshold, int
 
 int sql_metadata_cache_stats(int op);
 
-void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id);
+void sql_update_node_id(RRDHOST *host, nd_uuid_t *node_id);
 void sql_load_node_id(RRDHOST *host);
 
 // Help build archived hosts in memory when agent starts
@@ -72,4 +72,5 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 
 // UNIT TEST
 int metadata_unittest(void);
+int metadata_final_flush_unittest(void);
 #endif //NETDATA_SQLITE_METADATA_H

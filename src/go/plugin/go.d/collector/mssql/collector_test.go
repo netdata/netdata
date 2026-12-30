@@ -126,16 +126,16 @@ func TestCollector_Check(t *testing.T) {
 		"no batch requests counter": {
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
-					AddRow("SQLServer:SQL Errors", "Errors/sec", "_Total", 1).
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "User Errors", 1).
 					AddRow("SQLServer:Access Methods", "Page Splits/sec", "", 1))
 			},
 			wantErr: "performance counter 'SQL Statistics:Batch Requests/sec' not found",
 		},
-		"no total of the SQL errors": {
+		"no user errors counter": {
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
 					AddRow("SQLServer:SQL Statistics", "Batch Requests/sec", "", 1).
-					AddRow("SQLServer:SQL Errors", "Errors/sec", "User Errors", 1).
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "Info Errors", 1).
 					AddRow("SQLServer:Access Methods", "Page Splits/sec", "", 1))
 			},
 			wantErr: "performance counter 'SQL Errors:Errors/sec' not found",
@@ -144,7 +144,7 @@ func TestCollector_Check(t *testing.T) {
 			prepare: func(m sqlmock.Sqlmock) {
 				m.ExpectQuery(queryPerformanceCounters).WillReturnRows(counters().
 					AddRow("SQLServer:SQL Statistics", "Batch Requests/sec", "", 1).
-					AddRow("SQLServer:SQL Errors", "Errors/sec", "_Total", 1).
+					AddRow("SQLServer:SQL Errors", "Errors/sec", "User Errors", 1).
 					AddRow("SQLServer:Other Access Methods", "Page Splits/sec", "", 1))
 			},
 			wantErr: "performance counter 'Access Methods:Page Splits/sec' not found",

@@ -33,6 +33,7 @@ void stream_sender_structures_init(RRDHOST *host, bool stream, STRING *parents, 
 
     host->sender->connector.id = -1;
     host->sender->host = host;
+    host->sender->function_replies = stream_function_replies_create(host->sender);
     host->sender->scb = stream_circular_buffer_create();
     waitq_init(&host->sender->waitq);
     host->sender->capabilities = stream_our_capabilities(host, true);
@@ -80,6 +81,11 @@ void stream_sender_structures_free(struct rrdhost *host) {
 
     // stop a possibly running thread
     stream_sender_signal_to_stop_and_wait(host, STREAM_HANDSHAKE_SND_DISCONNECT_HOST_CLEANUP, true);
+
+    // function calls of the parent may still be pending - their replies use everything freed below
+    stream_function_replies_retire(host->sender->function_replies);
+    host->sender->function_replies = NULL;
+
     stream_circular_buffer_destroy(host->sender->scb);
     host->sender->scb = NULL;
     waitq_destroy(&host->sender->waitq);
@@ -137,7 +143,16 @@ void stream_sender_signal_to_stop_and_wait(struct rrdhost *host, STREAM_HANDSHAK
 
     stream_sender_send_opcode(host->sender, msg);
 
-    while(wait && rrdhost_flag_check(host, RRDHOST_FLAG_STREAM_SENDER_ADDED)) {
+    while(wait) {
+        // The thread that removes the sender clears the flag under this lock, as the last thing it does with the
+        // sender. Check it under the same lock, so that the sender is not in use when we return.
+        stream_sender_lock(host->sender);
+        bool added = rrdhost_flag_check(host, RRDHOST_FLAG_STREAM_SENDER_ADDED);
+        stream_sender_unlock(host->sender);
+
+        if(!added)
+            break;
+
         sleep_usec(10 * USEC_PER_MS);
         stream_connector_remove_host(host);
     }

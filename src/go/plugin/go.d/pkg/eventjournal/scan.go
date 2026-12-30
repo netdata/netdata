@@ -26,6 +26,9 @@ type ScanConfig struct {
 	// written late, but its journal time is never before its source time: a scan from the start of a window reads
 	// every entry of that window, and later ones too. Files that end earlier are not opened.
 	FromUsec uint64
+	// ToUsec leaves out entries with a later journal time. Zero means no limit. Files that start later are not opened.
+	// An entry of the window that was written late can have a later journal time, see ScanEntry.JournalUsec.
+	ToUsec uint64
 	// NewestFirst reverses the order, which is the order in which the entries were written.
 	NewestFirst bool
 }
@@ -37,8 +40,12 @@ type FieldMatch struct {
 
 // ScanEntry is an entry of a Scan. It is valid until the scan moves on.
 type ScanEntry struct {
-	reader *sdkjournal.Reader
+	reader      *sdkjournal.Reader
+	journalUsec uint64
 }
+
+// JournalUsec returns the journal time of the entry, which FromUsec and ToUsec refer to.
+func (e ScanEntry) JournalUsec() uint64 { return e.journalUsec }
 
 // Fields calls visit for each field of the entry, in no particular order. The slices are valid during the call only.
 func (e ScanEntry) Fields(visit func(name, value []byte) error) error {
@@ -93,7 +100,7 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 			continue
 		}
 		// Opening a file reads the header of each of its entries.
-		if !header.endsBefore(cfg.FromUsec) {
+		if !header.endsBefore(cfg.FromUsec) && !cfg.isAfter(header.headRealtime) {
 			files = append(files, file{path, header})
 		}
 	}
@@ -124,6 +131,9 @@ func scan(ctx context.Context, cfg ScanConfig, yield func(ScanEntry) bool) error
 	}
 	return nil
 }
+
+// isAfter reports whether a journal time is later than the scan reads.
+func (c ScanConfig) isAfter(usec uint64) bool { return c.ToUsec != 0 && usec > c.ToUsec }
 
 func scanPaths(dir string) ([]string, error) {
 	var paths []string
@@ -169,23 +179,22 @@ func scanFile(ctx context.Context, cfg ScanConfig, path string, listed journalHe
 	if err := catchFault(seek); err != nil {
 		return false, err
 	}
-	next := func() (ok bool, err error) {
+	next := func() (at uint64, ok bool, err error) {
 		err = catchFault(func() error {
 			ok, err = step()
-			if err != nil || !ok || !cfg.NewestFirst {
+			if err != nil || !ok {
 				return err
 			}
-			at, err := reader.GetRealtimeUsec()
-			ok = at >= cfg.FromUsec
+			at, err = reader.GetRealtimeUsec()
 			return err
 		})
-		return ok, err
+		return at, ok, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		ok, err := next()
+		at, ok, err := next()
 		if err != nil {
 			return false, err
 		}
@@ -195,7 +204,21 @@ func scanFile(ctx context.Context, cfg ScanConfig, path string, listed journalHe
 		if !ok {
 			return true, nil
 		}
-		if !yield(ScanEntry{reader: reader}) {
+		// Journal times only increase. A forward scan starts at FromUsec and ends at the first later entry. A backward
+		// scan starts at the end of the file, passes the later entries and ends at the first earlier one.
+		if cfg.isAfter(at) {
+			if cfg.NewestFirst {
+				continue
+			}
+			return false, nil
+		}
+		if cfg.NewestFirst && at < cfg.FromUsec {
+			return true, nil
+		}
+		if !yield(ScanEntry{
+			reader:      reader,
+			journalUsec: at,
+		}) {
 			return false, nil
 		}
 	}

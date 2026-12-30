@@ -1,0 +1,83 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Java application discovery",
+    "description": "For the jobs of all Java applications that nobody has edited. `runtime` loads the agent into up to six running JVMs now and can stall their requests for a second or longer. `startup` loads it with each start, after you have added a launch option to the application.",
+    "type": "object",
+    "properties": {
+      "discoverer": {
+        "title": "Discoverer",
+        "description": "What Netdata does with the applications that it finds.",
+        "type": "object",
+        "properties": {
+          "jvm": {
+            "title": "Java applications",
+            "description": "Started with `java -jar`, now or later.",
+            "type": "object",
+            "properties": {
+              "include": {
+                "title": "Applications",
+                "description": "All: `*`. All but some: `!billing* !ledger *`. Only some: `orders`.",
+                "type": "string",
+                "minLength": 1,
+                "default": "*"
+              },
+              "load": {
+                "title": "Load the agent",
+                "description": "Loads the agent now (`runtime`) or with each start (`startup`).",
+                "type": "string",
+                "enum": [
+                  "never",
+                  "startup",
+                  "runtime"
+                ],
+                "default": "never"
+              }
+            },
+            "required": [
+              "include"
+            ]
+          }
+        },
+        "required": [
+          "jvm"
+        ]
+      },
+      "services": {
+        "type": "array",
+        "default": [
+          {
+            "id": "application",
+            "match": "{{ true }}",
+            "config_template": "{{ job \"module\" \"java\" \"name\" .Name \"application\" .Application \"service\" .Service\n       \"account\" .Account \"load\" .Load }}\n"
+          }
+        ]
+      }
+    },
+    "required": [
+      "discoverer",
+      "services"
+    ]
+  },
+  "uiSchema": {
+    "discoverer": {
+      "jvm": {
+        "ui:help": "- An application gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has ended.\n- Netdata creates jobs for at most 100 applications of one account.\n- JVMs of root, in containers and with other launch commands get no job. The **Java applications** table shows them with the reason in the **Details** column.\n\nChange the service discovery `jvm` instead of adding a second one. With two, the jobs can stay on `never`.",
+        "include": {
+          "ui:placeholder": "*",
+          "ui:help": "Names of applications, separated by spaces, as the column **Application** of the **Java applications** table shows them.\n\n- `*` stands for any characters, `?` for one character, such as a space in a name. `!` in front of a name excludes it.\n- The first name that matches decides, so put exceptions first and `*` last. Applications that no name matches get `never`.\n- Upper and lower case matter. The names have no version, so an exception also applies to new versions.\n\nUse **Test** before you save. It fails when a name matches no running application, because it can have a typo."
+        },
+        "load": {
+          "ui:widget": "radio",
+          "ui:options": {
+            "inline": true
+          },
+          "ui:help": "With `startup`, the **Java applications** table shows how to add the launch option to each application.\n\nTo monitor only one or two applications, leave this on `never` and edit their jobs instead. An edited job keeps its settings, whatever is set here.\n\nThe agent uses CPU and memory of an application until it restarts, also after you change this back to `never`."
+        }
+      }
+    },
+    "services": {
+      "ui:widget": "hidden"
+    }
+  }
+}

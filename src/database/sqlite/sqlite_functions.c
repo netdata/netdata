@@ -76,6 +76,8 @@ bool sqlite_databases_closed;
 // use-after-free". Set on every shutdown path that gives up waiting for a SQLite user
 // instead of proving it finished, and checked by every teardown entry point -
 // ml_fini(), sqlite_close_databases() and sqlite_library_shutdown().
+// Also set when no time is left to close the databases after the final metadata flush: closing
+// them optimizes and checkpoints them, which may take long on a slow disk.
 //
 // When it is set we deliberately leak: the METADATA, CONTEXT and ML handles stay open,
 // statements stay unfinalized and the library stays initialized until the process exits and the
@@ -993,6 +995,7 @@ void sqlite_close_databases(void)
     if (sqlite_teardown_is_unsafe()) {
         // Someone may still be inside SQLite with these handles. Finalizing their statements or
         // closing the connections underneath them is a use-after-free; leaking is not.
+        // Or there is no time left for it before the shutdown is aborted.
         //
         // The databases keep an un-checkpointed WAL, which SQLite replays on the next open. The
         // process is exiting, so nothing in it observes the difference. PRAGMA optimize is also
@@ -1000,7 +1003,7 @@ void sqlite_close_databases(void)
         nd_log_daemon(
             NDLP_WARNING,
             "SQL: skipping statement finalization and the METADATA/CONTEXT database closes - "
-            "SQLite teardown is not safe on this shutdown path");
+            "the SQLite teardown is suppressed on this shutdown path");
         return;
     }
 
@@ -1124,7 +1127,7 @@ void sqlite_library_shutdown(void)
             NDLP_WARNING,
             "SQL: skipping sqlite3_shutdown() (%s%s%s). The library stays initialized until the "
             "process exits.",
-            sqlite_teardown_is_unsafe() ? "a SQLite user may still be running" : "",
+            sqlite_teardown_is_unsafe() ? "the SQLite teardown is suppressed" : "",
             (sqlite_teardown_is_unsafe() && __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE))
                 ? " and " : "",
             __atomic_load_n(&sqlite_zombie_connection_created, __ATOMIC_ACQUIRE) ? zombie_note : "");

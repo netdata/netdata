@@ -11,7 +11,7 @@ include_guard()
 
 # Wanted by the Go-based collectors, which shell out to it for privileged
 # commands, and on macOS. Derived here because this is its only consumer.
-if(OS_MACOS OR ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_SCRIPTS)
+if(OS_MACOS OR ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_SCRIPTS OR ENABLE_PLUGIN_JAVA)
     set(NDSUDO_FILES
         src/collectors/utils/ndsudo.c
         src/collectors/utils/ndsudo-supervisor.c
@@ -19,6 +19,9 @@ if(OS_MACOS OR ENABLE_PLUGIN_GO OR ENABLE_PLUGIN_SCRIPTS)
         src/collectors/utils/supervisor-pipes.h)
 
     add_executable(ndsudo ${NDSUDO_FILES} src/collectors/utils/exec-signals.h)
+    if(ENABLE_PLUGIN_JAVA)
+        target_compile_definitions(ndsudo PRIVATE NDSUDO_JAVA_HELPER="${PLUGINS_DIR}/nd-java-monitor")
+    endif()
 
     install(TARGETS ndsudo
             COMPONENT netdata

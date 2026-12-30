@@ -28,7 +28,7 @@ const (
 	counterSQLErrors     = "Errors/sec"
 	counterPageSplits    = "Page Splits/sec"
 
-	totalInstance = "_Total" // the sum of the other instances of a counter
+	instanceUserErrors = "User Errors"
 )
 
 // Performance counters are identified by object, instance and counter name.
@@ -75,7 +75,7 @@ func (c *Collector) readPerformanceCounters(ctx context.Context) ([]counterGroup
 
 	for _, required := range []struct{ object, name, instance string }{
 		{objectSQLStatistics, counterBatchRequests, ""},
-		{objectSQLErrors, counterSQLErrors, totalInstance},
+		{objectSQLErrors, counterSQLErrors, instanceUserErrors},
 		{objectAccessMethods, counterPageSplits, ""},
 	} {
 		key := counterInstance{object: required.object, name: required.instance}
@@ -96,9 +96,7 @@ func (c *Collector) writePerformanceCounters(groups []counterGroup, userDatabase
 		case objectSQLStatistics:
 			c.writeSQLStatistics(group.values)
 		case objectSQLErrors:
-			if group.name == totalInstance {
-				c.metrics.instance.sqlErrors.ObserveTotal(float64(group.values[counterSQLErrors]))
-			}
+			c.writeSQLErrors(group.name, group.values)
 		case objectAccessMethods:
 			if group.name == "" {
 				c.metrics.instance.pageSplits.ObserveTotal(float64(group.values[counterPageSplits]))
@@ -129,6 +127,22 @@ func (c *Collector) writeSQLStatistics(counters counterValues) {
 		case "Failed Auto-Params/sec":
 			m.autoParamFailed.ObserveTotal(value)
 		}
+	}
+}
+
+// writeSQLErrors writes one kind of errors, which SQL Server names in the instance of the counter.
+func (c *Collector) writeSQLErrors(kind string, counters counterValues) {
+	m := &c.metrics.instance
+	value := float64(counters[counterSQLErrors])
+	switch kind {
+	case instanceUserErrors:
+		m.userErrors.ObserveTotal(value)
+	case "Info Errors":
+		m.infoErrors.ObserveTotal(value)
+	case "DB Offline Errors":
+		m.databaseOfflineErrors.ObserveTotal(value)
+	case "Kill Connection Errors":
+		m.killConnectionErrors.ObserveTotal(value)
 	}
 }
 

@@ -71,6 +71,7 @@ typedef struct web_buffer {
         char value_quote[BUFFER_QUOTE_MAX_SIZE + 1];
         int8_t depth;
         BUFFER_JSON_OPTIONS options;
+        int8_t base_depth;  // the depth buffer_json_initialize() started at; finalize unwinds down to it
         BUFFER_JSON_NODE stack[BUFFER_JSON_MAX_DEPTH];
     } json;
 } BUFFER;
@@ -103,6 +104,7 @@ static void buffer_flush(BUFFER *wb) {
     wb->len = 0;
 
     wb->json.depth = 0;
+    wb->json.base_depth = 0;
     wb->json.stack[0].type = BUFFER_JSON_EMPTY;
     wb->json.stack[0].count = 0;
 

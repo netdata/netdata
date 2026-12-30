@@ -41,7 +41,9 @@ const (
 	FieldWaitCategory     = "MSSQL_WAIT_CATEGORY"
 	FieldWaitTime         = "MSSQL_WAIT_TIME_MS"
 	FieldWaitResource     = "MSSQL_WAIT_RESOURCE"
+	FieldWorkerActivity   = "MSSQL_WORKER_ACTIVITY"
 	FieldBlockedBy        = "MSSQL_BLOCKED_BY"
+	FieldRootBlocker      = "MSSQL_ROOT_BLOCKER"
 	FieldRootSession      = "MSSQL_ROOT_SESSION_ID"
 	FieldRootApplication  = "MSSQL_ROOT_APPLICATION"
 	FieldRootHost         = "MSSQL_ROOT_HOST"
@@ -118,6 +120,9 @@ const (
 	HeadCircle      Head = "circle" // sessions that wait for each other
 )
 
+// RootBlockerSelf is the value of FieldRootBlocker for a session that is at the top of a blocking tree itself.
+const RootBlockerSelf = "this session"
+
 var heads = []Head{HeadSession, HeadTransaction, HeadRecovery, HeadLatch, HeadUnknown, HeadCircle}
 
 // Server is an instance of SQL Server from its start to its end. Session, transaction and report numbers are
@@ -144,6 +149,10 @@ type Sample struct {
 	StoredSessions  int
 	Threshold       Threshold
 }
+
+// EarliestBefore returns the earliest time that the sample before this one can have. The interval is stored in whole
+// milliseconds and is not measured with the clock that gives the time, so it does not begin exactly at that sample.
+func (s *Sample) EarliestBefore() time.Time { return s.Time.Add(-s.Interval - time.Second) }
 
 // Threshold is how long a session must wait for a lock before SQL Server reports it. The zero value means that it is
 // not known. A known zero means that SQL Server writes no reports.
@@ -173,7 +182,14 @@ type Session struct {
 	WaitTime     time.Duration
 	WaitResource string
 	BlockedBy    string
+	// WorkerActivity is what the workers of a parallel query do: a wait type, or waitcategory.CPU when they run or are
+	// ready to. The wait above is mostly that of the main thread, which waits for them. It is empty when the sample
+	// found no workers, in samples made from reports, and in rows that earlier versions stored.
+	WorkerActivity string
 
+	// RootBlocker is the BlockerID of the tree that the row waits in, or RootBlockerSelf. It is empty outside of trees
+	// and in rows that earlier versions stored.
+	RootBlocker string
 	// Root is the session at the top of the tree, for the rows below it.
 	Root *Root
 	// BlockedSessions counts the sessions below this one in the tree. For the top row of a tree whose top is not a
@@ -195,6 +211,21 @@ type Session struct {
 	IsolationLevel   string
 	Query            string
 	QueryHash        string
+}
+
+// BlockerID identifies the blocker of the tree that has the row at its top. All rows that wait for the blocker store
+// it, so Blocking History can link to them. Users see it in both Functions.
+func (s *Session) BlockerID() string {
+	switch {
+	case s.Head != HeadSession:
+		return string(s.Head)
+	case !s.LoginTime.IsZero():
+		return fmt.Sprintf("Session %d (login %s UTC)", s.ID, s.LoginTime.UTC().Format(displayLayout+".000"))
+	case s.TransactionID != 0:
+		return fmt.Sprintf("Session %d (transaction %d)", s.ID, s.TransactionID)
+	default:
+		return fmt.Sprintf("Session %d", s.ID)
+	}
 }
 
 // Root names the session at the top of a blocking tree.
@@ -360,9 +391,11 @@ func (s *Session) encode(f *eventjournal.Fields) {
 		addDuration(f, FieldWaitTime, s.WaitTime)
 	}
 	addText(f, FieldBlockedBy, s.BlockedBy)
+	addText(f, FieldWorkerActivity, s.WorkerActivity)
 	if s.BlockedSessions > 0 {
 		f.AddInt(FieldBlockedSessions, int64(s.BlockedSessions))
 	}
+	addText(f, FieldRootBlocker, s.RootBlocker)
 	if root := s.Root; root != nil {
 		f.AddInt(FieldRootSession, int64(root.Session))
 		addText(f, FieldRootApplication, root.Application)
@@ -437,13 +470,26 @@ func (s *Session) message() string {
 	}
 	switch {
 	case waits != "" && blocks != "":
-		return fmt.Sprintf("Session %d %s and %s", s.ID, waits, blocks)
+		return s.name() + " " + waits + " and " + blocks
 	case waits != "" || blocks != "":
-		return fmt.Sprintf("Session %d %s", s.ID, waits+blocks)
+		return s.name() + " " + waits + blocks
 	case s.Command != "":
-		return fmt.Sprintf("Session %d runs %s", s.ID, s.Command)
+		return s.name() + " runs " + s.Command
 	default:
-		return fmt.Sprintf("Session %d", s.ID)
+		return s.name()
+	}
+}
+
+// name tells who the session is, such as Session 71 (Checkout, web-1).
+func (s *Session) name() string {
+	name := fmt.Sprintf("Session %d", s.ID)
+	switch {
+	case s.Application == "" && s.Host == "":
+		return name
+	case s.Application == "" || s.Host == "":
+		return name + " (" + s.Application + s.Host + ")"
+	default:
+		return name + " (" + s.Application + ", " + s.Host + ")"
 	}
 }
 

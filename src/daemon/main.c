@@ -236,13 +236,16 @@ int pagecache_flush_drop_unittest(void);
 int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
 int pluginsd_sample_times_unittest(void);
+int pluginsd_obsolete_dimension_unittest(void);
 int websocket_compression_unittest(void);
+int websocket_client_removal_unittest(void);
 int web_client_registry_cookie_unittest(void);
 int web_client_header_parsing_unittest(void);
 int web_client_request_size_unittest(void);
 int web_client_forwarded_for_unittest(void);
 int web_client_transaction_id_unittest(void);
 int web_client_static_redirect_unittest(void);
+int web_client_host_selection_unittest(void);
 int rrdhost_machine_guid_unittest(void);
 void replication_initialize(void);
 void bearer_tokens_init(void);
@@ -348,6 +351,14 @@ static int unittest_run_with_rrd(int (*test_fn)(void)) {
     unittest_libs_shutdown();
     return rc;
 }
+
+#ifdef ENABLE_ML
+// -1 for all the cases, or the number of one
+static int ml_node_removal_case = -1;
+static int ml_node_removal_unittest_run(void) {
+    return ml_node_removal_unittest(ml_node_removal_case);
+}
+#endif
 
 static int health_config_unittest_with_dyncfg(void) {
     nrpc_inflight_calls_create();
@@ -508,6 +519,18 @@ int netdata_main(int argc, char **argv) {
                             return 0;
                         }
 
+#ifdef ENABLE_ML
+                        if(strcmp(optarg, "mllifecycletest") == 0)
+                            return unittest_run_with_rrd(ml_lifecycle_unittest);
+
+                        // mlnoderemovaltest=N runs only case N: a sanitizer ends the process at the first error
+                        if(strncmp(optarg, "mlnoderemovaltest", 17) == 0) {
+                            if(optarg[17] == '=')
+                                ml_node_removal_case = str2i(&optarg[18]);
+                            return unittest_run_with_rrd(ml_node_removal_unittest_run);
+                        }
+#endif
+
                         if(strcmp(optarg, "mltest") == 0) {
 #ifdef ENABLE_ML
                             unittest_running = true;
@@ -539,6 +562,7 @@ int netdata_main(int argc, char **argv) {
                             if (mallocz_out_of_memory_unittest()) return 1;
                             if (pluginsd_parser_unittest()) return 1;
                             if (websocket_compression_unittest()) return 1;
+                            if (websocket_client_removal_unittest()) return 1;
                             if (web_client_registry_cookie_unittest()) return 1;
                             if (web_client_header_parsing_unittest()) return 1;
                             if (web_client_request_size_unittest()) return 1;
@@ -594,6 +618,7 @@ int netdata_main(int argc, char **argv) {
 
                             // No call to load the config file on this code-path
                             if (unittest_prepare_rrd(&user)) return 1;
+                            if (web_client_host_selection_unittest()) return 1;
 #ifdef OS_WINDOWS
                             if (perflib_rrd_unittest()) return 1;
 #endif
@@ -623,7 +648,13 @@ int netdata_main(int argc, char **argv) {
                             if (nrpc_registry_unittest()) return 1;
                             if (pluginsd_functions_unittest()) return 1;
                             if (pluginsd_vnodes_unittest()) return 1;
+#ifdef ENABLE_ML
+                            if (ml_lifecycle_unittest()) return 1;
+                            if (ml_node_removal_unittest(-1)) return 1;
+#endif
+                            if (aclk_node_id_unittest()) return 1;
                             if (pluginsd_sample_times_unittest()) return 1;
+                            if (pluginsd_obsolete_dimension_unittest()) return 1;
                             if (pluginsd_ipmi_unittest()) return 1;
                             if (nrpc_catalog_unittest()) return 1;
                             if (mcp_execute_function_access_unittest()) return 1;
@@ -821,10 +852,14 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return uuid_unittest();
                         }
+                        else if(strcmp(optarg, "aclknodeidtest") == 0)
+                            return unittest_run_with_rrd(aclk_node_id_unittest);
                         else if(strcmp(optarg, "pluginsd-vnodes") == 0)
                             return unittest_run_with_rrd(pluginsd_vnodes_unittest);
                         else if(strcmp(optarg, "pluginsd-sample-times") == 0)
                             return unittest_run_with_rrd(pluginsd_sample_times_unittest);
+                        else if(strcmp(optarg, "pluginsd-obsolete-dimension") == 0)
+                            return unittest_run_with_rrd(pluginsd_obsolete_dimension_unittest);
                         else if(strcmp(optarg, "pluginsd-ipmi") == 0) {
                             unittest_running = true;
                             return pluginsd_ipmi_unittest();
@@ -909,7 +944,8 @@ int netdata_main(int argc, char **argv) {
                         }
                         else if(strcmp(optarg, "websockettest") == 0) {
                             unittest_running = true;
-                            return websocket_compression_unittest();
+                            if (websocket_compression_unittest()) return 1;
+                            return websocket_client_removal_unittest();
                         }
                         else if(strcmp(optarg, "stream_compressions_test") == 0) {
                             unittest_running = true;

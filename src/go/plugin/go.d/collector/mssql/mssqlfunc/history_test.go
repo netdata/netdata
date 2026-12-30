@@ -47,6 +47,7 @@ func TestHistoryServerSelection(t *testing.T) {
 			Role:            sessionhistory.RoleRootBlocker,
 			Application:     "app of " + job,
 			BlockedSessions: 1,
+			Request:         &sessionhistory.Request{},
 		}}))
 	}
 	for _, method := range HistoryMethods(store.Available) {

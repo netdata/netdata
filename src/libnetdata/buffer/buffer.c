@@ -339,6 +339,7 @@ void buffer_json_initialize(BUFFER *wb, const char *key_quote, const char *value
 
     wb->json.depth = (int8_t)(depth - 1);
     _buffer_json_depth_push(wb, BUFFER_JSON_OBJECT);
+    wb->json.base_depth = wb->json.depth;
 
     if(add_anonymous_object)
         buffer_fast_strcat(wb, "{", 1);
@@ -352,10 +353,11 @@ void buffer_json_initialize(BUFFER *wb, const char *key_quote, const char *value
 }
 
 void buffer_json_finalize(BUFFER *wb) {
-    while(wb->json.depth >= 0) {
+    // the levels below base_depth belong to the caller that embeds this fragment
+    while(wb->json.depth >= wb->json.base_depth) {
         switch(wb->json.stack[wb->json.depth].type) {
             case BUFFER_JSON_OBJECT:
-                if (wb->json.depth == 0)
+                if (wb->json.depth == wb->json.base_depth)
                     if (!(wb->json.options & BUFFER_JSON_OPTIONS_NON_ANONYMOUS))
                         buffer_json_object_close(wb);
                     else
@@ -368,10 +370,14 @@ void buffer_json_finalize(BUFFER *wb) {
                 break;
 
             default:
+                // not initialized, or flushed after it was: there is nothing to close
                 internal_fatal(true, "BUFFER: unknown json member type in stack");
-                break;
+                wb->json.depth = -1;
+                return;
         }
     }
+
+    wb->json.depth = -1;
 
     if(!(wb->json.options & BUFFER_JSON_OPTIONS_MINIFY))
         buffer_fast_strcat(wb, "\n", 1);
@@ -638,6 +644,45 @@ int buffer_unittest(void) {
     buffer_json_member_add_string(wb, "hello", "world");
     buffer_json_finalize(wb);
     errors += buffer_expect(wb, "{\n    \"hello\":\"world\",\n    \"alpha\":\"this: \\\" is a double quote\",\n    \"object1\":{\n        \"hello\":\"world\"\n    }\n}\n");
+
+    // non-anonymous, starting at depth 0
+    buffer_flush(wb);
+    buffer_json_initialize(wb, "\"", "\"", 0, false, BUFFER_JSON_OPTIONS_MINIFY);
+    buffer_json_member_add_array(wb, NULL);
+    buffer_json_add_array_item_uint64(wb, 1);
+    buffer_json_finalize(wb);
+    errors += buffer_expect(wb, "[1]");
+
+    // fragments starting at a deeper level close only what they opened
+    for(int depth = 1; depth <= 2; depth++) {
+        for(int anonymous = 0; anonymous <= 1; anonymous++) {
+            // the levels below the fragment are a mix of empty and left over nodes
+            buffer_flush(wb);
+            buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
+            buffer_json_member_add_array(wb, "a");
+            buffer_json_add_array_item_object(wb);
+            buffer_json_finalize(wb);
+            errors += buffer_expect(wb, "{\"a\":[{}]}");
+
+            buffer_flush(wb);
+            buffer_json_initialize(wb, "\"", "\"", depth, anonymous, BUFFER_JSON_OPTIONS_MINIFY);
+            buffer_json_member_add_object(wb, "o");
+            buffer_json_member_add_array(wb, "a");
+            buffer_json_add_array_item_uint64(wb, 1);
+            buffer_json_finalize(wb);
+            errors += buffer_expect(wb, anonymous ? "{\"o\":{\"a\":[1]}}" : "\"o\":{\"a\":[1]}");
+            errors += (wb->json.depth != -1);
+        }
+    }
+
+#ifndef NETDATA_INTERNAL_CHECKS
+    // without an initialized document there is nothing to close (this is fatal with internal checks)
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+    buffer_flush(wb);
+    buffer_strcat(wb, "text");
+    buffer_json_finalize(wb);
+    errors += buffer_expect(wb, "text");
+#endif
 
     buffer_free(wb);
     return errors;
