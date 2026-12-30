@@ -2451,9 +2451,8 @@ modules:
 
             The times differ from those of the other Functions:
 
-            - [Blocking History](#blocking-history) has a row only for blockers that a sample found, and counts a blocker in a
-              single sample for less than a whole interval. So its rows can add up to much less when there are many short
-              blocks.
+            - [Blocking History](#blocking-history) has rows only for blockers that a sample found, and can count less for a
+              blocker in a single sample. So its rows can add up to much less when there are many short blocks.
             - [Query History](#query-history) reads Query Store, which leaves out the time that a commit waits for the
               transaction log, also at the end of a single `INSERT`, `UPDATE` or `DELETE`. It can also have a query under
               another hash.
@@ -2701,9 +2700,12 @@ modules:
               one minute ranks above one that stopped a single session for ten minutes.
             - `Blocking Time` counts for as long as anybody waited. It includes clients that cancel at their timeout and try
               again, which no single wait shows.
-            - Times are estimates from samples, one every 10 seconds. For a blocker in two or more samples, each sample counts
-              for the time since the sample before it. A blocker in a single sample counts for twice as long as its wait had
-              lasted, at most 10 seconds.
+            - Times are estimates from samples, one about every 10 seconds. Each sample counts for the time since the sample
+              before it. A blocker in a single sample counts for less when the longest wait was short: twice as long as that
+              wait had lasted.
+            - A wait can be older than its blocker, because another session was at the top of the chain before. In a single
+              sample, only the time since the blocker logged in or began its transaction counts. `Longest Wait` shows the
+              whole wait.
             - `Seen In` tells how much the times rest on: a few samples can be far off, and many are close.
             - Only time within the selection counts. Where reports and samples overlap, it counts once.
             - SQL Server reports can miss lock waits and underestimate their duration.
@@ -2757,7 +2759,7 @@ modules:
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
-                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate: each sample counts for the 10 seconds before it. A blocker in one sample counts for twice as long as its wait had lasted, at most 10 seconds. The rows are in this order."
+                description: "Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted. The rows are in this order."
               - name: Most Blocked
                 type: integer
                 unit: ""
@@ -2797,11 +2799,11 @@ modules:
               - name: Longest Wait
                 type: duration
                 unit: "milliseconds"
-                description: "How long the longest single wait had lasted when Netdata saw it. It can have lasted up to one sample longer. A client that gives up and tries again starts a new wait, so a block can last longer."
+                description: "How long the longest single wait had lasted when Netdata saw it. It can have gone on until the next sample. A client that gives up and tries again starts a new wait, so a block can last longer."
               - name: Seen In
                 type: string
                 unit: ""
-                description: "Samples in which sessions waited for this blocker, such as `6 of 360 samples`. The fewer they are, the less exact are the times."
+                description: "Samples in which sessions waited for this blocker, such as `6 of 360 samples`. The fewer they are, the less exact are the times. Reports of SQL Server count as samples too."
               - name: Note
                 type: string
                 unit: ""

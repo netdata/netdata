@@ -191,8 +191,8 @@ func TestBlockingHistory(t *testing.T) {
 			samples: covered(sample{
 				at: 60,
 				sessions: []sessionhistory.Session{
-					blocker(51, 1, time.Second),
 					blocker(51, 2, 3*time.Second),
+					blocker(51, 1, time.Second),
 				},
 			}),
 			want: []string{"Session 51: 18 3 6 3, 60-60, 1 of 12 samples, app-51, samples"},
@@ -833,6 +833,7 @@ func TestBlockerLines_OneSample(t *testing.T) {
 		after          time.Duration // from the sample to the end of the timeframe, a minute when zero
 		login          time.Duration // before the sample, an hour when zero
 		transaction    time.Duration // before the sample, none when zero
+		head           sessionhistory.Head
 		want           time.Duration
 	}{
 		"a wait is found on average halfway":          {wait: 2 * time.Second, want: 4 * time.Second},
@@ -848,6 +849,18 @@ func TestBlockerLines_OneSample(t *testing.T) {
 			transaction: 3 * time.Second,
 			want:        6 * time.Second,
 		},
+		"the transaction began after the login": {
+			wait:        time.Minute,
+			login:       3 * time.Second,
+			transaction: time.Second,
+			want:        6 * time.Second,
+		},
+		"a blocker that is not a session has no login": {
+			wait:  4 * time.Second,
+			login: time.Second,
+			head:  sessionhistory.HeadCircle,
+			want:  8 * time.Second,
+		},
 		"the clock of the server was set back": {wait: 2 * time.Second, login: -time.Hour, want: 4 * time.Second},
 	}
 	for name, test := range tests {
@@ -862,11 +875,12 @@ func TestBlockerLines_OneSample(t *testing.T) {
 					Interval:   interval,
 				},
 				Session: sessionhistory.Session{
-					ID:              51,
-					LoginTime:       at.Add(-cmp.Or(test.login, time.Hour)),
-					Head:            sessionhistory.HeadSession,
-					BlockedSessions: 3,
-					LongestWait:     test.wait,
+					ID:                   51,
+					LoginTime:            at.Add(-cmp.Or(test.login, time.Hour)),
+					Head:                 cmp.Or(test.head, sessionhistory.HeadSession),
+					BlockedSessions:      3,
+					GroupBlockedSessions: 3,
+					LongestWait:          test.wait,
 				},
 			}
 			if test.transaction != 0 {

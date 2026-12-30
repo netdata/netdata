@@ -146,7 +146,8 @@ func waitForBlocker(row *sessionhistory.StoredSession) time.Duration {
 	}
 	age := row.ServerTime.Sub(began)
 	if age <= 0 {
-		return row.LongestWait // The clock of the server was set back.
+		// The clock of the server was set back, or the blocker logged in while the sample was read.
+		return row.LongestWait
 	}
 	return min(row.LongestWait, age)
 }
@@ -407,7 +408,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 
 	seenIn := textColumnMeta(
 		"Seen In",
-		"Samples in which sessions waited for this blocker. The fewer they are, the less exact are the times.",
+		"Samples in which sessions waited for this blocker. The fewer they are, the less exact are the times. "+
+			"Reports of SQL Server count as samples too.",
 	)
 	seenIn.Sortable, seenIn.Filter = false, funcapi.FieldFilterNone // a text with numbers
 
@@ -424,8 +426,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			durationColumnMeta(
 				"Total Wait",
 				"Time that sessions waited because of this blocker, added up: 5 sessions that wait for 1 minute are 5 "+
-					"minutes. An estimate: each sample counts for the 10 seconds before it. A blocker in one sample counts for "+
-					"twice as long as its wait had lasted, at most 10 seconds.",
+					"minutes. An estimate: each sample counts for the time since the sample before it, about 10 seconds. A blocker "+
+					"in a single sample counts for less when the longest wait was short: twice as long as that wait had lasted.",
 			),
 			measured(func(l *blockerLine) any { return l.blockedTime.Milliseconds() }),
 		),
@@ -478,7 +480,7 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 		column(
 			durationColumnMeta(
 				"Longest Wait",
-				"How long the longest single wait had lasted when Netdata saw it. It can have lasted up to one sample longer. "+
+				"How long the longest single wait had lasted when Netdata saw it. It can have gone on until the next sample. "+
 					"A client that gives up and tries again starts a new wait, so a block can last longer.",
 			),
 			measured(func(l *blockerLine) any { return l.longestWait.Milliseconds() }),
