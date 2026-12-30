@@ -163,7 +163,7 @@
        - Linux with systemd: `sudo systemctl restart netdata`
        - Linux without systemd, or FreeBSD: `sudo service netdata restart`
        - macOS with Homebrew: `brew services restart netdata`
-       - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer answers, then `sudo launchctl start com.github.netdata`
+       - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `pgrep -x netdata` prints nothing (if it still prints something after three minutes, tell me and stop), then `sudo launchctl start com.github.netdata` and check that `pgrep -x netdata` prints a process id (if it does not, tell me)
        - Container: restart the container that runs Netdata
 
        Wait a minute and do the check of step 1 again. The command of step 5 must now show a listener on that port, on `127.0.0.1`. The chart alone does not show this, because OTLP/gRPC can run without OTLP/HTTP. If the chart or the listener is missing, do not change the application. Show me the error in the Netdata log and offer to restore the backup, or to remove `otel.yaml` if you created it. Do that only after I agree, and ask me again before you restart Netdata.

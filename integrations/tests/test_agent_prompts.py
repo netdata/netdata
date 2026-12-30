@@ -46,8 +46,9 @@ RESTART = '\n'.join((
     '- Linux with systemd: `sudo systemctl restart netdata`',
     '- Linux without systemd, or FreeBSD: `sudo service netdata restart`',
     '- macOS with Homebrew: `brew services restart netdata`',
-    '- macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer '
-    'answers, then `sudo launchctl start com.github.netdata`',
+    '- macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `pgrep -x netdata` prints '
+    'nothing (if it still prints something after three minutes, tell me and stop), then `sudo launchctl start '
+    'com.github.netdata` and check that `pgrep -x netdata` prints a process id (if it does not, tell me)',
     '- Windows: `Restart-Service Netdata`',
     '- Container: restart the container that runs Netdata',
 ))
@@ -450,7 +451,7 @@ class OtherTypesPromptTest(unittest.TestCase):
         'configuration': {
             'file': {'name': 'example.conf'},
             'options': {'description': '', 'list': [
-                {'name': 'target', 'description': 'Where to.', 'default_value': 'default.example', 'required': True},
+                {'name': 'target', 'description': 'Where to.', 'default_value': 'localhost', 'required': True},
             ]},
             'examples': {'list': [{'name': 'Basic', 'description': '', 'config': 'target: 0.0.0.0'}]},
         },
@@ -473,7 +474,7 @@ class OtherTypesPromptTest(unittest.TestCase):
         self.assertIn('\n- Create a token\n\n## Steps\n', text)
         self.assertEqual(['1', '2', '3', '4'], re.findall(r'^(\d)\. ', text, re.MULTILINE)[:4])
         self.assertIn('\n   - `target`: Where to.\n4. Write the values to `example.conf`. Keep', text)
-        for unvetted in ('Do it.', 'default.example', '0.0.0.0'):
+        for unvetted in ('Do it.', 'localhost', '0.0.0.0'):
             self.assertNotIn(unvetted, text)
         self.assertNotIn('saved from the Netdata UI', text)
         return text

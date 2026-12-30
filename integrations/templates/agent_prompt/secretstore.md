@@ -13,7 +13,7 @@ The settings below belong in one entry under `jobs:` in the file. Ask me for its
    - Linux with systemd: `sudo systemctl restart netdata`
    - Linux without systemd, or FreeBSD: `sudo service netdata restart`
    - macOS with Homebrew: `brew services restart netdata`
-   - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `http://localhost:19999` no longer answers, then `sudo launchctl start com.github.netdata`
+   - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `pgrep -x netdata` prints nothing (if it still prints something after three minutes, tell me and stop), then `sudo launchctl start com.github.netdata` and check that `pgrep -x netdata` prints a process id (if it does not, tell me)
    - Windows: `Restart-Service Netdata`
    - Container: restart the container that runs Netdata
 
