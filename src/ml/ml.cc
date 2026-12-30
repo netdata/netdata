@@ -808,7 +808,7 @@ ml_dimension_deserialize_kmeans(RRDHOST *host, const char *json_str)
     }
 
     // ml_host may have been unpublished by ml_host_delete() concurrently;
-    // the acquired RRDHOST keeps RH alive but not RH->ml_host.
+    // the pin keeps RH alive but not RH->ml_host.
     {
         AcquiredMLHost acquired_host = AcqDim.host();
         if (!acquired_host.get()) {

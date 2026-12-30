@@ -1206,12 +1206,13 @@ int test_dbengine(void) {
     // prevent closing the database before the test is finished
     sleep(5);
 
+    // free the host first: its charts use the ctx, and later suites run the maintenance that frees charts on all hosts
     struct rrdengine_instance *ctx = (struct rrdengine_instance *)host->db[0].si;
     rrd_wrlock();
+    rrdhost_free___while_having_rrd_wrlock(host);
     rrdeng_quiesce(ctx);
     rrdeng_flush_all(ctx);
     rrdeng_exit(ctx);
-    host->db[0].si = NULL;
     rrd_wrunlock();
 
     // free the ctx only after the event loop finished its work: after-work callbacks use it

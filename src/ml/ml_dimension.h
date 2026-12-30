@@ -100,6 +100,9 @@ private:
     StringWrapper DimensionId;
 };
 
+// Holds a dimension, its chart and its node for as long as it lives. The node needs a pin: the reference of its index
+// item does not keep the RRDHOST allocated (see metadata_lifetime_lock in rrdhost.h). The pin MUST be released on the
+// thread that took it, so an object MUST be destroyed on the thread that created it.
 class AcquiredDimension {
 public:
     explicit AcquiredDimension(const DimensionLookupInfo &DLI)
@@ -109,7 +112,18 @@ public:
         AcqRH = rrdhost_find_and_acquire(DLI.machineGuid());
         if (AcqRH) {
             RRDHOST *RH = rrdhost_acquired_to_rrdhost(AcqRH);
-            if (RH && !rrdhost_flag_check(RH, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED)) {
+            if (!RH || rrdhost_flag_check(RH, RRDHOST_FLAG_ORPHAN | RRDHOST_FLAG_ARCHIVED)) {
+                acquire_failure_reason = "host is orphan or archived";
+                temporarily_unavailable = true;
+            }
+            else if (!rrdhost_pin_try(RH)) {
+                // the removal can still give up, so the dimension is not gone yet
+                acquire_failure_reason = "host is being removed";
+                temporarily_unavailable = true;
+            }
+            else {
+                PinnedRH = RH;
+
                 // obsolete charts are found too, so they are told apart from deleted ones below; their access
                 // time is left alone, or the retries of a queued dimension would keep the chart from being freed
                 AcqRS = rrdset_acquire(RH, DLI.chartId());
@@ -137,10 +151,6 @@ public:
                 else
                     acquire_failure_reason = "can't find chart";
             }
-            else {
-                acquire_failure_reason = "host is orphan or archived";
-                temporarily_unavailable = true;
-            }
         }
         else
             acquire_failure_reason = "can't find host";
@@ -162,7 +172,8 @@ public:
         return acquire_failure_reason;
     }
 
-    // not acquired, but the dimension still exists and can come back (a child reconnects, a chart is revived)
+    // not acquired, but the dimension still exists and can come back (a child reconnects, a chart is revived, a node
+    // removal gives up)
     bool unavailable_temporarily() const {
         return temporarily_unavailable;
     }
@@ -193,11 +204,16 @@ public:
 
         if (AcqRH)
             rrdhost_acquired_release(AcqRH);
+
+        // last: the releases above use the node
+        if (PinnedRH)
+            rrdhost_pin_release(PinnedRH);
     }
 
 private:
     const char *acquire_failure_reason;
     bool temporarily_unavailable = false;
+    RRDHOST *PinnedRH = nullptr;
     RRDHOST_ACQUIRED *AcqRH = nullptr;
     RRDSET_ACQUIRED *AcqRS = nullptr;
     RRDDIM_ACQUIRED *AcqRD = nullptr;

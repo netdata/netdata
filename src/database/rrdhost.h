@@ -385,6 +385,8 @@ struct rrdhost {
     // - A weights query pins the hosts it queries for the whole call (query_scope_hosts_pin()), because
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
     //   out of the query.
+    // - ML pins the host of the dimension it sorts, trains or installs a model for (AcquiredDimension). If it
+    //   cannot pin the host, the dimension stays in the training queue, but a model received for it is skipped.
     // Nobody ever waits for the write side, so holding a pin cannot block anyone; failing to take a
     // pin means a removal is in progress, and the attacher refuses and retries later. Every pin MUST
     // be released with rrdhost_pin_release() on the thread that took it: a leaked pin makes the host
