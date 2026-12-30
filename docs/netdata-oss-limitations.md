@@ -72,8 +72,8 @@ Functions provide on-demand, detailed information beyond standard metrics.
 | Feature                            | Anonymous | Community | Paid |
 |------------------------------------|:---------:|:---------:|:----:|
 | View agent configuration           |     ✗     |     ✓     |  ✓   |
-| Dynamic Configuration (collectors) |     ✗     |     ✗     |  ✓   |
-| Dynamic Configuration (alerts)     |     ✗     |     ✗     |  ✓   |
+| Dynamic Configuration (collectors) |     ✗     | View only |  ✓   |
+| Dynamic Configuration (alerts)     |     ✗     | View only |  ✓   |
 | Alert silencing rules              |     ✗     |     ✗     |  ✓   |
 | Notification configuration         |     ✗     |     ✗     |  ✓   |
 

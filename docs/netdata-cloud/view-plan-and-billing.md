@@ -63,16 +63,18 @@ Please refer to the [Netdata Cloud Pricing](https://netdata.cloud/pricing) page 
 1. Navigate to **Space Settings** (⚙️) on the left sidebar below the spaces list.
 2. Select the **Plan & Billing** tab.
 3. You'll see:
-    - **Credit** amount, if applicable, usable for future invoices or subscription changes. More on this at [Plan changes and credit balance](/docs/netdata-cloud/view-plan-and-billing.md#plan-changes-and-credit-balance).
-    - **Billing email** linked to your subscription, where all related notifications are sent.
-    - A link to the **Billing options and Invoices** in our billing provider's Customer Portal, where you can:
+    - **Credit** amount *(Admin and Billing only)*, if applicable, usable for future invoices or subscription changes. More on this at [Plan changes and credit balance](/docs/netdata-cloud/view-plan-and-billing.md#plan-changes-and-credit-balance).
+    - **Billing email** *(Admin and Billing only)* linked to your subscription, where all related notifications are sent.
+    - A link to the **Billing options and Invoices** *(Admin and Billing only)* in our billing provider's Customer Portal, where you can:
         - Manage subscriptions and payment methods.
         - Update billing information such as email, address, phone number, and Tax ID.
         - View invoice history.
-    - The **Change plan** button, showing details of your current plan with options to upgrade or cancel.
+    - The **Change plan** button, showing details of your current plan with options to upgrade or cancel. Managers, Organizers, and Troubleshooters see **View plans** instead, and cannot change the plan.
     - Your **Usage chart**, displaying daily and period counts of live nodes and how they relate to your billing.
 
 #### Update a Subscription Plan
+
+Only **Admin** and **Billing** users can change the plan.
 
 1. In the **Plan & Billing** tab, click **Change plan** to see:
     - Billing frequency and committed nodes (if applicable).
