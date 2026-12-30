@@ -21,8 +21,17 @@ type Application struct {
 	Pools      string
 	LastSample string
 	JAR        string
-	Instance   string
+	// JVM is the value of the label "jvm" in the charts of this JVM.
+	JVM string
+	// Charts has the contexts of these charts. It is empty when there are none.
+	Charts []string
 }
+
+// Columns that open the charts of a row.
+const (
+	columnJVM    = "JVM"
+	columnCharts = "ChartContexts"
+)
 
 type applicationColumn struct {
 	funcapi.ColumnMeta
@@ -71,14 +80,29 @@ var applicationColumns = []applicationColumn{
 		func(a Application) string { return a.JAR }),
 	{
 		ColumnMeta: funcapi.ColumnMeta{
-			Name:      "Instance",
-			Tooltip:   "The process: its PID and its start",
+			Name:      columnJVM,
+			Tooltip:   "The name of this JVM in its charts",
 			Type:      funcapi.FieldTypeString,
 			Sortable:  true,
 			UniqueKey: true,
 			Filter:    funcapi.FieldFilterMultiselect,
 		},
-		value: func(a Application) any { return a.Instance },
+		value: func(a Application) any { return a.JVM },
+	},
+	{
+		ColumnMeta: funcapi.ColumnMeta{
+			Name:    columnCharts,
+			Tooltip: "Contexts of the charts of this JVM",
+			Type:    funcapi.FieldTypeArray,
+			Filter:  funcapi.FieldFilterNone,
+		},
+		value: func(a Application) any {
+			if len(a.Charts) == 0 {
+				// The dashboard offers no charts then.
+				return nil
+			}
+			return a.Charts
+		},
 	},
 }
 
@@ -121,7 +145,15 @@ func applicationsTable(apps []Application) map[string]any {
 	}
 
 	table := applicationsInfo()
-	table["columns"] = funcapi.Columns(applicationColumns, applicationColumn.meta).BuildColumns()
+	columns := funcapi.Columns(applicationColumns, applicationColumn.meta).BuildColumns()
+	// The dashboard reads this column, but never shows it.
+	columns[columnCharts].(map[string]any)["dummy"] = true
+	table["columns"] = columns
+	table["row_charts"] = map[string]any{
+		"label":           "jvm",
+		"column":          columnJVM,
+		"contexts_column": columnCharts,
+	}
 	table["default_sort_column"] = "Application"
 	table["data"] = rows
 	return table

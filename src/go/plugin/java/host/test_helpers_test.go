@@ -22,7 +22,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
-	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -135,11 +134,15 @@ func applications(t *testing.T, h *Host) []javafunc.Application {
 // mayBeLoaded reports whether only a restart removes the agent from the JVM of a row.
 func mayBeLoaded(t *testing.T, h *Host, row javafunc.Application) bool {
 	t.Helper()
-	id, ok := procfs.ParseID(row.Instance)
-	require.True(t, ok)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.assess(h.targets[id]).mayBeLoaded
+	for _, t := range h.targets {
+		if t.label == row.JVM {
+			return h.assess(t).mayBeLoaded
+		}
+	}
+	t.Fatalf("no JVM %s", row.JVM)
+	return false
 }
 
 // waitForStatus waits until the Function shows one application with this status.

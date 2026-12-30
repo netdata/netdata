@@ -18,6 +18,8 @@ type target struct {
 	agent  jvm.Agent
 	// missing is set for a marked process that the list does not contain.
 	missing bool
+	// label names the JVM in its charts, see labelJVMs.
+	label string
 	// option matters only for a JVM without the agent.
 	option option
 }
@@ -274,8 +276,8 @@ type JVMs struct {
 	Waiting int
 	// Refused JVMs were checked and cannot have the agent as they are.
 	Refused int
-	// NotLoaded JVMs have no agent, because the job never loads it or the application
-	// has to restart with the launch option.
+	// NotLoaded JVMs have no agent, because the application has to restart with the
+	// launch option.
 	NotLoaded int
 }
 
@@ -287,11 +289,9 @@ func (j *JVMs) count(a assessment, load Load) {
 		j.Waiting++
 	case a.status == statusQueued || a.status == statusChecking || a.status == statusNoOption || a.status == statusRestart:
 		j.NotLoaded++
-	case load.collects() && (a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded):
+	case a.status == statusUnsupported || a.status == protocol.Blocked || !a.mayBeLoaded:
 		j.Refused++
-	case a.mayBeLoaded:
-		j.NoData++
 	default:
-		j.NotLoaded++
+		j.NoData++
 	}
 }

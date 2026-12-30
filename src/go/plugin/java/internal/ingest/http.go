@@ -173,6 +173,17 @@ func (e *httpExport) record(p *metricsv1.HistogramDataPoint, servlet bool, now t
 	return true
 }
 
+// hasDurations reports whether a stream measures requests from their start. The Servlet
+// instrumentation can miss a part of them.
+func (e httpExport) hasDurations() bool {
+	for k := range e.points {
+		if !k.servlet {
+			return true
+		}
+	}
+	return false
+}
+
 // responseStatus returns 0 for a response without a status code.
 func responseStatus(attrs []*commonv1.KeyValue) (int64, bool) {
 	if len(attrs) == 0 {
@@ -282,6 +293,8 @@ type httpGrowth struct {
 	buckets [len(bounds) + 1]uint64
 	// servlet is set when requests observed by the Servlet instrumentation contribute.
 	servlet bool
+	// measured is set when a stream with complete durations exists.
+	measured bool
 }
 
 // add returns a reason when the stream went backwards.
@@ -298,6 +311,7 @@ func (g *httpGrowth) add(k stream, p, prev cumulative) (reason string) {
 	g.sum += p.sum - prev.sum
 	g.totals.add(k.status, p.count-prev.count)
 	g.servlet = g.servlet || k.servlet && p.count > prev.count
+	g.measured = g.measured || !k.servlet
 	return ""
 }
 
@@ -311,7 +325,9 @@ func (g *httpGrowth) interval(stamp uint64) (interval *Interval, reason string) 
 		// A Servlet observation may have missed time before live attach.
 		return interval, reason + ", without response times"
 	}
-	interval.Duration = g.histogram()
+	if g.measured {
+		interval.Duration = g.histogram()
+	}
 	return interval, reason
 }
 

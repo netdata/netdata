@@ -183,10 +183,10 @@ func TestListContinuesWithoutJob(t *testing.T) {
 
 		// A new job requests a list, also when it never loads the agent.
 		f.Proc.Add(fakeproc.JVM(fakeproc.PID+2, fakehost.Account, "orders.jar"))
-		reg, withdraw := register(t, h, orders.Application, LoadNever)
+		_, withdraw := register(t, h, orders.Application, LoadNever)
 		time.Sleep(h.sys.ListPause)
 		synctest.Wait()
-		require.Equal(t, &JVMs{NotLoaded: 2}, reg.Collect().JVMs)
+		require.Len(t, applications(t, h), 3)
 		withdraw()
 		require.Equal(
 			t,

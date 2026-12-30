@@ -278,7 +278,6 @@ func TestDiscoveredJobLivesWithItsApplication(t *testing.T) {
 		d.row("young").detail)
 	code, reason = d.call("config "+pipelineID+" test", ruleForm(t, stockRule(t)))
 	require.Equal(t, "200", code, reason)
-	d.wait(0, "BEGIN 'java_checkout@checkout.java_application_jvms_checkout'")
 
 	// A deployment of a new version that takes almost ten minutes, with failed lists.
 	offset := d.mark()
@@ -302,7 +301,7 @@ func TestDiscoveredJobLivesWithItsApplication(t *testing.T) {
 	d.remove(next.PID)
 	d.advance(10 * time.Minute)
 	d.wait(offset, regexp.QuoteMeta("CONFIG "+testTemplateID+":checkout@checkout delete"))
-	d.wait(offset, `CHART 'java_checkout@checkout\.[^\n]*obsolete`)
+	require.NotContains(t, d.out.from(0), "CHART 'java_checkout@checkout", "a job that never loads has no charts")
 	require.Empty(t, f.Attached())
 	require.Equal(t, "127.0.0.1:0", f.Address(), "the receiver was never opened")
 }

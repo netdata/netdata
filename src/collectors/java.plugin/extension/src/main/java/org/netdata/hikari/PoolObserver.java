@@ -10,6 +10,7 @@ import io.opentelemetry.api.metrics.BatchCallback;
 import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.metrics.ObservableLongMeasurement;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PoolObserver {
     private static final int MAX_POOLS = 16;
+    private static final int MAX_NAME = 128;
     private static final Meter METER = GlobalOpenTelemetry.getMeter("org.netdata.hikari");
     private static final ObservableLongMeasurement USAGE = METER.gaugeBuilder("netdata.hikari.connections")
             .setUnit("{connection}").ofLongs().buildObserver();
@@ -42,11 +44,24 @@ public final class PoolObserver {
             if (!overflow.get() && !source.isClosed()) overflow.set(true);
             return true;
         }
-        register(source);
+        register(source, name(source));
         return true;
     }
 
-    private static synchronized void register(HikariDataSource source) {
+    // An application can override the method. So it runs outside the lock, and whatever it
+    // does only costs the name.
+    private static String name(HikariDataSource source) {
+        try {
+            String name = source.getPoolName();
+            if (name.length() > MAX_NAME) name = name.substring(0, MAX_NAME);
+            // Half a character would make the whole export invalid.
+            return new String(name.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    private static synchronized void register(HikariDataSource source, String name) {
         if (source.isClosed()) return;
         for (Registration pool : pools) {
             if (pool.source.refersTo(source)) return;
@@ -56,7 +71,7 @@ public final class PoolObserver {
             return;
         }
         List<Registration> updated = new ArrayList<>(pools);
-        updated.add(new Registration(source));
+        updated.add(new Registration(source, name));
         if (pools.isEmpty()) {
             callback = METER.batchCallback(PoolObserver::sample, USAGE, PENDING, LIMIT);
         }
@@ -85,12 +100,15 @@ public final class PoolObserver {
         private final Attributes attributes;
         private final Attributes active;
         private final Attributes idle;
+        private final Attributes limit;
 
-        Registration(HikariDataSource source) {
+        Registration(HikariDataSource source, String name) {
             this.source = new WeakReference<>(source);
             attributes = Attributes.builder().put("pool.id", UUID.randomUUID().toString()).build();
             active = attributes.toBuilder().put("state", "active").build();
             idle = attributes.toBuilder().put("state", "idle").build();
+            // Once per export is enough. The receiver joins the measurements by ID.
+            limit = name.isEmpty() ? attributes : attributes.toBuilder().put("pool.name", name).build();
         }
 
         void sample() {
@@ -105,7 +123,7 @@ public final class PoolObserver {
                 USAGE.record(pool.getActiveConnections(), active);
                 USAGE.record(pool.getIdleConnections(), idle);
                 PENDING.record(pool.getThreadsAwaitingConnection(), attributes);
-                LIMIT.record(target.getMaximumPoolSize(), attributes);
+                LIMIT.record(target.getMaximumPoolSize(), limit);
             }
         }
     }

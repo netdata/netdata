@@ -347,7 +347,7 @@ func TestReceiverRefusesBeforeBody(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 }
 
-// Every job gets the exports of its own application only.
+// Every job gets the exports of its own application only, as soon as a list names the JVM.
 func TestExportsReachTheirOwnJob(t *testing.T) {
 	f, h := newHost(t)
 	now := time.Now()
@@ -364,10 +364,24 @@ func TestExportsReachTheirOwnJob(t *testing.T) {
 	for id := range jobs {
 		f.Load(id)
 	}
+	received := func(reg *Registration, id procfs.ID) {
+		t.Helper()
+		exports := reg.Collect().Exports
+		require.Len(t, exports, 1)
+		require.Equal(t, id.String(), exports[0].Instance)
+		require.Equal(t, reg.application.Name, exports[0].Name)
+	}
 	export := readExport(t)
 	for _, listed := range []bool{false, true} {
 		if listed {
 			h.refresh(t.Context())
+			for id, reg := range jobs {
+				if id == billing.ID {
+					require.Empty(t, reg.Collect().Exports)
+				} else {
+					received(reg, id)
+				}
+			}
 		}
 		now = now.Add(time.Second)
 		fakehost.StampExport(export, now)
@@ -379,14 +393,11 @@ func TestExportsReachTheirOwnJob(t *testing.T) {
 			}
 			require.Equal(t, want, sendExport(t, h, fakehost.Account, id.String(), body).Code)
 			for other, reg := range jobs {
-				exports := reg.Collect().Exports
-				if other != id || id == billing.ID {
-					require.Empty(t, exports)
-					continue
+				if !listed || other != id || id == billing.ID {
+					require.Empty(t, reg.Collect().Exports)
+				} else {
+					received(reg, id)
 				}
-				require.Len(t, exports, 1)
-				require.Equal(t, id.String(), exports[0].Instance)
-				require.Equal(t, reg.application.Name, exports[0].Name)
 			}
 			require.LessOrEqual(t, len(reg.ingress.Instances()), 1)
 		}

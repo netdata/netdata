@@ -32,6 +32,7 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 		Process: f.JVM,
 		marked:  true,
 		missing: true,
+		label:   serviceLabel(f.JVM),
 	}, h.targets[f.JVM.ID])
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
@@ -60,21 +61,28 @@ func TestRefreshKeepsJVMsAdoptedMeanwhile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
 			reg := enroll(h, checkout, LoadStartup)
-			// The agent has come after the launcher gave up.
-			f.Proc.StartThread(f.JVM.PID, "netdata-"+protocol.RefusedFailed)
-			h.refresh(t.Context())
-			require.Equal(t, []string{protocol.Blocked}, statuses(applications(t, h)))
-			require.Empty(t, reg.ingress.Instances())
 			var targets []*target
 			if listed {
+				// The agent has come after the launcher gave up.
+				f.Proc.StartThread(f.JVM.PID, "netdata-"+protocol.RefusedFailed)
+				h.refresh(t.Context())
+				require.Equal(t, []string{protocol.Blocked}, statuses(applications(t, h)))
 				targets = append(targets, &target{
 					Process: f.JVM,
 					agent:   jvm.ReadAgent(h.sys.ProcDir, f.JVM.PID),
 				})
+			} else {
+				f.Proc.Remove(f.JVM.PID)
+				h.refresh(t.Context())
+				require.Empty(t, applications(t, h))
+				f.Proc.Add(f.JVM)
 			}
+			require.Empty(t, reg.ingress.Instances())
 			f.Proc.StartAgent(f.JVM.PID)
 			require.Same(t, reg, h.adopt(f.JVM.ID, fakehost.Account))
-			require.Equal(t, []string{statusWaitingForData}, statuses(applications(t, h)), "no wait for the next list")
+			if listed {
+				require.Equal(t, []string{statusWaitingForData}, statuses(applications(t, h)), "no wait for the next list")
+			}
 
 			h.commit(targets, nil)
 			require.True(t, reg.ingress.Admitted(fakehost.Instance))
@@ -127,11 +135,11 @@ func TestMarkedProcessThatWasNeverListed(t *testing.T) {
 	require.Empty(t, reg.ingress.Instances(), "only its own export can identify the application")
 	require.Equal(t, new(JVMs), reg.Collect().JVMs)
 	require.Equal(t, []javafunc.Application{{
-		Name:     unnamedApplication,
-		Instance: fakehost.Instance,
-		PID:      f.JVM.PID,
-		Status:   statusUnverified,
-		Detail:   detailMissing,
+		Name:   unnamedApplication,
+		JVM:    processLabel(jvm.Process{ID: f.JVM.ID}),
+		PID:    f.JVM.PID,
+		Status: statusUnverified,
+		Detail: detailMissing,
 	}}, applications(t, h))
 	require.True(t, mayBeLoaded(t, h, applications(t, h)[0]))
 }

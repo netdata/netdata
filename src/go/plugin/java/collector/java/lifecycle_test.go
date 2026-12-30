@@ -514,7 +514,7 @@ func TestFailedJobRunsWithoutUserAction(t *testing.T) {
 	p.waitForStatus(testApplication, "Not monitored")
 	require.Contains(t, p.row(testApplication).detail, "The job "+loading.Name+" has not started: ")
 	p.job(never, "enable", "running")
-	p.waitForJVMs(0, never, "not loaded")
+	p.waitForStatus(otherApplication, "Not monitored")
 
 	offset := p.mark()
 	require.NoError(t, listener.Close())
@@ -667,7 +667,7 @@ func TestChangeOfLoad(t *testing.T) {
 	p := startPlugin(t, newTestSystem(f), never, other)
 	p.job(other, "enable", "running")
 	p.job(never, "enable", "running")
-	p.waitForJVMs(0, never, "not loaded")
+	p.waitForStatus(testApplication, "Not monitored")
 	p.waitForStatus(otherApplication, "Waiting for data")
 	require.Equal(t, http.StatusOK, send(t, f, otherPID))
 	require.Equal(t, http.StatusForbidden, send(t, f, f.JVM.PID))
@@ -687,7 +687,7 @@ func TestChangeOfLoad(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, send(t, f, f.JVM.PID))
 	require.Equal(t, http.StatusOK, send(t, f, otherPID))
 	p.waitForStatus(testApplication, "Not monitored")
-	p.waitForJVMs(offset, never, "no data")
+	p.wait(offset, `CHART 'java_checkout@checkout\.[^\n]*obsolete`)
 
 	p.job(runtime, "update", "running")
 	p.waitForStatus(testApplication, "Waiting for data")

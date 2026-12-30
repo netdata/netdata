@@ -56,6 +56,8 @@ type Registration struct {
 
 	// The host's mu guards these.
 	ingress *ingest.Store
+	// charts has the contexts of the charts of each JVM, by instance.
+	charts map[string][]string
 	// reported has the last status of each JVM that is in the log.
 	reported map[procfs.ID]string
 	// ended names the JVMs whose admission has ended since the last Collect.
@@ -140,14 +142,26 @@ func (reg *Registration) Wait(ctx context.Context) error {
 	}
 }
 
+// Export is what one JVM has reported since the last cycle.
+type Export struct {
+	ingest.Application
+	// JVM names the JVM in its charts, see labelJVMs. No other running JVM has this name.
+	JVM string
+	// Service is the running systemd service. It is empty outside a service, and Account
+	// names the owner of the process instead.
+	Service string
+	Account string
+}
+
 // Sample is what one job publishes per cycle.
 type Sample struct {
-	// Exports holds the exports since the last cycle.
-	Exports []ingest.Application
+	// Exports has the JVMs with new data. A JVM that no list contains yet has to wait for
+	// its name.
+	Exports []Export
 	// Ended names the JVMs whose monitoring has ended since the last cycle. One
 	// that is monitored again starts anew.
 	Ended []string
-	// JVMs is nil while the JVMs of the host are not known.
+	// JVMs is nil while the JVMs of the host are not known, and for LoadNever.
 	JVMs *JVMs
 }
 
@@ -161,15 +175,40 @@ func (reg *Registration) Collect() Sample {
 		Ended: reg.ended,
 	}
 	reg.ended = nil
-	if h.listErr == nil {
+	if h.listErr == nil && reg.load.collects() {
 		sample.JVMs = new(JVMs)
 		exports := reg.exports(now)
 		for _, t := range h.replicas[reg.application] {
 			sample.JVMs.count(h.assess(t).withExport(exports[t.ID.String()]), reg.load)
 		}
 	}
-	sample.Exports = reg.ingress.Collect(now, SourceMaxAge)
+	named := make(map[string]*target)
+	var unnamed []string
+	for _, instance := range reg.ingress.Instances() {
+		id, _ := procfs.ParseID(instance)
+		if t := h.targets[id]; t != nil && t.Application == reg.application {
+			named[instance] = t
+		} else {
+			unnamed = append(unnamed, instance)
+		}
+	}
+	for _, app := range reg.ingress.Collect(now, SourceMaxAge, unnamed...) {
+		t := named[app.Instance]
+		sample.Exports = append(sample.Exports, Export{
+			Application: app,
+			JVM:         t.label,
+			Service:     t.RunningUnit,
+			Account:     t.Application.Account,
+		})
+	}
 	return sample
+}
+
+// SetCharts tells the Function which charts the JVMs have, as contexts by instance.
+func (reg *Registration) SetCharts(contexts map[string][]string) {
+	reg.host.mu.Lock()
+	defer reg.host.mu.Unlock()
+	reg.charts = contexts
 }
 
 // exports describes what the admitted JVMs report, by instance. The caller holds mu.

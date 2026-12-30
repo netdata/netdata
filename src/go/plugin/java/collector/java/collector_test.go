@@ -14,7 +14,6 @@ import (
 	collectorv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
@@ -66,34 +65,25 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		require.NoError(t, proto.Unmarshal(body, &response))
 		require.Nil(t, response.PartialSuccess)
 	}
-	managed, ok := metrix.AsCycleManagedStore(c.store)
-	require.True(t, ok)
-	cycle := managed.CycleController()
-	engine, err := chartengine.New()
-	require.NoError(t, err)
-	require.NoError(t, engine.LoadYAML([]byte(chartTemplateYAML), 1))
-	collect := func() map[string]bool {
-		cycle.BeginCycle()
-		require.NoError(t, c.Collect(t.Context()))
-		require.NoError(t, cycle.CommitCycleSuccess())
-		plan, err := engine.PreparePlan(c.store.Read(metrix.ReadRaw(), metrix.ReadFlatten()))
-		require.NoError(t, err)
-		defer func() { require.NoError(t, plan.Commit()) }()
-		created := make(map[string]bool)
-		for _, a := range plan.Plan().Actions {
-			if action, ok := a.(chartengine.CreateChartAction); ok {
-				require.Equal(t, testApplication, action.Labels["application"])
-				if action.Meta.Context != "java.application_jvms" {
-					require.Equal(t, testInstance, action.Labels["instance"])
-				}
-				created[action.Meta.Context] = true
-			}
+	// The Function offers the charts of the JVM. The one of the application has another label.
+	engine := collecttest.NewChartEngine(t, c)
+	collect := func() {
+		t.Helper()
+		created := make(map[string][]string)
+		for _, chart := range createdCharts(collecttest.CollectPlan(t, c, engine)) {
+			require.Equal(t, testApplication, chart.Labels["application"])
+			created[chart.Labels["jvm"]] = append(created[chart.Labels["jvm"]], chart.Meta.Context)
 		}
-		return created
+		require.Len(t, created, 2)
+		require.Len(t, created[""], 1)
+		rows, err := h.Applications()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.ElementsMatch(t, created[rows[0].JVM], rows[0].Charts)
 	}
 	send()
 	waitForStatus(t, h, testApplication, "Collecting")
-	require.Len(t, collect(), 4, "JVMs and pool gauges are available before the first HTTP interval")
+	collect()
 	fakehost.StampExport(export, advance(time.Second))
 	for _, s := range export.ResourceMetrics[0].ScopeMetrics {
 		for _, m := range s.Metrics {
@@ -105,8 +95,38 @@ func TestExportThroughReceiverAndCharts(t *testing.T) {
 		}
 	}
 	send()
-	require.Len(t, collect(), 4)
+	require.Empty(t, createdCharts(collecttest.CollectPlan(t, c, engine)))
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 	advance(6 * time.Second)
 	waitForStatus(t, h, testApplication, "No fresh data")
+}
+
+func createdCharts(plan chartengine.Plan) []chartengine.CreateChartAction {
+	var created []chartengine.CreateChartAction
+	for _, a := range plan.Actions {
+		if action, ok := a.(chartengine.CreateChartAction); ok {
+			created = append(created, action)
+		}
+	}
+	return created
+}
+
+// The job refuses the data of a JVM with the agent, so a chart would never have a value.
+func TestNoChartsWithoutMonitoring(t *testing.T) {
+	f := fakehost.New(t)
+	f.Load(f.JVM.ID)
+	h := newTestHost(newTestSystem(f))
+	go h.Run(t.Context())
+	c := newTestCollector(h, host.LoadNever)
+	require.NoError(t, c.Init(t.Context()))
+	ctx, cancel := context.WithCancel(t.Context())
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() { done <- c.Run(ctx, func() { close(ready) }) }()
+	<-ready
+	defer func() {
+		cancel()
+		require.NoError(t, <-done)
+	}()
+	waitForStatus(t, h, testApplication, "Not monitored")
+	require.Empty(t, collecttest.CollectPlan(t, c, collecttest.NewChartEngine(t, c)).Actions)
 }

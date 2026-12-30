@@ -80,12 +80,11 @@ func TestChartsEndWithTheJVM(t *testing.T) {
 		cycle.BeginCycle()
 		require.NoError(t, c.Collect(ctx))
 		require.NoError(t, cycle.CommitCycleSuccess())
-		_, ok := c.store.Read(metrix.ReadFlatten()).Value("http_requests", metrix.Labels{
-			"measure_field": "requests",
-			"instance":      testInstance,
-			"application":   testApplication,
+		charted := false
+		c.store.Read(metrix.ReadFlatten()).ForEachByName("http_requests", func(metrix.LabelView, metrix.SampleValue) {
+			charted = true
 		})
-		return ok
+		return charted
 	}
 	export()
 	require.True(t, charted())

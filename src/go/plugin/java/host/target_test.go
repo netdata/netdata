@@ -146,34 +146,34 @@ func TestStateOfAJVM(t *testing.T) {
 			load: LoadRuntime, marked: true, agent: true, change: renamed,
 			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
-		"never": {load: LoadNever, status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1}},
+		"never": {load: LoadNever, status: statusNotMonitored, detail: neverRuns},
 		"never and young": {
 			load: LoadNever, change: young,
-			status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1},
+			status: statusNotMonitored, detail: neverRuns,
 		},
 		"never after a load": {
 			load: LoadNever, marked: true, agent: true,
-			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true,
 		},
 		"never after an unconfirmed load": {
 			load: LoadNever, marked: true,
-			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true,
 		},
 		"never without the marker": {
 			load: LoadNever, agent: true,
-			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true, jvms: JVMs{NoData: 1},
+			status: statusNotMonitored, detail: neverRuns + detailNeverLoaded, restart: true,
 		},
 		"never and refused by the launcher": {
 			load: LoadNever, refusal: "stack",
-			status: statusNotMonitored, detail: neverRuns, jvms: JVMs{NotLoaded: 1},
+			status: statusNotMonitored, detail: neverRuns,
 		},
 		"never and unsupported": {
 			load: LoadNever, change: rootOwned,
-			status: statusUnsupported, detail: root, jvms: JVMs{NotLoaded: 1},
+			status: statusUnsupported, detail: root,
 		},
 		"never and missing from the list": {
 			load: LoadNever, marked: true, agent: true, change: renamed,
-			status: statusUnverified, detail: detailMissing, restart: true, jvms: JVMs{NoData: 1},
+			status: statusUnverified, detail: detailMissing, restart: true,
 		},
 		"startup": {
 			load:   LoadStartup,
@@ -291,18 +291,22 @@ func TestStateOfAJVM(t *testing.T) {
 			h.refresh(t.Context())
 
 			want := javafunc.Application{
-				Name:     fakehost.Application,
-				Owner:    "checkout.service",
-				JAR:      fakehost.JAR,
-				Instance: fakehost.Instance,
-				PID:      f.JVM.PID,
-				Status:   test.status,
-				Detail:   test.detail,
+				Name:   fakehost.Application,
+				Owner:  "checkout.service",
+				JAR:    fakehost.JAR,
+				JVM:    serviceLabel(f.JVM),
+				PID:    f.JVM.PID,
+				Status: test.status,
+				Detail: test.detail,
 			}
 			if test.admitted {
 				want.HTTP, want.Pools = "No requests yet", "No pools yet"
 			}
-			if test.load != "" {
+			switch test.load {
+			case "":
+			case LoadNever:
+				assert.Nil(t, reg.Collect().JVMs)
+			default:
 				assert.Equal(t, &test.jvms, reg.Collect().JVMs)
 			}
 			assert.Equal(t, []javafunc.Application{want}, applications(t, h))
@@ -453,7 +457,7 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 			}
 			h.refresh(t.Context())
 			row := applications(t, h)[0]
-			require.Equal(t, fakehost.Instance, row.Instance)
+			require.Equal(t, f.JVM.PID, row.PID)
 			assert.Equal(t, test.status, row.Status)
 			assert.Equal(t, test.detail, row.Detail)
 			for _, p := range h.pending {
@@ -527,7 +531,7 @@ func testStateAfterAnExport(t *testing.T, outcome string) {
 func TestJVMsAreCountedPerApplication(t *testing.T) {
 	f, h := newHost(t)
 	gone := enroll(h, applicationOf("gone.jar"), LoadRuntime)
-	never := enroll(h, applicationOf("orders.jar"), LoadNever)
+	orders := enroll(h, applicationOf("orders.jar"), LoadStartup)
 	reg := enroll(h, checkout, LoadRuntime)
 	require.Nil(t, reg.Collect().JVMs, "nothing is known before the first list")
 	_, err := h.Applications()
@@ -539,7 +543,7 @@ func TestJVMsAreCountedPerApplication(t *testing.T) {
 	f.Load(f.JVM.ID)
 	h.refresh(t.Context())
 	require.Equal(t, &JVMs{NoData: 1, Waiting: 2}, reg.Collect().JVMs)
-	require.Equal(t, &JVMs{NotLoaded: 2}, never.Collect().JVMs)
+	require.Equal(t, &JVMs{NotLoaded: 2}, orders.Collect().JVMs)
 	require.Equal(t, new(JVMs), gone.Collect().JVMs, "zeros, because the list is complete")
 
 	f.Proc.Remove(1)
