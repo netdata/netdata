@@ -481,28 +481,19 @@ done:
 
 #define SQL_UPDATE_NODE_ID  "UPDATE node_instance SET node_id = @node_id WHERE host_id = @host_id"
 
-void sql_update_node_id(nd_uuid_t *host_id, nd_uuid_t *node_id)
+// The caller MUST hold a pin on the host (see metadata_lifetime_lock)
+void sql_update_node_id(RRDHOST *host, nd_uuid_t *node_id)
 {
     sqlite3_stmt *res = NULL;
-    RRDHOST *host = NULL;
-    RRDHOST_ACQUIRED *acquired_host = NULL;
 
-    char host_guid[UUID_STR_LEN];
-    uuid_unparse_lower(*host_id, host_guid);
-
-    acquired_host = rrdhost_find_and_acquire(host_guid);
-    if (acquired_host) {
-        if ((host = rrdhost_acquired_to_rrdhost(acquired_host)))
-            set_host_node_id(host, node_id);
-        rrdhost_acquired_release(acquired_host);
-    }
+    set_host_node_id(host, node_id);
 
     if (!PREPARE_STATEMENT(db_meta, SQL_UPDATE_NODE_ID, &res))
         return;
 
     int param = 0;
     SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, node_id, sizeof(*node_id), SQLITE_STATIC));
-    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, host_id, sizeof(*host_id), SQLITE_STATIC));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_blob(res, ++param, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC));
 
     param = 0;
     int rc = sqlite3_step_monitored(res);

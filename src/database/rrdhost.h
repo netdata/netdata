@@ -382,6 +382,7 @@ struct rrdhost {
     // - A plugin holds a pin on the non-local host it has selected (HOST, HOST_DEFINE_END) for as long
     //   as it is selected, because it keeps using that pointer: see pluginsd_select_host(). Selecting
     //   localhost takes no pin: localhost is never removed.
+    // - The job that stores the node_id Cloud assigned pins the host until it has queued the node state update.
     // - A weights query pins the hosts it queries for the whole call (query_scope_hosts_pin()), because
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
     //   out of the query.
