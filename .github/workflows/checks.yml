@@ -56,6 +56,7 @@ jobs:
             **/CMakeLists.txt
             .gitignore
             .github/data/distros.yml
+            .github/dockerfiles/Dockerfile.clang
             .github/workflows/build.yml
             packaging/cmake/
             packaging/*.version

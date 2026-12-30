@@ -127,9 +127,11 @@ jobs:
           languages: c-cpp
           config-file: ./.github/codeql/c-cpp-config.yml
       - name: Prepare environment
-        run: ./packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata
+        run: |
+          ./packaging/installer/install-required-packages.sh --dont-wait --non-interactive netdata
+          sudo apt-get install -y libprotobuf-dev protobuf-compiler
       - name: Build netdata
-        run: ./netdata-installer.sh --dont-start-it --disable-telemetry --dont-wait --install-prefix /tmp/install --one-time-build
+        run: ./netdata-installer.sh --dont-start-it --disable-telemetry --dont-wait --install-prefix /tmp/install --one-time-build --use-system-protobuf
       - name: Run CodeQL
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
@@ -137,8 +139,8 @@ jobs:
           output: ${{ runner.temp }}/codeql-sarif
           upload: failure-only
       # CodeQL indexes everything the compiler traces, which for a real build
-      # includes FetchContent-fetched protobuf/abseil and protoc-generated
-      # .pb.cc under build/. The config's paths-ignore cannot exclude them:
+      # includes fetched third-party sources and protoc-generated .pb.cc
+      # under build/. The config's paths-ignore cannot exclude them:
       # for C/C++ it only applies when analyzing without building. Drop those
       # results here instead, keeping full-build accuracy on our own sources.
       - name: Drop results from build/ (vendored + generated code)

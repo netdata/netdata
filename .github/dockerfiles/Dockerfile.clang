@@ -7,8 +7,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 COPY packaging/installer/install-required-packages.sh /tmp/install-required-packages.sh
 RUN /tmp/install-required-packages.sh --dont-wait --non-interactive netdata-all
 
-# Install Clang and set as default CC
-RUN apt-get install -y clang && \
+# Install the system protobuf and Clang, and set Clang as default CC
+RUN apt-get install -y clang libprotobuf-dev protobuf-compiler && \
     update-alternatives --install /usr/bin/cc cc /usr/bin/clang 100 && \
     update-alternatives --install /usr/bin/c++ c++ /usr/bin/clang++ 100
 
@@ -19,4 +19,4 @@ COPY . .
 ARG NETDATA_RUST_LTO
 
 # Build Netdata
-RUN ./netdata-installer.sh --dont-wait --dont-start-it --disable-go
+RUN ./netdata-installer.sh --dont-wait --dont-start-it --disable-go --use-system-protobuf
