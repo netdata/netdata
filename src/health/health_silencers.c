@@ -427,7 +427,6 @@ SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host) {
 }
 
 int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc) {
-    uint32_t rrdcalc_flags_old = rc->run_flags;
     // Clear the flags
     rc->run_flags &= ~(RRDCALC_FLAG_DISABLED | RRDCALC_FLAG_SILENCED);
 
@@ -439,20 +438,21 @@ int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc) {
     if (st == STYPE_DISABLE_ALARMS) rc->run_flags |= RRDCALC_FLAG_DISABLED;
     else if (st == STYPE_SILENCE_NOTIFICATIONS) rc->run_flags |= RRDCALC_FLAG_SILENCED;
 
-    if (rrdcalc_flags_old != rc->run_flags) {
-        netdata_log_info(
-            "Alarm silencing changed for host '%s' alarm '%s': Disabled %s->%s Silenced %s->%s",
-            rrdhost_hostname(host),
-            rrdcalc_name(rc),
-            (rrdcalc_flags_old & RRDCALC_FLAG_DISABLED) ? "true" : "false",
-            (rc->run_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
-            (rrdcalc_flags_old & RRDCALC_FLAG_SILENCED) ? "true" : "false",
-            (rc->run_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
-    }
     if (rc->run_flags & RRDCALC_FLAG_DISABLED)
         return 1;
     else
         return 0;
+}
+
+void health_silencers_log_change(RRDHOST *host, STRING *alert_name, uint32_t old_flags, uint32_t new_flags) {
+    netdata_log_info(
+        "Alarm silencing changed for host '%s' alarm '%s': Disabled %s->%s Silenced %s->%s",
+        rrdhost_hostname(host),
+        string2str(alert_name),
+        (old_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (new_flags & RRDCALC_FLAG_DISABLED) ? "true" : "false",
+        (old_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false",
+        (new_flags & RRDCALC_FLAG_SILENCED) ? "true" : "false");
 }
 
 bool health_silencers_all_alarms_disabled(void) {
