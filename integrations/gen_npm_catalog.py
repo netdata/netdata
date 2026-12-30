@@ -628,6 +628,19 @@ GENERIC_NAMES = {
     'ubiquiti-net-snmp.yaml': 'Ubiquiti Net-SNMP Devices',
     'mikrotik-router.yaml': 'MikroTik Router',
     'mikrotik-swos.yaml': 'MikroTik Switch',
+    'moxa-eds-510e.yaml': 'Moxa EDS-510E',
+    'moxa-eds-528e.yaml': 'Moxa EDS-528E',
+    'moxa-eds-g508e.yaml': 'Moxa EDS-G508E',
+    'moxa-eds-g512e.yaml': 'Moxa EDS-G512E',
+    'moxa-eds-g512e-8poe.yaml': 'Moxa EDS-G512E-8PoE',
+    'moxa-eds-g516e.yaml': 'Moxa EDS-G516E',
+    'moxa-eds-p506e.yaml': 'Moxa EDS-P506E',
+    'moxa-eds-p510a-8poe.yaml': 'Moxa EDS-P510A-8PoE',
+    'moxa-iks-6726a.yaml': 'Moxa IKS-6726A',
+    'moxa-iks-6728a.yaml': 'Moxa IKS-6728A',
+    'moxa-iks-6728a-8poe.yaml': 'Moxa IKS-6728A-8PoE',
+    'moxa-pt-7528.yaml': 'Moxa PT-7528',
+    'siemens-scalance.yaml': 'Siemens SCALANCE',
 }
 
 

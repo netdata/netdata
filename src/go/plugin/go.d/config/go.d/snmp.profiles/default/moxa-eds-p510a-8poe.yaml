@@ -12,6 +12,8 @@ metadata:
     fields:
       vendor:
         value: "Moxa"
+      type:
+        value: "Switch"
 
 # - MOXA-EDSP510A8POE-MIB. Moxa numbers the same objects differently for each model, so each has its own profile.
 #   https://github.com/librenms/librenms/blob/master/mibs/moxa/MOXA-EDSP510A8POE-MIB
