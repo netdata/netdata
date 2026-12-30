@@ -613,10 +613,10 @@ SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
     '`dynamic_engine_id_discovery: true` instead: Netdata then learns the engine ID of any allowed sender that uses '
     'a configured user, `engine_id_whitelist` must be left out, and `engine_id` can be.',
     'For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value. I create '
-    'that file myself, with only that one secret in it, where Netdata runs, and readable only by the `netdata` user. '
-    'Do not open it or print it. If I decline, tell me that the value will be stored in plain text in '
-    '`go.d/snmp_traps.conf` and in any backup made of it, which other users of this machine may be able to read. Then '
-    'wait for my answer before you write it.',
+    'that file myself, with only that one secret in it, where Netdata runs, and readable only by the user that '
+    'Netdata runs as: `netdata`, or my own user with Homebrew. Do not open it or print it. If I decline, tell me that '
+    'the value will be stored in plain text in `go.d/snmp_traps.conf` and in any backup made of it, which other users '
+    'of this machine may be able to read. Then wait for my answer before you write it.',
     'Check that the UDP port is free, on Linux with `ss -ulnp`. It shows which process uses a port only for your own '
     'processes, unless it runs as root. If anything other than the job I chose to change uses the port, show me and '
     'stop. If Netdata runs in a container without host networking, check that the port is published as '

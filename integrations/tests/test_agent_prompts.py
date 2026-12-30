@@ -1282,7 +1282,7 @@ class TrapPromptTest(unittest.TestCase):
         'secrets': (
             'For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value.',
             'I create that file myself, with only that one secret in it, where Netdata runs, and readable only by the '
-            '`netdata` user. Do not open it or print it.',
+            'user that Netdata runs as: `netdata`, or my own user with Homebrew. Do not open it or print it.',
             'If I decline, tell me that the value will be stored in plain text in `go.d/snmp_traps.conf` and in any '
             'backup made of it, which other users of this machine may be able to read. Then wait for my answer before '
             'you write it.',
@@ -1689,6 +1689,13 @@ class OtelPromptTest(unittest.TestCase):
                 self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
                 self.assertEqual({'127.0.0.1'}, set(re.findall(r'\b\d+\.\d+\.\d+\.\d+\b', rest)))
                 self.assertNotIn('journalctl', prompt)
+
+    def test_another_address_replaces_only_a_direct_one(self):
+        for name, prompt in self.prompts.items():
+            with self.subTest(name):
+                self.assertIn('If the application sends directly to Netdata and I gave you another address in step 2 '
+                              'or 4, use that one.', prompt)
+                self.assertNotIn('If I gave you another address', prompt)
 
     def test_guide_link_works_outside_the_repository(self):
         path = 'docs/opentelemetry/securing-the-otlp-endpoint.md'
