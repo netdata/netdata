@@ -58,7 +58,7 @@ with a clear error if it can't find one — it does not download anything on its
 To avoid the bundled download:
 
 - Install a system protobuf package: Debian/Ubuntu `libprotobuf-dev protobuf-compiler`,
-  Fedora/RHEL `protobuf-devel protobuf-compiler`.
+  Fedora/RHEL `protobuf-devel protobuf-compiler`, openSUSE `protobuf-devel`.
 - Do not pass `-DENABLE_BUNDLED_PROTOBUF=True` when configuring with `cmake`, or, if you are
   using `netdata-installer.sh`/`kickstart.sh` instead, pass `--use-system-protobuf`.
 

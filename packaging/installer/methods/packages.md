@@ -97,6 +97,10 @@ Download the public key from:
    # For RHEL/CentOS/Fedora
    sudo rpm -i netdata-repo-*.rpm
    sudo dnf install netdata
+
+   # For openSUSE
+   sudo rpm -i netdata-repo-*.rpm
+   sudo zypper install netdata
    ```
 
    :::note

@@ -171,6 +171,9 @@ Requires:
 # Install dependencies (Ubuntu/Debian)
 sudo apt-get install unixodbc-dev
 
+# Install dependencies (openSUSE)
+sudo zypper install unixODBC-devel
+
 # Build
 go build -tags cgo
 ```
