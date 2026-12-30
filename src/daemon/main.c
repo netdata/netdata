@@ -652,6 +652,7 @@ int netdata_main(int argc, char **argv) {
                             if (ml_lifecycle_unittest()) return 1;
                             if (ml_node_removal_unittest(-1)) return 1;
 #endif
+                            if (aclk_node_id_unittest()) return 1;
                             if (pluginsd_sample_times_unittest()) return 1;
                             if (pluginsd_obsolete_dimension_unittest()) return 1;
                             if (pluginsd_ipmi_unittest()) return 1;
@@ -851,6 +852,8 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return uuid_unittest();
                         }
+                        else if(strcmp(optarg, "aclknodeidtest") == 0)
+                            return unittest_run_with_rrd(aclk_node_id_unittest);
                         else if(strcmp(optarg, "pluginsd-vnodes") == 0)
                             return unittest_run_with_rrd(pluginsd_vnodes_unittest);
                         else if(strcmp(optarg, "pluginsd-sample-times") == 0)
