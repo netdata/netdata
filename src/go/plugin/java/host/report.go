@@ -18,35 +18,30 @@ const agentDelay = time.Minute
 // restarting would fill the log.
 const maxReports = 20
 
-// report logs once for each JVM of a job that it has the agent, and before that at most
-// once why not.
+// report logs what is new about the JVMs of the jobs.
 func (h *Host) report() {
 	type line struct {
 		job, text string
 		warning   bool
 	}
 	var lines []line
+	now := h.sys.Now()
 	h.mu.Lock()
 	for id, t := range h.targets {
 		reg := h.collector(t.Application)
-		if reg == nil || reg.reported[id] == protocol.Attached || t.Age < jvm.StartupAge ||
-			h.current != nil && h.current.process.ID == id {
+		if reg == nil || t.Age < jvm.StartupAge || h.current != nil && h.current.process.ID == id {
 			continue
 		}
-		a := h.assess(t)
-		if a.status != protocol.Attached && reg.reported[id] != "" {
+		text, warning := reg.event(t, h.assess(t), now)
+		if text == "" {
 			continue
 		}
-		l := line{
-			job: t.Application.JobName(),
-		}
-		l.text, l.warning = reg.event(t, a)
-		if l.text == "" {
-			continue
-		}
-		l.text = fmt.Sprintf("%s, process %d: %s", l.job, t.PID, l.text)
-		lines = append(lines, l)
-		reg.reported[id] = a.status
+		job := t.Application.JobName()
+		lines = append(lines, line{
+			job:     job,
+			text:    fmt.Sprintf("%s, process %d: %s", job, t.PID, text),
+			warning: warning,
+		})
 	}
 	h.mu.Unlock()
 	// Writing can take long, so nothing may wait for it.
@@ -61,27 +56,39 @@ func (h *Host) report() {
 	}
 }
 
-// event describes what the log should have about a JVM, or nothing for now. The caller
-// holds mu.
-func (reg *Registration) event(t *target, a assessment) (text string, warning bool) {
+// event returns what the log should have about a JVM now, or nothing. It tells once that
+// the JVM has the agent. Before that, it tells at most once why not, and once that the
+// monitoring has ended. The caller holds mu.
+func (reg *Registration) event(t *target, a assessment, now time.Time) (text string, warning bool) {
 	const ended = "monitoring has ended, because the application has restarted without the agent. "
+	before := reg.reported[t.ID]
+	if a.status == protocol.Attached || before == protocol.Attached {
+		reg.succeeds(t, now)
+	}
+	if before == protocol.Attached {
+		return "", false
+	}
 	switch a.status {
 	case protocol.Attached:
-		reg.succeeds(t.StartTime)
+		text = "the application has the agent"
 		if tried := reg.tried[t.ID].Status; tried == protocol.Attached || tried == protocol.Unknown {
-			return "Netdata has loaded the agent", false
+			text = "Netdata has loaded the agent"
 		}
-		return "the application has the agent", false
 	case protocol.Blocked, protocol.Unknown, statusUnsupported:
-		if reg.succeeds(t.StartTime) {
-			return ended + a.detail, true
+		warning = true
+		if reg.succeeds(t, now) {
+			text = ended + a.detail
+		} else if before == "" {
+			text = a.detail
 		}
-		return a.detail, true
 	case statusNoOption, statusRestart, statusDeferred:
-		if t.Age >= agentDelay && reg.succeeds(t.StartTime) {
+		if t.Age >= agentDelay && reg.succeeds(t, now) {
 			// The instructions have several lines.
-			return ended + "The table Java applications in Netdata shows what to do.", true
+			text, warning = ended+"The table Java applications in Netdata shows what to do.", true
 		}
 	}
-	return "", false
+	if text != "" {
+		reg.reported[t.ID] = a.status
+	}
+	return text, warning
 }

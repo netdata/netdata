@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,8 @@ import (
 
 func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 	f, h := newHost(t)
+	now := time.Now()
+	h.sys.Now = func() time.Time { return now }
 	f.Load(f.JVM.ID)
 	reg := enroll(h, checkout, LoadRuntime)
 	h.refresh(t.Context())
@@ -34,6 +37,7 @@ func TestMissingJVMKeepsAdmissionUntilExit(t *testing.T) {
 		marked:  true,
 		missing: true,
 		label:   serviceLabel(f.JVM),
+		listed:  now,
 	}, h.targets[f.JVM.ID])
 	assert.True(t, reg.ingress.Admitted(fakehost.Instance))
 
@@ -85,7 +89,7 @@ func TestRefreshKeepsJVMsAdoptedMeanwhile(t *testing.T) {
 				require.Equal(t, []string{statusWaitingForData}, statuses(applications(t, h)), "no wait for the next list")
 			}
 
-			h.commit(targets, nil)
+			h.commit(targets, nil, nil)
 			require.True(t, reg.ingress.Admitted(fakehost.Instance))
 
 			// The next list knows it, or it has exited.

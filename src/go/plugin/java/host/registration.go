@@ -70,13 +70,18 @@ type Registration struct {
 
 type lostJVM struct {
 	start uint64
-	// noticed is when the list has missed it first.
+	// noticed is when a list has missed it first.
 	noticed time.Time
 }
 
 // replacementTime is how long a restart of one instance can take while others run. After
 // that, the instance was removed. It is the time that the discovery waits, too.
 const replacementTime = 10 * time.Minute
+
+// neighborDelay is how long the log waits for a JVM that starts after the exit of another
+// one, before it takes one that already ran at that time for the replacement. It is longer
+// than agentDelay and the time between two lists.
+const neighborDelay = 3 * time.Minute
 
 func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -272,14 +277,37 @@ func (reg *Registration) forgetRemoved(now time.Time) {
 }
 
 // succeeds reports whether a JVM continues for one that had the agent and has exited.
-// It returns true once for each of those. The caller holds mu.
-func (reg *Registration) succeeds(start uint64) bool {
-	i := slices.IndexFunc(reg.lost, func(lost lostJVM) bool { return lost.start < start })
-	if i < 0 {
+// Each JVM does so for one other at most. The caller holds mu.
+func (reg *Registration) succeeds(t *target, now time.Time) bool {
+	if t.successor {
 		return false
 	}
-	reg.lost = slices.Delete(reg.lost, i, i+1)
+	last := -1
+	for i, lost := range reg.lost {
+		// An older one can still have another successor, which started before this one.
+		if lost.precedes(t, now) && (last < 0 || lost.start > reg.lost[last].start) {
+			last = i
+		}
+	}
+	if last < 0 {
+		return false
+	}
+	reg.lost = slices.Delete(reg.lost, last, last+1)
+	t.successor = true
 	return true
+}
+
+// precedes reports whether t can have replaced this JVM. In a deployment without a
+// pause, both run for a while. An instance that has been there for long is only a neighbor.
+func (lost lostJVM) precedes(t *target, now time.Time) bool {
+	if t.StartTime <= lost.start {
+		return false
+	}
+	if !t.listed.Before(lost.noticed) {
+		return true
+	}
+	started := now.Add(-t.Age)
+	return lost.noticed.Sub(started) < replacementTime && now.Sub(lost.noticed) >= neighborDelay
 }
 
 // revoke refuses further exports of a JVM. The caller holds mu.

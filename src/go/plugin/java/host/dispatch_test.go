@@ -3,7 +3,11 @@
 package host
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -231,24 +235,15 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 // Nobody looks at the table after a restart, so the log tells that the monitoring has ended.
 func TestLogOfARestartWithoutTheAgent(t *testing.T) {
 	const ended = "monitoring has ended, because the application has restarted without the agent. "
-	exit := func(f *fakehost.Host, h *Host) {
-		f.Proc.Remove(f.JVM.PID)
-		h.refresh(t.Context())
-	}
 	for name, test := range map[string]struct {
 		load Load
 		// age is the one of the JVM that comes next.
 		age    time.Duration
 		change func(f *fakehost.Host, next jvm.Process)
-		// before runs before the JVM with the agent has exited.
-		before bool
 		want   string
 	}{
 		"without the option": {
 			load: LoadStartup, age: agentDelay, want: ended + "The table Java applications in Netdata shows what to do.",
-		},
-		"before the other one has exited": {
-			load: LoadStartup, age: agentDelay, before: true, want: ended + "The table Java applications in Netdata shows what to do.",
 		},
 		"the agent can still come": {load: LoadStartup, age: agentDelay - time.Second},
 		"with the option": {
@@ -281,9 +276,8 @@ func TestLogOfARestartWithoutTheAgent(t *testing.T) {
 			enroll(h, checkout, test.load)
 			h.refresh(t.Context())
 			require.Equal(t, 1, log.count("process "), "%s", log)
-			if !test.before {
-				exit(f, h)
-			}
+			f.Proc.Remove(f.JVM.PID)
+			h.refresh(t.Context())
 			f.Proc.SetAge(test.age + 10*time.Millisecond) // It starts one tick later.
 			next := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 			next.StartTime++
@@ -296,10 +290,6 @@ func TestLogOfARestartWithoutTheAgent(t *testing.T) {
 				if test.load == LoadStartup {
 					runChecks(t, h)
 				}
-			}
-			if test.before {
-				require.Equal(t, 1, log.count("process "), "nothing has ended: %s", log)
-				exit(f, h)
 			}
 			lines := 1
 			if test.want != "" {
@@ -390,6 +380,207 @@ func TestLogAfterTheRemovalOfAnInstance(t *testing.T) {
 	}
 }
 
+// Several instances of an application can run at the same time, during a deployment or
+// always. The log must name the one that has replaced a monitored one, and no other.
+func TestLogOfInstancesThatRunAtTheSameTime(t *testing.T) {
+	const (
+		agent    = "netdata-agent"
+		refused  = "netdata-stack"
+		noOption = ""
+	)
+	for name, test := range map[string]struct {
+		run func(d *deployment)
+		// want is the instance that continues without the agent, or 0.
+		want int
+		// lines is how many the log has.
+		lines int
+	}{
+		"replaced by a refused one that started before": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.exit(1)
+			},
+			want: 2, lines: 3,
+		},
+		"replaced by one without the option that started before": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, noOption)
+				d.wait(2 * time.Minute)
+				d.exit(1)
+			},
+			want: 2, lines: 2,
+		},
+		"another one after a deployment": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, agent)
+				d.wait(time.Minute)
+				d.exit(1)
+				d.wait(5 * time.Minute)
+				d.start(3, refused)
+			},
+			lines: 3,
+		},
+		"restart beside an old one without the option": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, noOption)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(3, agent)
+			},
+			lines: 2,
+		},
+		"removed beside an old one without the option": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, noOption)
+				d.wait(time.Hour)
+				d.exit(1)
+			},
+			lines: 1,
+		},
+		"restart beside a new refused one": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.exit(1)
+				d.start(3, agent)
+			},
+			lines: 3,
+		},
+		"restart without the agent beside a monitored one": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, agent)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(3, refused)
+			},
+			want: 3, lines: 3,
+		},
+		"two replaced at the same time": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, noOption)
+				d.wait(20 * time.Second)
+				d.start(3, agent)
+				d.wait(20 * time.Second)
+				d.exit(1)
+				d.exit(3)
+				d.start(4, agent)
+			},
+			want: 2, lines: 4,
+		},
+		"two restarts": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(2, agent)
+				d.wait(20 * time.Second)
+				d.exit(2)
+				d.start(3, refused)
+				d.wait(time.Minute)
+				d.exit(3)
+				d.start(4, refused)
+			},
+			want: 3, lines: 4,
+		},
+		"running, but not in one list": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.hide(1, true)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.hide(1, false)
+			},
+			lines: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			f.Proc.Remove(f.JVM.PID)
+			begin := time.Now()
+			d := &deployment{t: t, f: f, h: h, begin: begin, now: begin}
+			h.sys.Now = func() time.Time { return d.now }
+			log := recordLog(h)
+			enroll(h, checkout, LoadStartup)
+			test.run(d)
+			d.wait(15 * time.Minute)
+			var want int
+			if test.want != 0 {
+				want = 1
+				require.Equal(t, 1, log.count(fmt.Sprintf("process %d: monitoring has ended", fakeproc.PID+test.want)), "%s", log)
+			}
+			require.Equal(t, want, log.count("monitoring has ended"), "%s", log)
+			require.Equal(t, test.lines, log.count("process "), "%s", log)
+		})
+	}
+}
+
+// deployment starts and ends the instances of one application on its own clock.
+type deployment struct {
+	t          *testing.T
+	f          *fakehost.Host
+	h          *Host
+	begin, now time.Time
+}
+
+func (d *deployment) start(instance int, thread string) {
+	d.t.Helper()
+	p := fakeproc.JVM(fakeproc.PID+instance, fakehost.Account, fakehost.JAR)
+	p.StartTime += uint64(d.now.Sub(d.begin)/(10*time.Millisecond)) + uint64(instance)
+	d.f.Proc.Add(p)
+	if thread != "" {
+		d.f.Proc.StartThread(p.PID, thread)
+	}
+	d.list()
+}
+
+func (d *deployment) exit(instance int) {
+	d.t.Helper()
+	d.f.Proc.Remove(fakeproc.PID + instance)
+	d.list()
+}
+
+// hide makes the list miss a running instance, or find it again.
+func (d *deployment) hide(instance int, hidden bool) {
+	d.t.Helper()
+	from := filepath.Join(d.f.Proc.Dir, strconv.Itoa(fakeproc.PID+instance), "cgroup")
+	to := from + ".hidden"
+	if !hidden {
+		from, to = to, from
+	}
+	require.NoError(d.t, os.Rename(from, to))
+	d.list()
+}
+
+func (d *deployment) wait(duration time.Duration) {
+	d.t.Helper()
+	for end := d.now.Add(duration); d.now.Before(end); {
+		d.now = d.now.Add(min(20*time.Second, end.Sub(d.now)))
+		d.list()
+	}
+}
+
+func (d *deployment) list() {
+	d.t.Helper()
+	d.f.Proc.SetAge(d.now.Sub(d.begin))
+	d.h.refresh(d.t.Context())
+	runChecks(d.t, d.h)
+}
+
 func runChecks(t *testing.T, h *Host) {
 	t.Helper()
 	for next := h.dispatch(); next != nil; next = h.dispatch() {
@@ -407,7 +598,7 @@ func TestLogOfARestartLoop(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, h := newHost(t)
 			log := recordLog(h)
-			enroll(h, checkout, LoadStartup)
+			reg := enroll(h, checkout, LoadStartup)
 			last := f.JVM.PID
 			for i := range 3 * maxReports {
 				f.Proc.Remove(last)
@@ -418,6 +609,7 @@ func TestLogOfARestartLoop(t *testing.T) {
 				h.refresh(t.Context())
 			}
 			require.Equal(t, maxReports, log.count("process "), "%s", log)
+			require.Len(t, reg.reported, 1, "only the running one")
 		})
 	}
 }

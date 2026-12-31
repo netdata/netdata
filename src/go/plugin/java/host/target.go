@@ -4,6 +4,7 @@ package host
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
@@ -22,6 +23,10 @@ type target struct {
 	label string
 	// option is not read for a JVM that has started with the agent.
 	option option
+	// listed is when a list had it first.
+	listed time.Time
+	// successor is set when it has replaced another JVM, see succeeds.
+	successor bool
 }
 
 // assessment combines the facts about a JVM with the job of its application. The
