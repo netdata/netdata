@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,7 +47,6 @@ func TestSessionSampler_Read(t *testing.T) {
 		waitType: "CXCONSUMER",
 		waitMs:   100,
 	}.values()
-	start, connection, task := parallel[3], parallel[21], parallel[22]
 	sessions := func(ids ...int) [][]driver.Value {
 		var out [][]driver.Value
 		for _, id := range ids {
@@ -56,24 +56,23 @@ func TestSessionSampler_Read(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		lockWaits, parallelLockWaits int
-		waits                        *sqlmock.Rows // of the statement that looks at tasks, nil when none must
-		requests, sessions           [][]driver.Value
+		sessionFixture
 		// want has a line for each row: ID, role, head, blocker, root, blocked sessions, longest wait.
 		want    []string
 		blocked int
 	}{
 		"nothing runs": {},
 		"an idle session blocks a chain": {
-			lockWaits: 3,
-			requests: [][]driver.Value{
-				waiter(51, 50, 9000),
-				waiter(52, 51, 12000),
-				waiter(53, 50, 1000),
-				running(54, 5),
-				running(55, 60),
+			sessionFixture: sessionFixture{
+				requests: [][]driver.Value{
+					waiter(51, 50, 9000),
+					waiter(52, 51, 12000),
+					waiter(53, 50, 1000),
+					running(54, 5),
+					running(55, 60),
+				},
+				sessions: sessions(50, 51, 52, 53, 54, 55),
 			},
-			sessions: sessions(50, 51, 52, 53, 54, 55),
 			want: []string{
 				"50 root blocker|session|||3|12s",
 				"51 blocked and blocking||50|50|1|0s",
@@ -85,14 +84,15 @@ func TestSessionSampler_Read(t *testing.T) {
 			blocked: 3,
 		},
 		"blockers without a session": {
-			lockWaits: 4,
-			requests: [][]driver.Value{
-				waiter(51, -2, 100),
-				waiter(52, 51, 200),
-				waiter(53, -3, 300),
-				waiter(54, -4, 400),
+			sessionFixture: sessionFixture{
+				requests: [][]driver.Value{
+					waiter(51, -2, 100),
+					waiter(52, 51, 200),
+					waiter(53, -3, 300),
+					waiter(54, -4, 400),
+				},
+				sessions: sessions(51, 52, 53, 54),
 			},
-			sessions: sessions(51, 52, 53, 54),
 			want: []string{
 				"51 blocked and blocking|distributed transaction|orphaned distributed transaction (-2)||2|200ms",
 				"54 blocked|latch in transition|latch owner in transition (-4)||1|400ms",
@@ -102,16 +102,18 @@ func TestSessionSampler_Read(t *testing.T) {
 			blocked: 4,
 		},
 		"a blocker that ended between two reads": {
-			lockWaits: 1,
-			requests:  [][]driver.Value{waiter(51, 50, 100)},
-			sessions:  sessions(51),
-			want:      []string{"51 blocked|unknown session|50||1|100ms"},
-			blocked:   1,
+			sessionFixture: sessionFixture{
+				requests: [][]driver.Value{waiter(51, 50, 100)},
+				sessions: sessions(51),
+			},
+			want:    []string{"51 blocked|unknown session|50||1|100ms"},
+			blocked: 1,
 		},
 		"sessions that wait for each other": {
-			lockWaits: 3,
-			requests:  [][]driver.Value{waiter(51, 52, 100), waiter(52, 51, 200), waiter(53, 52, 300)},
-			sessions:  sessions(51, 52, 53),
+			sessionFixture: sessionFixture{
+				requests: [][]driver.Value{waiter(51, 52, 100), waiter(52, 51, 200), waiter(53, 52, 300)},
+				sessions: sessions(51, 52, 53),
+			},
 			want: []string{
 				"51 blocked and blocking|circle|52||3|300ms",
 				"52 blocked and blocking||51||1|0s",
@@ -120,13 +122,13 @@ func TestSessionSampler_Read(t *testing.T) {
 			blocked: 3,
 		},
 		"the workers of a parallel query wait": {
-			lockWaits:         maxLockWaitsToName,
-			parallelLockWaits: 2,
-			waits: rowsOf(10, [][]driver.Value{
-				{70, 0, 50, "LCK_M_S", 4000, "RID: 1", start, connection, task, localAgo(time.Hour)},
-			}),
-			requests: [][]driver.Value{parallel},
-			sessions: sessions(50, 70),
+			sessionFixture: sessionFixture{
+				workers:        []fixtureWorker{{"a", 70, 0, "LCK_M_S", 4000}},
+				otherLockWaits: maxLockWaitsToName - 1,
+				waits:          [][]driver.Value{{[]byte("a"), 70, 50, "LCK_M_S", 4000, "RID: 1"}},
+				requests:       [][]driver.Value{parallel},
+				sessions:       sessions(50, 70),
+			},
 			want: []string{
 				"50 root blocker|session|||1|4s",
 				"70 blocked||50|50|0|0s",
@@ -134,13 +136,15 @@ func TestSessionSampler_Read(t *testing.T) {
 			blocked: 1,
 		},
 		"too many waits to name the blocker of a parallel query": {
-			lockWaits:         maxLockWaitsToName + 1,
-			parallelLockWaits: 2,
-			waits: rowsOf(7, [][]driver.Value{
-				{70, 0, "LCK_M_S", 4000, start, connection, task},
-			}),
-			requests: [][]driver.Value{parallel, waiter(51, 50, 100)},
-			sessions: sessions(50, 51, 70),
+			sessionFixture: sessionFixture{
+				workers: []fixtureWorker{
+					{"a", 70, 0, "LCK_M_X", 3000},
+					{"b", 70, 0, "LCK_M_S", 4000},
+				},
+				otherLockWaits: maxLockWaitsToName - 1,
+				requests:       [][]driver.Value{parallel, waiter(51, 50, 100)},
+				sessions:       sessions(50, 51, 70),
+			},
 			want: []string{
 				"50 root blocker|session|||1|100ms",
 				"70 blocked|unknown session|unknown session||1|4s",
@@ -152,15 +156,10 @@ func TestSessionSampler_Read(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, mock, connections := newCountedPool(t)
-			expectSampledServer(mock, test.lockWaits, test.parallelLockWaits)
-			if test.waits != nil {
-				mock.ExpectQuery("dm_os_").WillReturnRows(test.waits)
-			}
-			mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, test.requests))
-			mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, nil))
+			expectSampledServer(mock, localAgo(time.Hour))
+			test.expect(mock)
 			if len(test.requests) > 0 {
-				mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, test.sessions))
-				expectSampledDetails(mock)
+				expectSessionDetails(mock)
 			}
 
 			sample, got, err := NewSessionSampler(db).Read(t.Context())
@@ -231,9 +230,7 @@ func TestSessionSampler_SameBlocker(t *testing.T) {
 		if u.restarted {
 			started = started.Add(time.Hour)
 		}
-		mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(9, [][]driver.Value{
-			{serverNow.UTC(), `HOST\SQL`, started, "16.0.1.1", 3, 20, 1, 0, 0},
-		}))
+		expectSampledServer(mock, started)
 		waiter := fixtureRequest{
 			id:      51,
 			status:  "suspended",
@@ -242,17 +239,14 @@ func TestSessionSampler_SameBlocker(t *testing.T) {
 		if u.blocks {
 			waiter.blockedBy, waiter.waitType, waiter.waitMs = 50, "LCK_M_X", 1000
 		}
-		request, blocker := waiter.values(), fixtureSession(50, true, "app50", 1)
-		request[24], blocker[6], blocker[13] = u.login, u.login, u.login
-		mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, [][]driver.Value{request}))
-		mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, [][]driver.Value{
-			{50, serverNow.Add(-time.Hour), u.login, u.transaction},
-		}))
-		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, [][]driver.Value{
-			blocker,
-			fixtureSession(51, true, "app51", 1),
-		}))
-		expectSampledDetails(mock)
+		blocker := fixtureSession(50, true, "app50", 1)
+		blocker[13] = u.login
+		sessionFixture{
+			requests:     [][]driver.Value{waiter.values()},
+			transactions: [][]driver.Value{{50, serverNow.Add(-time.Hour), u.transaction}},
+			sessions:     [][]driver.Value{blocker, fixtureSession(51, true, "app51", 1)},
+		}.expect(mock)
+		expectSessionDetails(mock)
 
 		_, sessions, err := sampler.Read(t.Context())
 		require.NoError(t, err)
@@ -275,57 +269,63 @@ func TestSessionSampler_WorkerActivity(t *testing.T) {
 		waitType: "CXCONSUMER",
 		waitMs:   100,
 	}.values()
-	start, connection, task := parallel[3], parallel[21], parallel[22]
-	workers := func(waitType string, count int) []driver.Value {
-		return []driver.Value{70, 0, start, connection, task, waitType, count}
+	workers := func(waitType string, count int) []fixtureWorker {
+		out := make([]fixtureWorker, count)
+		for i := range out {
+			out[i] = fixtureWorker{fmt.Sprint(waitType, i), 70, 0, waitType, 1000}
+		}
+		return out
 	}
 	tests := map[string]struct {
-		workers [][]driver.Value // nil when there are none, and the sampler must not ask for them
+		workers []fixtureWorker
+		waits   [][]driver.Value
 		want    string
 	}{
 		"no workers": {},
 		"the workers read from disk": {
-			workers: [][]driver.Value{workers("CXPACKET", 5), workers("PAGEIOLATCH_SH", 3)},
+			workers: slices.Concat(workers("CXPACKET", 5), workers("PAGEIOLATCH_SH", 3)),
 			want:    "PAGEIOLATCH_SH",
 		},
 		"the workers use the CPU": {
-			workers: [][]driver.Value{workers("CXPACKET", 4), workers("", 4)},
+			workers: slices.Concat(workers("CXPACKET", 4), workers("", 4)),
 			want:    "CPU",
 		},
 		"one of the workers uses the CPU": {
-			workers: [][]driver.Value{workers("PAGEIOLATCH_SH", 7), workers("", 1)},
+			workers: slices.Concat(workers("PAGEIOLATCH_SH", 7), workers("", 1)),
 			want:    "CPU",
 		},
 		"a worker waits for a lock": {
-			workers: [][]driver.Value{workers("PAGEIOLATCH_SH", 7), workers("LCK_M_S", 1)},
+			workers: slices.Concat(workers("PAGEIOLATCH_SH", 7), workers("LCK_M_S", 1)),
+			waits:   [][]driver.Value{},
 			want:    "LCK_M_S",
 		},
 		"several waits of one kind": {
-			workers: [][]driver.Value{
-				workers("IO_COMPLETION", 1), workers("ASYNC_IO_COMPLETION", 3), workers("BACKUPIO", 2),
-			},
+			workers: slices.Concat(
+				workers("IO_COMPLETION", 1),
+				workers("ASYNC_IO_COMPLETION", 3),
+				workers("BACKUPIO", 2),
+			),
 			want: "ASYNC_IO_COMPLETION",
 		},
 		"the workers wait for each other": {
-			workers: [][]driver.Value{workers("CXPACKET", 8)},
+			workers: slices.Concat(workers("CXPACKET", 8)),
 			want:    "CXPACKET",
 		},
-		"workers of the previous request of the session": {
-			workers: [][]driver.Value{{70, 0, localAgo(time.Hour), connection, task, "PAGEIOLATCH_SH", 8}},
+		"workers of another request of the session": {
+			workers: []fixtureWorker{{"a", 70, 1, "PAGEIOLATCH_SH", 8}},
 		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			db, mock := newMockDB(t)
-			expectSampledWorkers(mock, 0, 0, len(test.workers))
-			if test.workers != nil {
-				mock.ExpectQuery("AS workers").WillReturnRows(rowsOf(7, test.workers))
-			}
-			mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, [][]driver.Value{parallel}))
-			mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, nil))
-			mock.ExpectQuery("dm_exec_sessions").
-				WillReturnRows(rowsOf(15, [][]driver.Value{fixtureSession(70, true, "report", 0)}))
-			expectSampledDetails(mock)
+			expectSampledServer(mock, localAgo(time.Hour))
+			sessionFixture{
+				requests: [][]driver.Value{parallel},
+				workers:  test.workers,
+				waits:    test.waits,
+				sessions: [][]driver.Value{fixtureSession(70, true, "report", 0)},
+			}.expect(mock)
+			expectSessionDetails(mock)
 
 			_, got, err := NewSessionSampler(db).Read(t.Context())
 			require.NoError(t, err)
@@ -354,17 +354,12 @@ func TestSessionSampler_ReadLimit(t *testing.T) {
 		}.values())
 		sessions = append(sessions, fixtureSession(id+1, true, "waiter", 0))
 	}
-	expectSampledServer(mock, waiters, 0)
-	mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, requests))
-	mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, nil))
-	mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, sessions))
-	for range waiters / sessionIDBatch {
-		mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, nil))
-	}
-	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
-	for range maxSampleSessions / sessionIDBatch {
-		mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
-	}
+	expectSampledServer(mock, localAgo(time.Hour))
+	sessionFixture{
+		requests: requests,
+		sessions: sessions,
+	}.expect(mock)
+	expectSessionDetails(mock)
 
 	sample, got, err := NewSessionSampler(db).Read(t.Context())
 	require.NoError(t, err)
@@ -407,16 +402,9 @@ func TestReadFailure(t *testing.T) {
 	}
 }
 
-func expectSampledServer(mock sqlmock.Sqlmock, lockWaits, parallelLockWaits int) {
-	expectSampledWorkers(mock, lockWaits, parallelLockWaits, 0)
-}
-
-func expectSampledWorkers(mock sqlmock.Sqlmock, lockWaits, parallelLockWaits, workers int) {
-	mock.ExpectQuery("dm_os_sys_info").WillReturnRows(rowsOf(9, [][]driver.Value{
-		{
-			serverNow.UTC(), `HOST\SQL`, localAgo(time.Hour), "16.0.1.1", 3, 20,
-			lockWaits, parallelLockWaits, workers,
-		},
+func expectSampledServer(mock sqlmock.Sqlmock, started time.Time) {
+	mock.ExpectQuery("SYSUTCDATETIME").WillReturnRows(rowsOf(6, [][]driver.Value{
+		{serverNow.UTC(), `HOST\SQL`, started, "16.0.1.1", 3, 20},
 	}))
 }
 
@@ -453,9 +441,9 @@ func (c *countingConnector) Connect(context.Context) (driver.Conn, error) {
 	return c.driver.Open(c.dsn)
 }
 
-func expectSampledDetails(mock sqlmock.Sqlmock) {
+func expectSessionDetails(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery("sys.databases").WillReturnRows(rowsOf(2, nil))
-	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(6, nil))
+	mock.ExpectQuery("dm_exec_connections").WillReturnRows(rowsOf(4, nil), rowsOf(5, nil))
 }
 
 // Compare the cost of building samples before the row limit in a blocking

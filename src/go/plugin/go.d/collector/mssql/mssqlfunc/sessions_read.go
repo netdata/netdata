@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"iter"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,10 +21,16 @@ import (
 
 // sessionReader reads what the sessions of a server do now. The reads are small and joined
 // here, milliseconds apart: one statement over the same views loses links of a blocking chain.
-// Sessions and connections are looked up by ID, so idle connections do not slow the reads.
+//
+// A statement that joins with a hash, sorts or groups needs a memory grant, which grows with the number of connections.
+// When SQL Server is short of memory for queries, it waits for the grant behind the queries that it should show. So the
+// statements only list rows.
 type sessionReader struct {
 	db     Queryer
 	server ServerInfo
+	// maxLockWaits is the highest number of tasks waiting for a lock with which the blockers of parallel queries are
+	// looked up. Zero means no limit.
+	maxLockWaits int
 }
 
 // DMV datetimes carry no offset. Convert display values on the server, keeping
@@ -48,13 +56,8 @@ func buildSessionQueries(declareZone, format string) sessionQueries {
 	const lastActivity = "CASE WHEN s.status = N'sleeping' THEN s.last_request_end_time ELSE s.last_request_start_time END"
 	return sessionQueries{
 		requests:     declareZone + fmt.Sprintf(querySessionRequests, timestamp("r.start_time")),
-		transactions: declareZone + fmt.Sprintf(querySessionTransactions, timestamp("MIN(a.transaction_begin_time)")),
-		info: declareZone + fmt.Sprintf(
-			querySessionInfo,
-			timestamp("s.login_time"),
-			timestamp(lastActivity),
-			sessionIDSlots,
-		),
+		transactions: declareZone + fmt.Sprintf(querySessionTransactions, timestamp("a.transaction_begin_time")),
+		info:         declareZone + fmt.Sprintf(querySessionInfo, timestamp("s.login_time"), timestamp(lastActivity)),
 		eventSession: declareZone + fmt.Sprintf(
 			queryEventSession,
 			timestamp("i.sqlserver_start_time"),
@@ -70,29 +73,18 @@ func (s ServerInfo) sessionQueries() sessionQueries {
 	return fixedOffsetSessionQueries
 }
 
-// readSessions returns every user request, every session that blocks or is blocked, and every
-// idle user session that holds an open transaction, ordered by session and request.
-func (r sessionReader) readSessions(ctx context.Context) ([]*sessionRow, error) {
-	// Even when the coordinator names no blocker, a parallel worker may be waiting.
-	// Read these first. Unlike requests, this DMV fails on a missing server state grant.
-	waits, err := r.readBlockedTasks(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading waiting tasks: %w", err)
-	}
-	return r.readSessionRows(ctx, waits, nil, true)
-}
-
-// readSessionRows returns the sessions of readSessions for the waits of tasks and the activities of workers that were
-// read before. Idle sessions that only hold an open transaction are optional.
-func (r sessionReader) readSessionRows(
-	ctx context.Context,
-	waits map[requestKey][]observedBlocker,
-	workers map[requestKey]string,
-	idleTransactions bool,
-) ([]*sessionRow, error) {
-	requests, err := r.readRequests(ctx)
+// readSessions returns every user request and every session that blocks or is blocked, ordered by session and request.
+// Idle user sessions that hold an open transaction and block nobody are optional.
+func (r sessionReader) readSessions(ctx context.Context, idleTransactions bool) ([]*sessionRow, error) {
+	// This read has the login times first, and readSessionInfo comes last. What the reads in between return about a
+	// session is about the same login when both have the same time. SQL Server uses the numbers of sessions again.
+	read, err := r.readRequests(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading requests: %w", err)
+	}
+	waits, err := r.readWaits(ctx, read)
+	if err != nil {
+		return nil, err
 	}
 	transactions, err := r.readTransactions(ctx)
 	if err != nil {
@@ -103,40 +95,41 @@ func (r sessionReader) readSessionRows(
 	if idleTransactions {
 		ids = slices.Collect(maps.Keys(transactions))
 	}
-	for _, req := range requests {
-		ids = append(ids, req.sessionID)
-		if req.reported.sessionID > 0 {
-			ids = append(ids, req.reported.sessionID)
-		}
-		for _, b := range waits[req.key] {
-			if b.sessionID > 0 {
-				ids = append(ids, b.sessionID)
-			}
+	for _, req := range read.requests {
+		ids = append(ids, req.sessionID, req.reported)
+		for _, b := range waits[req.key].blockers {
+			ids = append(ids, b.sessionID)
 		}
 	}
 	sessions, err := r.readSessionInfo(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("reading sessions: %w", err)
 	}
+	// Compare the raw local times for equality, never order them across a clock change.
+	replaced := make(map[int]bool)
+	for id, session := range sessions {
+		if login, ok := read.logins[id]; !ok || !session.loginLocal.Equal(login) {
+			replaced[id] = true
+			delete(sessions, id)
+		}
+	}
 
-	// Reject observations from a previous login before a waiter can promote an unrelated
-	// session to a blocker. Compare the raw local times for equality, never order them
-	// across a clock change.
 	var rows []*sessionRow
 	blocking := make(map[int]bool)
 	hasRequest := make(map[int]bool)
-	for _, req := range requests {
+	for _, req := range read.requests {
 		session := sessions[req.sessionID]
-		if session == nil || !session.loginLocal.Equal(req.loginLocal) {
+		if session == nil {
 			continue
 		}
-		row := &req.sessionRow
+		row, waits := &req.sessionRow, waits[req.key]
 		row.session = session
-		row.blockers = orderBlockers(row.sessionID, req.reported, waits[req.key], sessions)
+		row.blockers = orderBlockers(row.sessionID, sessionBlocker{req.reported, row.wait}, waits.blockers, replaced)
+		row.moreBlockers = waits.moreBlockers
 		if len(row.blockers) > 0 {
 			row.wait = row.blockers[0].wait
 		}
-		row.workers = workers[req.key]
+		row.workers = waits.workers
 		for _, b := range row.blockers {
 			if b.sessionID > 0 {
 				blocking[b.sessionID] = true
@@ -149,9 +142,9 @@ func (r sessionReader) readSessionRows(
 		if hasRequest[id] {
 			continue
 		}
-		txn, ok := transactions[id]
+		_, open := transactions[id]
 		idleTransaction := idleTransactions && session.userProcess && session.sleeping() &&
-			session.openTransactions > 0 && ok && txn.loginLocal.Equal(session.loginLocal)
+			session.openTransactions > 0 && open
 		if blocking[id] || idleTransaction {
 			rows = append(rows, session.rowWithoutRequest(id))
 		}
@@ -160,137 +153,113 @@ func (r sessionReader) readSessionRows(
 		return !row.session.userProcess && !blocking[row.sessionID] && len(row.blockers) == 0
 	})
 	for _, row := range rows {
-		if txn, ok := transactions[row.sessionID]; ok && txn.loginLocal.Equal(row.session.loginLocal) {
-			row.transactionStart, row.transactionID = txn.start.Time, txn.id
+		if txn, ok := transactions[row.sessionID]; ok {
+			row.transactionStart, row.transactionID = txn.start, txn.id
 		}
 	}
 	slices.SortFunc(rows, compareSessionRows)
 	return rows, nil
 }
 
-// Requests on a non-MARS connection reuse request ID 0. Match the coordinator at both
-// observations, including its task address for requests starting in the same datetime tick.
+// requestKey identifies a request. Requests on a non-MARS connection all have the ID 0. The task address tells apart
+// two that started in the same tick of a datetime.
 type requestKey struct {
-	sessionID, requestID int
-	start                time.Time
-	connection, task     string
+	requestID
+	start            time.Time
+	connection, task string
 }
 
-type observedBlocker struct {
-	sessionBlocker
-	loginLocal sql.NullTime // null for a negative blocker or one that disappeared
-}
-
-type requestSample struct {
+type readRequest struct {
 	sessionRow
-	key        requestKey
-	loginLocal time.Time
-	reported   observedBlocker
+	key      requestKey
+	reported int // blocker ID
 }
 
-// A worker's task address differs from its coordinator's. Resolve the worker's request
-// first. A task that has already gone cannot safely be assumed to belong to request 0.
-// Build the hash tables from the narrow rows. Hashing or sorting the wide wait
-// descriptions instead can put the memory grant over the small-query threshold.
-const querySessionBlockedTasks = `
-SELECT w.session_id, t.request_id, w.blocking_session_id, w.wait_type,
-  w.wait_duration_ms, w.resource_description, r.start_time, r.connection_id, r.task_address, b.login_time
-FROM sys.dm_exec_sessions AS b
-RIGHT HASH JOIN (
-  sys.dm_exec_requests AS r
-  INNER HASH JOIN sys.dm_os_tasks AS t ON r.session_id = t.session_id AND r.request_id = t.request_id
-  INNER HASH JOIN sys.dm_os_waiting_tasks AS w ON t.task_address = w.waiting_task_address AND t.session_id = w.session_id
-) ON b.session_id = w.blocking_session_id
-WHERE w.blocking_session_id IS NOT NULL AND w.blocking_session_id <> w.session_id;
-`
-
-func (r sessionReader) readBlockedTasks(ctx context.Context) (map[requestKey][]observedBlocker, error) {
-	waits := make(map[requestKey][]observedBlocker)
-	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
-		var key requestKey
-		var blocker observedBlocker
-		var connection, task []byte
-		var waitType, resource sql.NullString
-		var waitMs sql.NullInt64
-		if err := rows.Scan(&key.sessionID, &key.requestID, &blocker.sessionID, &waitType, &waitMs, &resource,
-			&key.start, &connection, &task, &blocker.loginLocal); err != nil {
-			return err
-		}
-		blocker.wait = sessionWait{
-			waitType: waitType.String,
-			time:     milliseconds(waitMs.Int64),
-			resource: resource.String,
-		}
-		key.connection, key.task = string(connection), string(task)
-		waits[key] = append(waits[key], blocker)
-		return nil
-	}, querySessionBlockedTasks)
-	return waits, err
+// requestsRead is what one batch reads.
+type requestsRead struct {
+	logins   map[int]time.Time // local, without a time zone
+	requests []*readRequest
+	parallel parallelQueries
 }
 
-// The login times identify each end of the edge across the separate DMV reads.
+// Without the server state grant the first two views show only the own session, and the others fail.
 const querySessionRequests = `
+SET NOCOUNT ON;
+SELECT s.session_id, s.login_time
+FROM sys.dm_exec_sessions AS s;
+
 SELECT %s,
   r.session_id, r.request_id, r.start_time, r.status, r.command, r.sql_handle,
   r.statement_start_offset, r.statement_end_offset, r.database_id, r.blocking_session_id,
   r.wait_type, r.wait_time, r.wait_resource, r.open_transaction_count, r.cpu_time,
   r.logical_reads, r.writes, r.transaction_isolation_level,
-  CONVERT(varchar(18), r.query_hash, 1), r.total_elapsed_time, r.connection_id, r.task_address,
-  s.login_time, b.login_time
+  CONVERT(varchar(18), r.query_hash, 1), r.total_elapsed_time, r.connection_id, r.task_address
 FROM sys.dm_exec_requests AS r
-INNER HASH JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
-LEFT HASH JOIN sys.dm_exec_sessions AS b ON b.session_id = r.blocking_session_id
 WHERE r.session_id <> @@SPID;
-`
+` + queryParallelTasks
 
-func (r sessionReader) readRequests(ctx context.Context) ([]*requestSample, error) {
-	var requests []*requestSample
-	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
-		var row requestSample
-		var requestStart, startLocal, blockingLogin sql.NullTime
-		var connection, task []byte
-		var elapsedMs int64
-		var status, command, waitType, resource, queryHash sql.NullString
-		var handle []byte
-		var startOffset, endOffset, databaseID, blockedBy, waitMs, transactions, cpuMs, isolation sql.NullInt64
-		if err := rows.Scan(
-			&requestStart, &row.sessionID, &row.requestID, &startLocal, &status, &command, &handle,
-			&startOffset, &endOffset, &databaseID, &blockedBy, &waitType, &waitMs, &resource,
-			&transactions, &cpuMs, &row.logicalReads, &row.writes, &isolation, &queryHash,
-			&elapsedMs, &connection, &task, &row.loginLocal, &blockingLogin,
-		); err != nil {
-			return err
-		}
-		row.key = requestKey{row.sessionID, row.requestID, startLocal.Time, string(connection), string(task)}
-		row.status = status.String
-		row.command = command.String
-		row.requestStart = requestStart.Time
-		// The server measures elapsed milliseconds independently of local clock changes.
-		row.duration, row.hasDuration = milliseconds(elapsedMs), elapsedMs >= 0
-		if waitType.String != "" {
-			row.wait = sessionWait{
-				waitType: waitType.String,
-				time:     milliseconds(waitMs.Int64),
-				resource: resource.String,
+func (r sessionReader) readRequests(ctx context.Context) (*requestsRead, error) {
+	read := &requestsRead{
+		logins: make(map[int]time.Time),
+	}
+	err := forEachResult(ctx, r.db, slices.Concat([]func(*sql.Rows) error{
+		func(rows *sql.Rows) error {
+			var id int
+			var login time.Time
+			if err := rows.Scan(&id, &login); err != nil {
+				return err
 			}
+			read.logins[id] = login
+			return nil
+		},
+		func(rows *sql.Rows) error {
+			request, err := scanRequest(rows)
+			if err == nil {
+				read.requests = append(read.requests, request)
+			}
+			return err
+		},
+	}, read.parallel.scans()), r.server.sessionQueries().requests)
+	return read, err
+}
+
+func scanRequest(rows *sql.Rows) (*readRequest, error) {
+	var row readRequest
+	var requestStart, startLocal sql.NullTime
+	var connection, task []byte
+	var elapsedMs int64
+	var status, command, waitType, resource, queryHash sql.NullString
+	var handle []byte
+	var startOffset, endOffset, databaseID, blockedBy, waitMs, transactions, cpuMs, isolation sql.NullInt64
+	if err := rows.Scan(
+		&requestStart, &row.sessionID, &row.requestID, &startLocal, &status, &command, &handle,
+		&startOffset, &endOffset, &databaseID, &blockedBy, &waitType, &waitMs, &resource,
+		&transactions, &cpuMs, &row.logicalReads, &row.writes, &isolation, &queryHash,
+		&elapsedMs, &connection, &task,
+	); err != nil {
+		return nil, err
+	}
+	row.key = requestKey{requestID{row.sessionID, row.requestID}, startLocal.Time, string(connection), string(task)}
+	row.status = status.String
+	row.command = command.String
+	row.requestStart = requestStart.Time
+	// The server measures elapsed milliseconds independently of local clock changes.
+	row.duration, row.hasDuration = milliseconds(elapsedMs), elapsedMs >= 0
+	if waitType.String != "" {
+		row.wait = sessionWait{
+			waitType: waitType.String,
+			time:     milliseconds(waitMs.Int64),
+			resource: resource.String,
 		}
-		row.reported = observedBlocker{
-			sessionBlocker: sessionBlocker{
-				sessionID: int(blockedBy.Int64),
-				wait:      row.wait,
-			},
-			loginLocal: blockingLogin,
-		}
-		row.cpuTime = milliseconds(cpuMs.Int64)
-		row.isolationLevel = int(isolation.Int64)
-		row.queryHash = queryHash.String
-		row.databaseID = int(databaseID.Int64)
-		row.openTransactions = int(transactions.Int64)
-		row.textKey = newSessionTextKey(handle, int(startOffset.Int64), int(endOffset.Int64))
-		requests = append(requests, &row)
-		return nil
-	}, r.server.sessionQueries().requests)
-	return requests, err
+	}
+	row.reported = int(blockedBy.Int64)
+	row.cpuTime = milliseconds(cpuMs.Int64)
+	row.isolationLevel = int(isolation.Int64)
+	row.queryHash = queryHash.String
+	row.databaseID = int(databaseID.Int64)
+	row.openTransactions = int(transactions.Int64)
+	row.textKey = newSessionTextKey(handle, int(startOffset.Int64), int(endOffset.Int64))
+	return &row, nil
 }
 
 type sessionInfo struct {
@@ -336,76 +305,79 @@ func (s *sessionInfo) rowWithoutRequest(id int) *sessionRow {
 }
 
 type sessionTransaction struct {
-	start      sql.NullTime
-	loginLocal time.Time
-	id         int64
+	start time.Time
+	id    int64
 }
 
-// Transaction IDs only grow, so the lowest one belongs to the oldest transaction. The join hint keeps the
-// cost in line with the number of transactions: the server expects few of them and would read the second
-// view once for each.
 const querySessionTransactions = `
-SELECT s.session_id, %s, owner.login_time, MIN(a.transaction_id)
+SET NOCOUNT ON;
+SELECT s.transaction_id, s.session_id
 FROM sys.dm_tran_session_transactions AS s
-INNER HASH JOIN sys.dm_tran_active_transactions AS a ON a.transaction_id = s.transaction_id
-INNER HASH JOIN sys.dm_exec_sessions AS owner ON owner.session_id = s.session_id
-WHERE s.session_id <> @@SPID
-GROUP BY s.session_id, owner.login_time;
+WHERE s.session_id <> @@SPID;
+
+IF @@ROWCOUNT > 0
+  SELECT a.transaction_id, %s
+  FROM sys.dm_tran_active_transactions AS a;
 `
 
-// readTransactions returns the oldest open transaction of each session that has one.
+// readTransactions returns the oldest open transaction of each session that has one. Transaction IDs only grow, so it is
+// the one with the lowest ID.
 func (r sessionReader) readTransactions(ctx context.Context) (map[int]sessionTransaction, error) {
-	starts := make(map[int]sessionTransaction)
-	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
-		var id int
-		var txn sessionTransaction
-		if err := rows.Scan(&id, &txn.start, &txn.loginLocal, &txn.id); err != nil {
-			return err
-		}
-		starts[id] = txn
-		return nil
+	sessions := make(map[int64][]int) // a bound transaction has several
+	oldest := make(map[int]sessionTransaction)
+	err := forEachResult(ctx, r.db, []func(*sql.Rows) error{
+		func(rows *sql.Rows) error {
+			var id int64
+			var session int
+			if err := rows.Scan(&id, &session); err != nil {
+				return err
+			}
+			sessions[id] = append(sessions[id], session)
+			return nil
+		},
+		func(rows *sql.Rows) error {
+			var id int64
+			var start sql.NullTime
+			if err := rows.Scan(&id, &start); err != nil {
+				return err
+			}
+			for _, session := range sessions[id] {
+				if known, ok := oldest[session]; !ok || id < known.id {
+					oldest[session] = sessionTransaction{start.Time, id}
+				}
+			}
+			return nil
+		},
 	}, r.server.sessionQueries().transactions)
-	return starts, err
+	return oldest, err
 }
 
-// sessionIDBatch is how many sessions one statement looks up. The statements never change, so
-// the server caches one plan for each. The views have no index on the ID: the join hint makes
-// the server read them once, not once for every ID.
-const sessionIDBatch = 100
+// selectedSessions is a condition for the sessions of a sessionSet. It reads a view once for any number of sessions,
+// and has one plan.
+const selectedSessions = `SUBSTRING(@sessions, %[1]s.session_id / 8 + 1, 1) & POWER(2, %[1]s.session_id %% 8) <> 0`
 
-var (
-	sessionIDSlots = func() string {
-		slots := make([]string, sessionIDBatch)
-		for i := range slots {
-			slots[i] = fmt.Sprintf("(@id%d)", i)
+// sessionSet returns the argument of selectedSessions: a bit for each session ID, which is a smallint.
+func sessionSet(ids iter.Seq[int]) sql.NamedArg {
+	set := make([]byte, (math.MaxInt16+1)/8)
+	for id := range ids {
+		if id > 0 && id <= math.MaxInt16 { // not for the IDs of blockers that are no sessions
+			set[id/8] |= 1 << (id % 8)
 		}
-		return strings.Join(slots, ", ")
-	}()
+	}
+	return sql.Named("sessions", set)
+}
 
-	querySessionConnections = fmt.Sprintf(`
-SELECT c.session_id, c.client_net_address,
-  CASE WHEN c.most_recent_session_id = c.session_id AND s.status = N'sleeping' THEN c.most_recent_sql_handle END,
-  s.login_time, s.last_request_start_time, s.last_request_end_time
-FROM (VALUES %s) AS k(id)
-INNER HASH JOIN sys.dm_exec_connections AS c ON c.session_id = k.id
-INNER HASH JOIN sys.dm_exec_sessions AS s ON s.session_id = c.session_id
-ORDER BY c.session_id, c.last_read DESC;
-`, sessionIDSlots)
-)
-
-const querySessionInfo = `
+var querySessionInfo = `
 SELECT s.session_id, s.is_user_process, s.status, s.login_name, s.host_name, s.program_name,
   s.login_time, s.last_request_start_time, s.last_request_end_time, s.database_id,
   s.open_transaction_count, s.transaction_isolation_level, SYSDATETIMEOFFSET(),
   %s, %s
-FROM (VALUES %s) AS k(id)
-INNER HASH JOIN sys.dm_exec_sessions AS s ON s.session_id = k.id
-WHERE s.session_id <> @@SPID;
-`
+FROM sys.dm_exec_sessions AS s
+WHERE s.session_id <> @@SPID AND ` + strings.ReplaceAll(fmt.Sprintf(selectedSessions, "s"), "%", "%%") + ";\n"
 
 func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]*sessionInfo, error) {
 	sessions := make(map[int]*sessionInfo)
-	err := r.queryByID(ctx, func(rows *sql.Rows) error {
+	err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 		var id int
 		var session sessionInfo
 		var login, host, application sql.NullString
@@ -425,11 +397,8 @@ func (r sessionReader) readSessionInfo(ctx context.Context, ids []int) (map[int]
 		session.isolationLevel = int(isolation.Int64)
 		sessions[id] = &session
 		return nil
-	}, r.server.sessionQueries().info, ids)
-	if err != nil {
-		return nil, err
-	}
-	return sessions, nil
+	}, r.server.sessionQueries().info, sessionSet(slices.Values(ids)))
+	return sessions, err
 }
 
 // readDetails adds what costs a lookup per row, so call it only with the rows to show.
@@ -496,35 +465,70 @@ type sessionConnection struct {
 	lastText      sessionTextKey
 }
 
+var querySessionConnections = `
+SET NOCOUNT ON;
+SELECT c.session_id, c.client_net_address, c.last_read,
+  CASE WHEN c.most_recent_session_id = c.session_id THEN c.most_recent_sql_handle END
+FROM sys.dm_exec_connections AS c
+WHERE ` + fmt.Sprintf(selectedSessions, "c") + `;
+
+SELECT s.session_id, s.status, s.login_time, s.last_request_start_time, s.last_request_end_time
+FROM sys.dm_exec_sessions AS s
+WHERE ` + fmt.Sprintf(selectedSessions, "s") + ";\n"
+
 // readConnections returns the client address of each session and the last text it ran. A session
 // with multiple active result sets has several connections; the last used one with a value counts.
 func (r sessionReader) readConnections(
 	ctx context.Context,
 	sessions map[int]*sessionInfo,
 ) (map[int]sessionConnection, error) {
+	type connection struct {
+		address  string
+		handle   []byte
+		lastRead time.Time
+	}
+	read := make(map[int][]connection)
 	connections := make(map[int]sessionConnection)
-	err := r.queryByID(ctx, func(rows *sql.Rows) error {
-		var id int
-		var address sql.NullString
-		var handle []byte
-		var login time.Time
-		var start, end sql.NullTime
-		if err := rows.Scan(&id, &address, &handle, &login, &start, &end); err != nil {
-			return err
-		}
-		session := sessions[id]
-		if session == nil || !session.loginLocal.Equal(login) {
+	err := forEachResult(ctx, r.db, []func(*sql.Rows) error{
+		func(rows *sql.Rows) error {
+			var id int
+			var address sql.NullString
+			var lastRead sql.NullTime
+			var c connection
+			if err := rows.Scan(&id, &address, &lastRead, &c.handle); err != nil {
+				return err
+			}
+			c.address, c.lastRead = address.String, lastRead.Time
+			read[id] = append(read[id], c)
 			return nil
-		}
-		connection := connections[id]
-		connection.clientAddress = cmp.Or(connection.clientAddress, address.String)
-		// Even a sleeping connection can have completed a new batch since readSessionInfo.
-		if start == session.lastRequestStart && end == session.lastRequestEnd {
-			connection.lastText = cmp.Or(connection.lastText, newSessionTextKey(handle, 0, 0))
-		}
-		connections[id] = connection
-		return nil
-	}, querySessionConnections, slices.Collect(maps.Keys(sessions)))
+		},
+		func(rows *sql.Rows) error {
+			var id int
+			var status string
+			var login time.Time
+			var start, end sql.NullTime
+			if err := rows.Scan(&id, &status, &login, &start, &end); err != nil {
+				return err
+			}
+			session := sessions[id]
+			if session == nil || !session.loginLocal.Equal(login) {
+				return nil
+			}
+			slices.SortStableFunc(read[id], func(a, b connection) int { return b.lastRead.Compare(a.lastRead) })
+			// A session that slept all the time since readSessionInfo ran nothing else.
+			slept := strings.EqualFold(status, "sleeping") && start == session.lastRequestStart &&
+				end == session.lastRequestEnd
+			var out sessionConnection
+			for _, c := range read[id] {
+				out.clientAddress = cmp.Or(out.clientAddress, c.address)
+				if slept {
+					out.lastText = cmp.Or(out.lastText, newSessionTextKey(c.handle, 0, 0))
+				}
+			}
+			connections[id] = out
+			return nil
+		},
+	}, querySessionConnections, sessionSet(maps.Keys(sessions)))
 	return connections, err
 }
 
@@ -652,25 +656,6 @@ func newSessionTextKey(handle []byte, startOffset, endOffset int) sessionTextKey
 		key.length = min(key.length, (endOffset-max(startOffset, 0))/2+1)
 	}
 	return key
-}
-
-// queryByID runs a statement over the sessions in sessionIDSlots until all IDs are read.
-func (r sessionReader) queryByID(ctx context.Context, scan func(*sql.Rows) error, statement string, ids []int) error {
-	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	for batch := range slices.Chunk(ids, sessionIDBatch) {
-		args := make([]any, sessionIDBatch)
-		for i := range args {
-			id := 0 // an unused slot: no session has this ID
-			if i < len(batch) {
-				id = batch[i]
-			}
-			args[i] = sql.Named("id"+strconv.Itoa(i), id)
-		}
-		if err := forEachRow(ctx, r.db, scan, statement, args...); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // elapsed returns the time since start, and false when start is not known.

@@ -4,6 +4,7 @@ package mssqlfunc
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -25,9 +26,10 @@ type sessionRow struct {
 	duration     time.Duration // since the request started or, for an idle session, since its last request ended
 	hasDuration  bool
 
-	wait     sessionWait
-	blockers []sessionBlocker // the one that decides the wait and the parent first
-	workers  string           // what the workers of a parallel query do, for the session history
+	wait         sessionWait
+	blockers     []sessionBlocker // the one that decides the wait and the parent first
+	moreBlockers int              // that also hold memory, but less than those in blockers
+	workers      string           // what the workers of a parallel query do, for the session history
 
 	cpuTime        time.Duration
 	logicalReads   int64
@@ -102,31 +104,26 @@ func isBlocker(id, waiting int) bool {
 	return id != 0 && id != latchOwnerNotTracked && id != waiting
 }
 
-// orderBlockers merges the blocker that a request reports with those its tasks wait for. The
-// first one decides the wait to show: a session that can be named goes before one that cannot,
-// then the reported one, then the longest wait. A blocked parallel query reports no blocker and
-// a parallelism wait, so only its tasks show what it waits for.
+// orderBlockers merges the blocker that a request reports with the others in their order. The first one decides the
+// wait to show: a session that can be named goes before one that cannot, then the reported one, then the order of the
+// others. A blocked parallel query reports no blocker and a parallelism wait, so only its tasks show what it waits for.
+// The IDs of replaced sessions now belong to other ones.
 func orderBlockers(
-	sessionID int, reported observedBlocker, workers []observedBlocker, sessions map[int]*sessionInfo,
+	sessionID int, reported sessionBlocker, others []sessionBlocker, replaced map[int]bool,
 ) []sessionBlocker {
-	slices.SortStableFunc(workers, func(a, b observedBlocker) int {
-		return cmp.Or(cmp.Compare(b.wait.time, a.wait.time), cmp.Compare(a.sessionID, b.sessionID))
-	})
-	blockers := make([]sessionBlocker, 0, len(workers))
+	blockers := make([]sessionBlocker, 0, len(others))
 	seen := make(map[int]bool)
-	add := func(b observedBlocker) {
+	add := func(b sessionBlocker) {
 		id := b.sessionID
-		if !isBlocker(id, sessionID) || seen[id] { // workers can also wait for others of the same session
-			return
-		}
-		if owner := sessions[id]; owner != nil && !owner.loginLocal.Equal(b.loginLocal.Time) {
+		// Workers can also wait for others of the same session.
+		if !isBlocker(id, sessionID) || seen[id] || replaced[id] {
 			return
 		}
 		seen[id] = true
-		blockers = append(blockers, b.sessionBlocker)
+		blockers = append(blockers, b)
 	}
 	add(reported)
-	for _, b := range workers {
+	for _, b := range others {
 		add(b)
 	}
 	slices.SortStableFunc(blockers, func(a, b sessionBlocker) int {
@@ -162,13 +159,17 @@ func (r *sessionRow) note() string {
 	return idleNote("Idle", r.openTransactions, r.transactionStart, r.session.now, r.queryText())
 }
 
-// blockedBy names all blockers.
+// blockedBy names the blockers.
 func (r *sessionRow) blockedBy() string {
 	names := make([]string, len(r.blockers))
 	for i, blocker := range r.blockers {
 		names[i] = blockerName(blocker.sessionID)
 	}
-	return strings.Join(names, ", ")
+	text := strings.Join(names, ", ")
+	if r.moreBlockers > 0 {
+		text += fmt.Sprintf(" and %d more", r.moreBlockers)
+	}
+	return text
 }
 
 // blockerName explains the IDs that stand for a blocker without a name.

@@ -38,6 +38,7 @@ func TestStream_Rows(t *testing.T) {
 		Status:           "sleeping",
 		BlockedSessions:  1,
 		LongestWait:      12 * time.Second,
+		WaitedFor:        "Lock, Memory",
 		OpenTransactions: 1,
 		TransactionID:    77,
 		TransactionStart: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC),

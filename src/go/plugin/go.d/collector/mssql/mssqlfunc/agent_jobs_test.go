@@ -118,11 +118,9 @@ func TestAgentJobNames_AreReadLast(t *testing.T) {
 	readers := map[string]func(t *testing.T, expectNames func(sqlmock.Sqlmock)) []string{
 		"Session History, samples": func(t *testing.T, expectNames func(sqlmock.Sqlmock)) []string {
 			db, mock := newMockDB(t)
-			expectSampledServer(mock, 1, 0)
-			mock.ExpectQuery("dm_exec_requests").WillReturnRows(rowsOf(25, blocked.requests))
-			mock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(rowsOf(4, nil))
-			mock.ExpectQuery("dm_exec_sessions").WillReturnRows(rowsOf(15, blocked.sessions))
-			expectSampledDetails(mock)
+			expectSampledServer(mock, localAgo(time.Hour))
+			blocked.expect(mock)
+			expectSessionDetails(mock)
 			expectNames(mock)
 			_, sessions, err := NewSessionSampler(db).Read(t.Context())
 			require.NoError(t, err)
@@ -148,7 +146,7 @@ func TestAgentJobNames_AreReadLast(t *testing.T) {
 		"Running Queries": func(t *testing.T, expectNames func(sqlmock.Sqlmock)) []string {
 			db, mock := newMockDB(t)
 			blocked.expect(mock)
-			expectSampledDetails(mock)
+			expectSessionDetails(mock)
 			expectNames(mock)
 			response := callRunningQueries(t.Context(), &testDeps{db: db}, RunningQueriesConfig{}, "")
 			require.Equal(t, 200, response.Status, response.Message)

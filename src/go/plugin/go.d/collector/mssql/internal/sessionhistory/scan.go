@@ -270,6 +270,8 @@ func (p *fieldParser) head(r *StoredSession, name string, value []byte) {
 	case FieldLongestWait:
 		p.seen |= seenLongestWait
 		r.LongestWait = p.duration(value)
+	case FieldWaitedFor:
+		r.WaitedFor = string(value)
 	case FieldApplication:
 		r.Application = string(value)
 	case FieldHost:

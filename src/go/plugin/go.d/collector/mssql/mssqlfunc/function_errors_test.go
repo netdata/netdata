@@ -148,8 +148,10 @@ func TestPermissionProbe_Context(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				db, mock := newMockDB(t)
-				mock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errPermissionDenied)
-				mock.ExpectQuery("ORIGINAL_LOGIN").WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 1))
+				mock.ExpectQuery("dm_os_tasks").WillReturnError(errPermissionDenied)
+				mock.ExpectQuery("ORIGINAL_LOGIN").
+					WillDelayFor(time.Second).
+					WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 1))
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				if want == 499 {

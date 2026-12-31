@@ -342,7 +342,8 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 	columns = append(columns, column(
 		textColumnMeta(
 			"Main Blocker",
-			"The root blocker that the sessions waited for the longest. Session numbers are reused.",
+			"The root blocker that the sessions waited for the longest. For memory, the session that held the most, or "+
+				"the one that blocked it. Session numbers are reused.",
 		),
 		true,
 		func(row *waitRow) any { return optional(row.mainBlocker) },

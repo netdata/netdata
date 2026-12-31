@@ -93,7 +93,7 @@ func (f *funcRunningQueries) readRows(
 	reader sessionReader,
 	sortCol runningQueriesColumn,
 ) ([]*sessionRow, error) {
-	rows, err := reader.readSessions(ctx)
+	rows, err := reader.readSessions(ctx, true)
 	if err != nil {
 		return nil, err
 	}

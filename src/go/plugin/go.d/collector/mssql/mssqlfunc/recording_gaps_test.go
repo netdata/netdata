@@ -219,8 +219,8 @@ func (s reportServer) fill(t *testing.T, gaps []ReportGap, maxBytes int) ([]GapF
 	}
 	expectServer := func() {
 		mock.ExpectQuery("FROM sys.dm_os_sys_info AS i").WillReturnRows(
-			sqlmock.NewRows(make([]string, 9)).
-				AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold, 0, 0, 0),
+			sqlmock.NewRows(make([]string, 6)).
+				AddRow(clock(0), s.name, clock(s.restarted), s.version, 3, s.threshold),
 		)
 	}
 	expectSession := func() {

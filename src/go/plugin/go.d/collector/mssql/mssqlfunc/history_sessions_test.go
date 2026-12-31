@@ -72,6 +72,7 @@ func TestSessionHistory(t *testing.T) {
 		WaitTime:             time.Second,
 		WaitResource:         "KEY: 5:1",
 		BlockedBy:            "51",
+		WaitedFor:            "Lock",
 		WorkerActivity:       "PAGEIOLATCH_SH",
 		RootBlocker:          "Session 51 (transaction 7)",
 		Root: &sessionhistory.Root{

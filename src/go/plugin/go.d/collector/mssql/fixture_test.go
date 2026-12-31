@@ -415,7 +415,7 @@ type sessionActivity struct {
 func sessionActivityRows() *sessionActivity {
 	return &sessionActivity{
 		requests: sqlmock.NewRows([]string{"session", "blocker", "wait_ms", "wait_type"}),
-		tasks:    sqlmock.NewRows([]string{"worker", "task", "session"}),
+		tasks:    sqlmock.NewRows([]string{"worker", "task", "session", "request"}),
 		workers:  sqlmock.NewRows([]string{"worker", "task", "wait_ms", "wait_type"}),
 	}
 }
@@ -432,7 +432,7 @@ func (a *sessionActivity) blocked(session, blocker, waitMS int, waitType string)
 // worker adds a worker of a parallel query.
 func (a *sessionActivity) worker(session, waitMS int, waitType string) *sessionActivity {
 	a.parallel++
-	a.tasks.AddRow([]byte{1, byte(a.parallel)}, []byte{2, byte(a.parallel)}, session)
+	a.tasks.AddRow([]byte{1, byte(a.parallel)}, []byte{2, byte(a.parallel)}, session, 0)
 	a.workers.AddRow([]byte{1, byte(a.parallel)}, []byte{2, byte(a.parallel)}, waitMS, waitType)
 	return a
 }

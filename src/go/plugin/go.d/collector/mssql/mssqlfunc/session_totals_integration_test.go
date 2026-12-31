@@ -125,10 +125,8 @@ func TestIntegration_SessionTotals(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.NoError(t, lab.admin.QueryRowContext(t.Context(), "SELECT CAST("+blocker+" AS int)").Scan(&id))
-			reported := observedBlocker{
-				sessionBlocker: sessionBlocker{
-					sessionID: int(id.Int64),
-				},
+			reported := sessionBlocker{
+				sessionID: int(id.Int64),
 			}
 			listed := len(orderBlockers(session, reported, nil, nil)) > 0
 			assert.Equal(t, blocks, activity.Blocked == 1, "the total with blocker %s", blocker)

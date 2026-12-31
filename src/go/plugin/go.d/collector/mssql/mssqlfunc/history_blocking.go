@@ -204,6 +204,7 @@ type blockerLine struct {
 	blockedSessions int           // in the sample with the most
 	blockingTime    time.Duration
 	longestWait     time.Duration
+	waitedFor       waitCategories
 	seenIn          string
 
 	sampled, reported bool
@@ -246,6 +247,7 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Durat
 		sample.blocked = row.GroupBlockedSessions
 	}
 	l.longestWait = max(l.longestWait, row.LongestWait)
+	l.waitedFor.addStored(row.WaitedFor)
 	sample.waited = max(sample.waited, waitForBlocker(row))
 	if row.Source == sessionhistory.SourceReport {
 		l.reported = true
@@ -348,6 +350,8 @@ func (b blockerLines) add(row *sessionhistory.StoredSession, selected time.Durat
 			key:  key,
 			name: cmp.Or(headName(row.Head), fmt.Sprintf("Session %d", row.Session.ID)),
 			head: row.Head,
+
+			waitedFor: make(waitCategories),
 		}
 		b[key] = line
 	}
@@ -625,8 +629,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 		column(
 			textColumnMeta(
 				"Blocker",
-				"The session that blocked others and waited for nobody. When the blocker is not a session, this tells "+
-					"what it is.",
+				"The session that blocked others and waited for nobody. For queries that wait for memory, the session that "+
+					"holds the most. When the blocker is not a session, this tells what it is.",
 			),
 			func(l *blockerLine) any { return l.name },
 		),
@@ -646,6 +650,7 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			),
 			measured(func(l *blockerLine) any { return l.blockedSessions }),
 		),
+		column(waitedForColumnMeta(), func(l *blockerLine) any { return optional(l.waitedFor.String()) }),
 		column(
 			textColumnMeta("Application", "Application name from the connection string of the blocker"),
 			session(func(s *sessionhistory.Session) any { return optional(s.Application) }),

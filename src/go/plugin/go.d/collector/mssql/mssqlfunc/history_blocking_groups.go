@@ -26,6 +26,7 @@ type blockerGroup struct {
 	blockedSessions int             // in the sample with the most
 	blockingTime    time.Duration
 	longestWait     time.Duration
+	waitedFor       waitCategories
 	samples         int
 
 	blockers blockerLines
@@ -63,6 +64,8 @@ func (b *blockerGroups) add(row *sessionhistory.StoredSession, selected time.Dur
 			last:     row.Time,
 			byBar:    make([]time.Duration, b.bars.count),
 			blockers: make(blockerLines),
+
+			waitedFor: make(waitCategories),
 		}
 		b.groups[id] = group
 	}
@@ -87,6 +90,7 @@ func (g *blockerGroup) add(row *sessionhistory.StoredSession, selected time.Dura
 		g.byBar[part.bar] += time.Duration(blocked) * part.time
 	}
 	g.longestWait = max(g.longestWait, row.LongestWait)
+	g.waitedFor.addStored(row.WaitedFor)
 	g.first, g.last = earlier(g.first, row.Time), later(g.last, row.Time)
 	g.older = g.older || row.RootBlocker == ""
 	g.blockers.add(row, selected)
@@ -458,6 +462,7 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			countColumnMeta("Most Blocked", "Highest number of sessions that waited for these blockers at one time"),
 			group(func(g *blockerGroup) any { return g.blockedSessions }),
 		),
+		column(waitedForColumnMeta(), group(func(g *blockerGroup) any { return optional(g.waitedFor.String()) })),
 		column(
 			durationColumnMeta(
 				"Longest Wait",

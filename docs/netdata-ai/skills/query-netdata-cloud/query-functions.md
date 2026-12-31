@@ -307,7 +307,10 @@ that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
-to find every blocker. For an idle session, `Query` is only the last one
+to find every blocker. For a query that waits for memory (`Wait Type`
+`RESOURCE_SEMAPHORE`), the first is the session that holds the most, and
+`Blocked By` names up to five holders and how many more there are.
+For an idle session, `Query` is only the last one
 it ran and may not be the one that took the locks. SQL Server does not keep
 the earlier ones. `Note` says so, and for how long its transaction is open.
 `mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
@@ -348,7 +351,9 @@ times without samples.
 between `after` and `before` (default last hour). To find who blocked most,
 set `view` to `application`, `host` or `login`: rows of single blockers add
 up to less. `application` selects one, with an ID from the options in a
-data response. The row `unsampled` tells how much of the timeframe has
+data response. `Waited For` tells what the blocked sessions waited for, such
+as `Lock` or `Memory`. The blocker of a query that waits for memory is the
+session that holds the most. The row `unsampled` tells how much of the timeframe has
 neither samples nor SQL Server reports, so it can say less than in
 `mssql:query-waits`. The row `blockers_missing` means that samples lack
 some blockers, so the ranking can be wrong. `Note` marks blockers that were

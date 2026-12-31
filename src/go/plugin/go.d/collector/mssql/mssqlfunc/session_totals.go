@@ -5,7 +5,7 @@ package mssqlfunc
 import (
 	"context"
 	"database/sql"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
@@ -23,31 +23,18 @@ SELECT session_id FROM sys.dm_exec_sessions WHERE is_user_process = 0;
 
 // QuerySessionActivity reads the system sessions, the requests, the tasks of parallel queries and their workers.
 //
-// The request of a parallel query shows only the wait of the coordinator, and names no blocker when the query is
-// blocked, so its workers count too. sys.dm_os_waiting_tasks names the blocker of a worker, but the time to read it
-// grows with the square of the number of tasks that wait for one lock: with hundreds of them it is too slow to read on
-// every collection.
+// sys.dm_os_waiting_tasks names the blocker of a worker, but the time to read it grows with the square of the number of
+// tasks that wait for one lock: with hundreds of them it is too slow to read on every collection.
 const QuerySessionActivity = `
 SET NOCOUNT ON;` + querySystemSessions + `
 SELECT r.session_id, COALESCE(r.blocking_session_id, 0), CAST(r.wait_time AS bigint), COALESCE(r.wait_type, N'')
 FROM sys.dm_exec_requests AS r
 WHERE r.session_id <> @@SPID;
-
-SELECT t.worker_address, t.task_address, t.session_id
-FROM sys.dm_os_tasks AS t
-WHERE t.exec_context_id > 0 AND t.session_id IS NOT NULL AND t.worker_address IS NOT NULL;
-
-IF @@ROWCOUNT > 0
-  SELECT w.worker_address, w.task_address, COALESCE(i.ms_ticks - w.wait_started_ms_ticks, 0),
-    CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
-  FROM sys.dm_os_workers AS w
-  CROSS JOIN sys.dm_os_sys_info AS i
-  WHERE w.task_address IS NOT NULL;
-`
+` + queryParallelTasks
 
 // SessionActivity is what the sessions of a server do at one moment.
 type SessionActivity struct {
-	Blocked     int           // sessions that wait for another one, by the rule of orderBlockers
+	Blocked     int           // sessions that wait for another one, by the rule of orderBlockers, but not for its memory
 	LongestWait time.Duration // the longest of these waits
 	// Requests has the user sessions that run a request. A session counts as what its busiest task does.
 	Requests map[int]waitcategory.Activity
@@ -64,11 +51,9 @@ func ReadSessionActivity(ctx context.Context, db Queryer) (SessionActivity, erro
 	}
 
 	system := make(map[int]bool)
-	// SQL Server uses the addresses of a worker and a task again, but hardly both for another session.
-	type parallelTask struct{ worker, task string }
-	sessions := make(map[parallelTask]int)
+	var parallel parallelQueries
 
-	err := forEachResult(ctx, db, QuerySessionActivity,
+	err := forEachResult(ctx, db, slices.Concat([]func(*sql.Rows) error{
 		scanSessionIDs(system),
 		func(rows *sql.Rows) error {
 			var session, blocker int
@@ -85,37 +70,17 @@ func ReadSessionActivity(ctx context.Context, db Queryer) (SessionActivity, erro
 			}
 			return nil
 		},
-		func(rows *sql.Rows) error {
-			var t parallelTask
-			var session int
-			if err := rows.Scan(&t.worker, &t.task, &session); err != nil {
-				return err
-			}
-			sessions[t] = session
-			return nil
-		},
-		func(rows *sql.Rows) error {
-			var t parallelTask
-			var waitMs int64
-			var waitType string
-			if err := rows.Scan(&t.worker, &t.task, &waitMs, &waitType); err != nil {
-				return err
-			}
-			session, ok := sessions[t]
-			if !ok {
-				return nil
-			}
-			if strings.HasPrefix(waitType, "LCK_") {
-				block(session, waitMs)
-			}
-			if _, ok := activity.Requests[session]; ok {
-				activity.add(session, waitType)
-			}
-			return nil
-		},
-	)
+	}, parallel.scans()), QuerySessionActivity)
 	if err != nil {
 		return SessionActivity{}, err
+	}
+	for _, w := range parallel.workers {
+		if w.waitsForLock() {
+			block(w.session, w.waitMs)
+		}
+		if _, ok := activity.Requests[w.session]; ok {
+			activity.add(w.session, w.waitType)
+		}
 	}
 	activity.Blocked = len(blocked)
 	return activity, nil
@@ -151,7 +116,7 @@ func ReadOldestTransaction(ctx context.Context, db Queryer) (time.Duration, erro
 	system := make(map[int]bool)
 	open := make(map[int64]bool) // transactions of user sessions
 	var oldest time.Duration
-	err := forEachResult(ctx, db, QueryOldestTransaction,
+	err := forEachResult(ctx, db, []func(*sql.Rows) error{
 		scanSessionIDs(system),
 		func(rows *sql.Rows) error {
 			var session int
@@ -176,7 +141,7 @@ func ReadOldestTransaction(ctx context.Context, db Queryer) (time.Duration, erro
 			}
 			return nil
 		},
-	)
+	}, QueryOldestTransaction)
 	if err != nil {
 		return 0, err
 	}
