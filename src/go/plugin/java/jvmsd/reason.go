@@ -28,8 +28,8 @@ func (a *Applications) WhyNoJob(app, holder jvm.Application) string {
 	case creating:
 		return fmt.Sprintf("Netdata creates the job %s now. This takes a few seconds.", app.JobName())
 	case obstacle.kind == tooYoung:
-		return fmt.Sprintf("Netdata creates the job %s when the application has been running for a minute.",
-			app.JobName())
+		return fmt.Sprintf("Netdata creates the job %s when the application has been running for a minute. "+
+			"If it ends earlier, %s", app.JobName(), addJob(app))
 	case obstacle.kind == accountLimit:
 		return fmt.Sprintf("No job, because Netdata creates them for at most %d applications of one account. "+
 			"To monitor the application, %s", maxPerAccount, addJob(app))

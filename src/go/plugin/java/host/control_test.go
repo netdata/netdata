@@ -18,6 +18,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
@@ -101,7 +102,7 @@ func TestTimeOfTheNextList(t *testing.T) {
 			},
 			want: []int{0, 65},
 		},
-		"an application gets old enough":            {next: 50 * time.Second, want: []int{0, 50, 100}},
+		"an application waits for its job":          {next: 50 * time.Second, want: steps(0, 5, 120)},
 		"no list without a request comes too early": {next: time.Millisecond, want: steps(0, 5, 120)},
 		"many requests": {
 			change: func(_ *fakehost.Host, h *Host) {
@@ -148,7 +149,7 @@ func steps(first, step, last int) []int {
 
 type listRecorder struct{ listed func() time.Duration }
 
-func (r listRecorder) Listed([]jvm.Process) time.Duration { return r.listed() }
+func (r listRecorder) Listed([]jvm.Process, map[procfs.ID]bool) time.Duration { return r.listed() }
 
 func (r listRecorder) WhyNoJob(_, _ jvm.Application) string { return "" }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
@@ -254,6 +255,16 @@ func TestLoadedPIDs(t *testing.T) {
 	require.ErrorIs(t, err, jvm.ErrHidden)
 }
 
+func TestDiscoveryLearnsWhoHasTheAgent(t *testing.T) {
+	f, h := newHost(t)
+	second := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+	f.Proc.Add(second)
+	f.Mark(second.ID) // The load never finished.
+	f.Proc.StartAgent(f.JVM.PID)
+	h.refresh(t.Context())
+	require.Equal(t, map[procfs.ID]bool{f.JVM.ID: true}, h.discovery.(*discoveryRecorder).withAgent)
+}
+
 func TestOnlyCompleteListsAreOffered(t *testing.T) {
 	f, h := newHost(t)
 	offered := h.discovery.(*discoveryRecorder)
@@ -266,6 +277,7 @@ func TestOnlyCompleteListsAreOffered(t *testing.T) {
 
 	h.refresh(t.Context())
 	require.Equal(t, [][]jvm.Process{{f.JVM}}, offered.lists)
+	require.Empty(t, offered.withAgent)
 
 	h.refresh(canceled(t))
 	require.ErrorIs(t, fails(canceled(t)), context.Canceled)

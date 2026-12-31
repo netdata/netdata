@@ -76,9 +76,10 @@ func LocalSystem() System {
 // Discovery offers one job for each application. The host part calls it, never the
 // other way round.
 type Discovery interface {
-	// Listed takes every complete list. No JVM is loaded before it returns. It returns
-	// the time until another list can change the jobs, or 0.
-	Listed([]jvm.Process) time.Duration
+	// Listed takes every complete list, and the JVMs of it that run with the agent. No JVM
+	// is loaded before it returns. It returns the time until an application is old
+	// enough for a job, or 0.
+	Listed(processes []jvm.Process, withAgent map[procfs.ID]bool) time.Duration
 	// WhyNoJob tells why an application has no running job, and what to do about it.
 	// The holder is another application whose running job has the same name, if any.
 	WhyNoJob(app, holder jvm.Application) string

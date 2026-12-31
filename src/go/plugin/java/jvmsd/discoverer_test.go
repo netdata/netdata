@@ -90,17 +90,17 @@ func TestDiscover(t *testing.T) {
 		first, firstDone := start("jvm", `{}`)
 		require.Nil(t, receive(first), "an empty group would remove all jobs")
 		orders := []jvm.Process{java(alice, "orders", time.Hour)}
-		a.Listed(orders)
+		a.Listed(orders, nil)
 		group := receive(first)
 		require.Len(t, group.Targets(), 1)
 		require.Equal(t, "discoverer=jvm,host=localhost,pipeline=jvm", group.Source())
 		require.Equal(t, map[string]string{"orders": "never"}, loads(group))
-		a.Listed(orders)
+		a.Listed(orders, nil)
 		require.Nil(t, receive(first), "nothing has changed")
 
 		// Another pipeline, such as the one after an edit, starts with all targets,
 		// also with those that have no JVM at the moment. It has its own settings.
-		a.Listed(nil)
+		a.Listed(nil, nil)
 		c.advance(expiry - 1)
 		second, secondDone := start("other", `{"load": "runtime", "include": "!bill* *"}`)
 		later := receive(second)
@@ -112,9 +112,9 @@ func TestDiscover(t *testing.T) {
 
 		// A pipeline that takes nothing holds up neither the list nor the others.
 		c.advance(1)
-		a.Listed(nil)
+		a.Listed(nil, nil)
 		require.Empty(t, receive(second).Targets())
-		a.Listed(append(orders, java(alice, "billing", time.Hour)))
+		a.Listed(append(orders, java(alice, "billing", time.Hour)), nil)
 		require.Equal(t, map[string]string{"orders": "runtime", "billing": "never"}, loads(receive(second)))
 
 		cancel()

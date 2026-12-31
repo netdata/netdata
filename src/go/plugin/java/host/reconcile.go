@@ -39,6 +39,7 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 		return due
 	}
 	targets := make([]*target, 0, len(listed))
+	withAgent := make(map[procfs.ID]bool)
 	for _, p := range listed {
 		t := &target{
 			Process: p,
@@ -51,10 +52,14 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 		if p.Reason == jvm.ReasonStarting {
 			due = min(due, jvm.StartupAge-p.Age)
 		}
+		if t.agent.Running {
+			withAgent[t.ID] = true
+		}
 		targets = append(targets, t)
 	}
-	if wait := h.discovery.Listed(listed); wait > 0 {
-		due = min(due, wait)
+	if wait := h.discovery.Listed(listed, withAgent); wait > 0 {
+		// An application gets its job earlier when its agent starts. Nothing announces that.
+		due = min(due, wait, h.sys.LookInterval)
 	}
 	h.commit(targets, marked)
 	signal(h.queued)

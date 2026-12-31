@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
 const (
@@ -87,8 +88,9 @@ func NewApplications(now func() time.Time) *Applications {
 }
 
 // Listed updates the targets from a complete list of the JVMs. It returns the time
-// until the next application is old enough for a target, or 0.
-func (a *Applications) Listed(processes []jvm.Process) time.Duration {
+// until the next application is old enough for a target, or 0. A JVM that runs with the
+// agent is none of the tools that the age is for.
+func (a *Applications) Listed(processes []jvm.Process, withAgent map[procfs.ID]bool) time.Duration {
 	processes = slices.DeleteFunc(slices.Clone(processes), func(p jvm.Process) bool { return !p.Monitorable })
 	// After a restart of the plugin, the applications that have run longest come first.
 	slices.SortFunc(processes, func(p, q jvm.Process) int {
@@ -98,7 +100,7 @@ func (a *Applications) Listed(processes []jvm.Process) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	changed := a.expire(processes)
-	changed = a.admit(processes) || changed || !a.listed
+	changed = a.admit(processes, withAgent) || changed || !a.listed
 	a.listed = true
 	if changed {
 		for pipeline := range a.pipelines {
@@ -108,15 +110,15 @@ func (a *Applications) Listed(processes []jvm.Process) time.Duration {
 			}
 		}
 	}
-	return a.nextAge(processes)
+	return a.nextAge(processes, withAgent)
 }
 
 // nextAge returns the time until the oldest of the applications that are too young
 // has the age for a target.
-func (a *Applications) nextAge(processes []jvm.Process) time.Duration {
+func (a *Applications) nextAge(processes []jvm.Process, withAgent map[procfs.ID]bool) time.Duration {
 	for _, p := range processes {
 		// The oldest one comes first. The age is 0 when it is not known.
-		if a.waiting[p.Application].kind == tooYoung {
+		if a.waiting[p.Application].kind == tooYoung && !withAgent[p.ID] {
 			return minAge - p.Age
 		}
 	}
@@ -146,7 +148,7 @@ func (a *Applications) expire(processes []jvm.Process) (changed bool) {
 }
 
 // admit gives targets to new applications, and notes why others get none.
-func (a *Applications) admit(processes []jvm.Process) (changed bool) {
+func (a *Applications) admit(processes []jvm.Process, withAgent map[procfs.ID]bool) (changed bool) {
 	used := make(map[uint32]int)
 	names := make(map[string]jvm.Application)
 	for app, known := range a.known {
@@ -162,7 +164,7 @@ func (a *Applications) admit(processes []jvm.Process) (changed bool) {
 		name := app.JobName()
 		holder, taken := names[name]
 		switch {
-		case p.Age < minAge:
+		case p.Age < minAge && !withAgent[p.ID]:
 			// An older JVM of the application came before, and its obstacle remains.
 			if _, ok := a.waiting[app]; !ok {
 				a.waiting[app] = obstacle{
