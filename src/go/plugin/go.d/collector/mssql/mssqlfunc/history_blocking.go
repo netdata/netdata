@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,14 +21,11 @@ const (
 	blockingHistoryHelp     = "Root blockers ranked by the total wait that they caused, estimated from retained 10-second samples and SQL Server lock wait reports. " +
 		"To see which application, host or login blocked others most, select it in View By. " +
 		"Blocks that end between two samples are missing from the view by blocker, so its rows can add up to much less: for the time that all sessions waited for locks, see Query Waits. " +
-		"Not recorded rows flag gaps or missing blockers. SQL Server reports are best effort and can miss waits. " +
+		"When something is missing, the first rows tell how much of the timeframe has no samples, and whether samples lack blockers. SQL Server reports are best effort and can miss waits. " +
 		"To see who waited, use the Blocked Sessions action of a row, or open Logs > Session History. " + queryTextWarning
 
 	// blockingHistoryLimit is the highest number of blockers.
-	blockingHistoryLimit = 500
-	// blockingHistoryGapLimit is the highest number of single rows for times without samples. They come before the
-	// blockers.
-	blockingHistoryGapLimit     = 10
+	blockingHistoryLimit        = 500
 	blockingHistoryDefaultRange = time.Hour
 	blockingHistoryTimeout      = 30 * time.Second
 )
@@ -181,7 +177,7 @@ func parseBlockingRequest(params funcapi.RawParams) (blockingRequest, error) {
 	return request, nil
 }
 
-// blockerIDColumn has the ID of each row: a BlockerID, a blockerGroupID, or the ID of a time without samples.
+// blockerIDColumn has the ID of each row: a BlockerID, a blockerGroupID, or the ID of an unsampledRow.
 const blockerIDColumn = "Row ID"
 
 func blockingHistoryFunctionConfig() funcapi.FunctionConfig {
@@ -197,11 +193,11 @@ func blockingHistoryFunctionConfig() funcapi.FunctionConfig {
 
 const olderRowsNote = "Blocked Sessions leaves out what an earlier version of Netdata recorded"
 
-// blockerLine is what a blocker did in the timeframe, or a time without samples.
+// blockerLine is what a blocker did in the timeframe, or an unsampledRow.
 type blockerLine struct {
-	key         string // the BlockerID, or for a time without samples its start
+	key         string // the BlockerID, or the ID of an unsampledRow
 	name        string
-	head        sessionhistory.Head // empty for a time without samples
+	head        sessionhistory.Head // empty for an unsampledRow
 	first, last time.Time
 
 	blockedTime     time.Duration // of all sessions that it blocked
@@ -215,6 +211,7 @@ type blockerLine struct {
 	session *sessionhistory.Session
 
 	note string // what the line or its link leaves out
+	gaps string
 
 	samples    []blockerSample
 	lastSample string // ID of the one added last
@@ -407,8 +404,8 @@ func blockingHistory(ctx context.Context, req historyRequest) *funcapi.FunctionR
 		return historyReadError(ctx, err, blockingHistoryTimeout)
 	}
 
-	// Without a default sort column the dashboard keeps this order. It would put the times without samples, which
-	// have no numbers, below all blockers.
+	// Without a default sort column the dashboard keeps this order. It would put the rows about missing data, which have
+	// no numbers, below all blockers.
 	var ids []string
 	if request.view.value == nil {
 		response.Columns, response.Data = buildTable(blockingHistoryColumns, result.lines, func(l *blockerLine) string {
@@ -439,7 +436,7 @@ func blockingHistory(ctx context.Context, req historyRequest) *funcapi.FunctionR
 	return response
 }
 
-// blockingHistoryResult has the rows of one view: the times without samples, and then what caused the most waiting first.
+// blockingHistoryResult has the rows of one view: what is not known, and then what caused the most waiting first.
 type blockingHistoryResult struct {
 	lines        []*blockerLine     // in the view by blocker
 	groups       []*blockerGroupRow // in the other views
@@ -486,9 +483,9 @@ func readBlockingHistory(
 	result := &blockingHistoryResult{
 		applications: blockingApplicationOptions(applications.ranked(strings.Compare), request.application),
 	}
-	unsampled := unsampledLines(window.Unsampled)
+	unsampled := unsampledRows(window.Unsampled, window.Samples, after, before, "samples or reports")
 	if request.view.value == nil {
-		result.lines = append(unsampled, blockers.ranked(before, len(window.Samples))...)
+		result.lines = append(unsampledLines(unsampled), blockers.ranked(before, len(window.Samples))...)
 		return result, nil
 	}
 	report := groups.report(before, window.Samples)
@@ -559,58 +556,17 @@ func readBlockers(
 	return window, nil
 }
 
-// unsampledLines returns the longest parts, in order of time, and one line for the rest.
-func unsampledLines(parts []sessionhistory.Unsampled) []*blockerLine {
-	var rest []sessionhistory.Unsampled
-	if len(parts) > blockingHistoryGapLimit {
-		parts = slices.Clone(parts)
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int {
-			return cmp.Compare(b.To.Sub(b.From), a.To.Sub(a.From))
-		})
-		parts, rest = parts[:blockingHistoryGapLimit], parts[blockingHistoryGapLimit:]
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
-	}
-	lines := make([]*blockerLine, 0, len(parts)+1)
-	// A missing blocker and an outage can start at the same instant.
-	sameStart := 0
-	for i, part := range parts {
-		key := "unsampled " + part.From.UTC().Format(time.RFC3339Nano)
-		if i > 0 && part.From.Equal(parts[i-1].From) {
-			sameStart++
-			key += " " + strconv.Itoa(sameStart)
-		} else {
-			sameStart = 0
-		}
+func unsampledLines(rows []unsampledRow) []*blockerLine {
+	var lines []*blockerLine
+	for _, row := range rows {
 		lines = append(lines, &blockerLine{
-			key:   key,
-			name:  "Not recorded",
-			first: part.From,
-			last:  part.To,
-			note:  part.Text,
+			key:   row.id,
+			name:  row.name,
+			first: row.first,
+			last:  row.last,
+			note:  row.note,
+			gaps:  row.gaps,
 		})
-	}
-	if len(rest) > 0 {
-		line := &blockerLine{
-			key:   "unsampled rest",
-			name:  "Not recorded",
-			first: rest[0].From,
-			last:  rest[0].To,
-		}
-		var total time.Duration
-		for _, part := range rest {
-			total += part.To.Sub(part.From)
-			if part.From.Before(line.first) {
-				line.first = part.From
-			}
-			if part.To.After(line.last) {
-				line.last = part.To
-			}
-		}
-		line.note = fmt.Sprintf("%d shorter times without samples, %s in total", len(rest), total.Round(time.Second))
-		if slices.ContainsFunc(rest, func(part sessionhistory.Unsampled) bool { return part.MissingHeads }) {
-			line.note += ". Some blockers are missing from the ranking"
-		}
-		lines = append(lines, line)
 	}
 	return lines
 }
@@ -623,7 +579,7 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			value:      value,
 		}
 	}
-	// A time without samples has no numbers: zero would say that nothing was blocked.
+	// An unsampledRow has no numbers: zero would say that nothing was blocked.
 	measured := func(value func(*blockerLine) any) func(*blockerLine) any {
 		return func(l *blockerLine) any {
 			if l.head == "" {
@@ -765,9 +721,13 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			func(l *blockerLine) any { return optional(l.source()) },
 		),
 		column(
+			gapsColumnMeta("without samples or with missing blockers"),
+			func(l *blockerLine) any { return optional(l.gaps) },
+		),
+		column(
 			keyColumnMeta(
 				blockerIDColumn,
-				"The blocker as Session History names it under Root Blocker, or the time without samples",
+				"The blocker as Session History names it under Root Blocker. Rows about missing data have an ID of their own.",
 			),
 			func(l *blockerLine) any { return l.key },
 		),

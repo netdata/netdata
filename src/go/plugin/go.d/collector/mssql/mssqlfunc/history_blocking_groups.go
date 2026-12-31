@@ -173,7 +173,7 @@ func (b *blockerGroups) report(end time.Time, samples []sessionhistory.SampledPa
 	return r
 }
 
-// blockerGroupRow is a row of the table: a group, the rest of the time, or a time without samples.
+// blockerGroupRow is a row of the table: a group, the rest of the time, or an unsampledRow.
 type blockerGroupRow struct {
 	id, name    string
 	group       *blockerGroup // nil for a row that is not about a single group
@@ -184,20 +184,22 @@ type blockerGroupRow struct {
 	mainQuery   string
 	seenIn      string
 	note        string
+	gaps        string
 	severity    string
 }
 
-func unsampledGroupRows(lines []*blockerLine) []*blockerGroupRow {
-	rows := make([]*blockerGroupRow, len(lines))
-	for i, line := range lines {
-		rows[i] = &blockerGroupRow{
-			id:       line.key,
-			name:     line.name,
-			first:    line.first,
-			last:     line.last,
-			note:     line.note,
+func unsampledGroupRows(unsampled []unsampledRow) []*blockerGroupRow {
+	var rows []*blockerGroupRow
+	for _, row := range unsampled {
+		rows = append(rows, &blockerGroupRow{
+			id:       row.id,
+			name:     row.name,
+			first:    row.first,
+			last:     row.last,
+			note:     row.note,
+			gaps:     row.gaps,
 			severity: severityWarning,
-		}
+		})
 	}
 	return rows
 }
@@ -330,8 +332,8 @@ func addBlockingLinks(columns map[string]any, data [][]any, request blockingRequ
 	))
 }
 
-// blockedSessionsOf returns the values of the fields that select the sessions of a row in Session History. The IDs of
-// times without samples and of the rest are no root blockers, so they select nothing.
+// blockedSessionsOf returns the values of the fields that select the sessions of a row in Session History. The IDs
+// of an unsampledRow and of the rest are no root blockers, so they select nothing.
 func (r blockingRequest) blockedSessionsOf(id string) map[string]string {
 	application, oneApplication := strings.CutPrefix(r.application, "=")
 	value, named := strings.CutPrefix(id, "=")
@@ -465,6 +467,10 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 				"Time that at least one of these blockers blocked others, estimated like Total Wait",
 			),
 			group(func(g *blockerGroup) any { return g.blockingTime.Milliseconds() }),
+		),
+		column(
+			gapsColumnMeta("without samples or with missing blockers"),
+			func(row *blockerGroupRow) any { return optional(row.gaps) },
 		),
 		column(
 			keyColumnMeta(blockerIDColumn, "What the row is about. The data for a chart has the same ID."),

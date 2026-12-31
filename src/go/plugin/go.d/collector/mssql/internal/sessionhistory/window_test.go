@@ -297,8 +297,13 @@ func TestStream_Window_AfterAgeLimit(t *testing.T) {
 		time.Sleep(12 * time.Hour)
 		require.NoError(t, recorder.Flush(t.Context()))
 		require.NoError(t, before.CheckHeads(t.Context(), &recorder.Stream, gap.From, nil))
-		require.Len(t, before.Unsampled, 1)
-		assert.Equal(t, "Some rows that name blockers are no longer stored", before.Unsampled[0].Text)
+		require.Greater(t, len(before.Unsampled), 1)
+		assert.False(t, before.Unsampled[0].MissingHeads)
+		assert.Contains(t, before.Unsampled[0].Text, "may be missing")
+		for _, part := range before.Unsampled[1:] {
+			assert.True(t, part.MissingHeads)
+			assert.Equal(t, 10*time.Second, part.To.Sub(part.From), "the time of one report, not of the gap")
+		}
 		after, err := recorder.Window(t.Context(), gap.From, gap.To)
 		require.NoError(t, err)
 		require.Len(t, after.Unsampled, 1)
@@ -424,16 +429,59 @@ func TestWindow_CheckHeads_RepeatedReport(t *testing.T) {
 		}),
 	)
 	assert.Equal(t, []int{51}, sessions)
-	require.Len(t, w.Unsampled, 1)
-	assert.True(t, w.Unsampled[0].MissingHeads)
+	require.Len(t, w.Unsampled, 2)
+	assert.False(t, w.Unsampled[0].MissingHeads)
+	assert.True(t, w.Unsampled[1].MissingHeads)
+	assert.Equal(t, sample.Time, w.Unsampled[1].To.Local())
+	assert.Equal(t, sample.Interval, w.Unsampled[1].To.Sub(w.Unsampled[1].From))
+}
+
+// A gap that already says why reports can be missing keeps its reason when some of its reports lack blockers.
+func TestWindow_CheckHeads_KeepsReasonOfGap(t *testing.T) {
+	recorder := newTestRecorder(t, newTestStore(t, t.TempDir()), "local", DefaultPolicy())
+	now := time.Now().Truncate(time.Second)
+	gap := Gap{
+		Time:    now,
+		From:    now.Add(-time.Hour),
+		To:      now,
+		Result:  GapIncomplete,
+		Reason:  "the event session has dropped events",
+		Samples: 2,
+		MinWait: 20 * time.Second,
+	}
+	for i, others := range []int{2, 0} { // a blocker was deleted, or is over the row limit
+		at := gap.From.Add(time.Duration(i+1) * 20 * time.Minute)
+		sample := Sample{
+			ID:              gap.SampleIDPrefix() + strconv.Itoa(i),
+			Source:          SourceReport,
+			Time:            at,
+			ServerTime:      at,
+			Interval:        10 * time.Second,
+			Sessions:        3,
+			BlockedSessions: 1,
+			Heads:           2,
+			StoredSessions:  others, // AddSample adds the head
+		}
+		head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
+		require.NoError(t, recorder.AddSample(t.Context(), sample, head))
+	}
+	require.NoError(t, recorder.AddGap(t.Context(), gap))
+	require.NoError(t, recorder.Flush(t.Context()))
+	w, err := recorder.Window(t.Context(), gap.From, gap.To)
+	require.NoError(t, err)
+	require.NoError(t, w.CheckHeads(t.Context(), &recorder.Stream, gap.From, nil))
+	require.Len(t, w.Unsampled, 3)
+	assert.Equal(t, gap.Summary(), w.Unsampled[0].Text)
+	assert.False(t, w.Unsampled[0].MissingHeads)
+	assert.NotEqual(t, w.Unsampled[1].Text, w.Unsampled[2].Text)
 }
 
 func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	at := func(seconds int) time.Time { return now.Add(time.Duration(seconds-100) * time.Second) }
 	type stored struct {
-		at, interval int
-		complete     bool
+		at, interval   int
+		complete, idle bool
 	}
 	type part struct{ from, to int }
 	tests := map[string]struct {
@@ -448,9 +496,18 @@ func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 			samples: []stored{{at: 10, interval: 10}, {at: 35, interval: 20}},
 			want:    []part{{0, 35}},
 		},
-		"a complete sample between them, at the shortest distance": {
+		"a complete sample between them": {
 			samples: []stored{{at: 10, interval: 10}, {at: 18, interval: 8, complete: true}, {at: 28, interval: 10}},
 			want:    []part{{0, 10}, {18, 28}},
+		},
+		// The first report of a gap stands only for the time since the gap started.
+		"a short complete sample between them": {
+			samples: []stored{{at: 10, interval: 10}, {at: 13, interval: 3, complete: true}, {at: 23, interval: 10}},
+			want:    []part{{0, 10}, {13, 23}},
+		},
+		"a short sample without blocked sessions between them": {
+			samples: []stored{{at: 10, interval: 10}, {at: 13, interval: 3, idle: true}, {at: 23, interval: 10}},
+			want:    []part{{0, 10}, {13, 23}},
 		},
 	}
 	for name, test := range tests {
@@ -467,10 +524,13 @@ func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 					BlockedSessions: 1,
 					Heads:           2,
 				}
+				head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
 				if s.complete {
 					sample.Heads = 1
 				}
-				head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
+				if s.idle {
+					sample.Sessions, sample.BlockedSessions, sample.Heads, head = 0, 0, 0, nil
+				}
 				require.NoError(t, recorder.AddSample(t.Context(), sample, head))
 			}
 			require.NoError(t, recorder.Flush(t.Context()))

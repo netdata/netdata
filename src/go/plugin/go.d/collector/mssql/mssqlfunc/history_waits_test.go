@@ -152,7 +152,7 @@ func TestQueryWaits(t *testing.T) {
 	require.NoError(t, funcapi.ValidateTimeChart(response.TimeChart))
 	require.NoError(t, funcapi.ValidateRowLinks(response.RowLinks, response.Columns, response.RequiredParams))
 	assert.Equal(t, [][]any{
-		{"Not recorded", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
+		{"25% not recorded", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
 		{
 			"SELECT 0x01", int64(40 * seconds), "LCK_M_S", "Session 63 (Management Studio)", "Shop", 40.0,
 			int64(30 * seconds), int64(10 * seconds), int64(0), int64(0), "Checkout", "2 of 7 samples",
@@ -447,7 +447,7 @@ func TestQueryWaits_TimeWithoutSamples(t *testing.T) {
 	})
 	t.Run("a timeframe without samples", func(t *testing.T) {
 		response := h.call(70, 170, nil)
-		assert.Equal(t, [][]any{{"Not recorded", nil}}, tableRows(t, response, "Query", "Total Time"))
+		assert.Equal(t, [][]any{{"100% not recorded", nil}}, tableRows(t, response, "Query", "Total Time"))
 		assert.Equal(t, 2, response.TimeChart.Bars)
 	})
 	t.Run("bars keep their time when the timeframe moves on", func(t *testing.T) {
@@ -752,28 +752,28 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 		"COMMIT TRANSACTION, Shop": {"55"},
 		"BACKUP DATABASE, Shop":    {"56"},
 		"[not stored]":             nil,
-		"Not recorded":             nil,
+		"67% not recorded":         nil,
 	}, sessions(map[string]string{}))
 	assert.Equal(t, map[string][]string{
 		"SELECT 0x01, Shop": {"52"},
 		"[not stored]":      nil,
-		"Not recorded":      nil,
+		"67% not recorded":  nil,
 	}, sessions(map[string]string{paramQueryWaitsApplication: "=Reports"}))
 	shop := queryOptionID(sessionhistory.QueryID{
 		Database: "Shop",
 		Hash:     "0x01",
 	})
 	assert.Equal(t, map[string][]string{
-		"Checkout":     {"51"},
-		"Reports":      {"52"},
-		"[not stored]": nil,
-		"Not recorded": nil,
+		"Checkout":         {"51"},
+		"Reports":          {"52"},
+		"[not stored]":     nil,
+		"67% not recorded": nil,
 	}, sessions(map[string]string{paramQueryWaitsView: "application", paramQueryWaitsQuery: shop}))
 	assert.Equal(t, map[string][]string{
-		"Lock":         {"51", "52"},
-		"CPU":          {"51", "52"},
-		"[not stored]": nil,
-		"Not recorded": nil,
+		"Lock":             {"51", "52"},
+		"CPU":              {"51", "52"},
+		"[not stored]":     nil,
+		"67% not recorded": nil,
 	}, sessions(map[string]string{paramQueryWaitsView: "wait_category", paramQueryWaitsQuery: shop}))
 	assert.NotContains(t, linkNames(h.call(0, 60, map[string]string{paramQueryWaitsView: "wait_category"})), "Sessions",
 		"Session History cannot select what a request did")
@@ -782,7 +782,7 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 	for label, response := range follow("Waits of This Query", map[string]string{paramQueryWaitsApplication: "=Checkout"}) {
 		waits[label] = tableRows(t, response, "Wait Category", "Total Time")
 	}
-	notRecorded, notStored := []any{"Not recorded", nil}, []any{"[not stored]", nil}
+	notRecorded, notStored := []any{"67% not recorded", nil}, []any{"[not stored]", nil}
 	assert.Equal(t, map[string][][]any{
 		"SELECT 0x01, Shop":        {notRecorded, {"Lock", int64(10000)}, notStored},
 		"SELECT 0x01, Test":        {notRecorded, {"CPU", int64(10000)}, notStored},
@@ -790,7 +790,7 @@ func TestQueryWaits_RowLinks(t *testing.T) {
 		"COMMIT TRANSACTION, Shop": {notRecorded, {"CPU", int64(10000)}, notStored},
 		"BACKUP DATABASE, Shop":    {notRecorded, {"CPU", int64(10000)}, notStored},
 		"[not stored]":             {notRecorded},
-		"Not recorded":             {notRecorded},
+		"67% not recorded":         {notRecorded},
 	}, waits)
 
 	for label, response := range follow("Blockers in This Timeframe", map[string]string{}) {

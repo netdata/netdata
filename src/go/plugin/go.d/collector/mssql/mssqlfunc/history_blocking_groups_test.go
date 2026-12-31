@@ -93,7 +93,7 @@ func TestBlockingHistory_ByApplication(t *testing.T) {
 		"Blocking Application", "Total Wait", "Share", "Blockers", "Most Blocked", "Longest Wait", "Main Query", "Seen In",
 	}
 	assert.Equal(t, [][]any{
-		{"Not recorded", nil, nil, nil, nil, nil, nil, nil},
+		{"33% not recorded", nil, nil, nil, nil, nil, nil, nil},
 		{"Reports", int64(60 * second), 60 / 1.3, 3, 5, int64(40), "UPDATE Reports", "2 of 4 samples"},
 		{
 			"Sessions that wait for each other",
@@ -480,7 +480,7 @@ func TestBlockingHistory_GroupLinks(t *testing.T) {
 				method, selected = rowLinkTarget(response, "Blockers", row, selections)
 				opened := make(map[string]bool)
 				for _, blocker := range rowsByColumn(t, h.callMethod(method, 0, 120, selected)) {
-					if blocker["Blocker"] != "Not recorded" {
+					if blocker["Row ID"] != unsampledRowID {
 						opened[blocker["Row ID"].(string)] = true
 					}
 				}

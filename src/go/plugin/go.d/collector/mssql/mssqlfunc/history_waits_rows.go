@@ -5,7 +5,6 @@ package mssqlfunc
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -13,9 +12,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
 )
-
-// queryWaitsGapLimit is the highest number of rows that name a single time without samples.
-const queryWaitsGapLimit = 10
 
 // waitRow is a row of the table: a group, the rest of the time, or a note.
 type waitRow struct {
@@ -32,6 +28,7 @@ type waitRow struct {
 	mainBlocker     string
 	seenIn          string
 	note            string
+	gaps            string
 	severity        string
 }
 
@@ -130,41 +127,17 @@ func (r *queryWaitsReport) seenIn(line *waitLine) string {
 	return fmt.Sprintf("%d of %d samples", line.samples, len(r.samples))
 }
 
-// unsampledWaitRows returns the longest times without samples, in order of time, and one row for the rest.
-func unsampledWaitRows(parts []sessionhistory.Unsampled) []*waitRow {
-	const layout = "2006-01-02 15:04:05"
-	var rest []sessionhistory.Unsampled
-	if len(parts) > queryWaitsGapLimit {
-		parts = slices.Clone(parts)
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int {
-			return cmp.Compare(b.To.Sub(b.From), a.To.Sub(a.From))
-		})
-		parts, rest = parts[:queryWaitsGapLimit], parts[queryWaitsGapLimit:]
-		slices.SortStableFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
-	}
-	rows := make([]*waitRow, 0, len(parts)+1)
-	add := func(id, note string) {
+// unsampledWaitRows returns the row for the times without samples, if there are any.
+func unsampledWaitRows(sampled *sessionhistory.SampledTime, after, before time.Time) []*waitRow {
+	var rows []*waitRow
+	for _, row := range unsampledRows(sampled.Unsampled, sampled.Samples, after, before, "samples") {
 		rows = append(rows, &waitRow{
-			id:       "unsampled " + id,
-			name:     "Not recorded",
-			note:     note,
+			id:       row.id,
+			name:     row.name,
+			note:     row.note,
+			gaps:     row.gaps,
 			severity: severityWarning,
 		})
-	}
-	for _, part := range parts {
-		note := fmt.Sprintf("No samples from %s to %s UTC. %s.",
-			part.From.UTC().Format(layout), part.To.UTC().Format(layout), part.Text)
-		if part.Reported {
-			note += " Blocking History has the lock waits that SQL Server reported for this time."
-		}
-		add(part.From.UTC().Format(time.RFC3339Nano), note)
-	}
-	if len(rest) > 0 {
-		var total time.Duration
-		for _, part := range rest {
-			total += part.To.Sub(part.From)
-		}
-		add("rest", fmt.Sprintf("%d shorter times without samples, %s in total.", len(rest), total.Round(time.Second)))
 	}
 	return rows
 }
@@ -471,9 +444,13 @@ func queryWaitsColumns(view *queryWaitsView) []valueColumn[*waitRow] {
 			},
 		))
 	}
-	return append(columns, column(
-		keyColumnMeta("Row ID", "What the row is about. The data for a chart has the same ID."),
-		false,
-		func(row *waitRow) any { return row.id },
-	))
+	return append(
+		columns,
+		column(gapsColumnMeta("without samples"), false, func(row *waitRow) any { return optional(row.gaps) }),
+		column(
+			keyColumnMeta("Row ID", "What the row is about. The data for a chart has the same ID."),
+			false,
+			func(row *waitRow) any { return row.id },
+		),
+	)
 }
