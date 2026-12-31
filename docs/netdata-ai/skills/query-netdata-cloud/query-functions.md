@@ -311,7 +311,9 @@ to find every blocker.
 `mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
 first. Without `after` it starts at the oldest report. The list fits 1,000 deadlock
 and session rows and keeps the newest deadlock whole. A session's `Parent` is
-its deadlock's `Row ID`. `Database ID N` means the name was missing. An empty
+its deadlock's `Row ID`. `Blocked By` names the sessions that held what the row
+waited for. `75 (ahead in queue)` means that session 75 only asked for the same
+lock earlier. `Database ID N` means the name was missing. An empty
 `Query` can mean a missing frame or truncated `Batch`. `view:patterns` ranks the
 top 500 patterns across the timeframe, including occurrences omitted from the list.
 `Unidentified statements` counts deadlocks excluded from ranking. Inspect them

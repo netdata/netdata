@@ -111,13 +111,20 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			value:      session(func(s *deadlock.Session) any { return optional(lockNames(s.Waited)) }),
 		},
 		{
-			ColumnMeta: textColumnMeta("Blocked By", "Sessions of the deadlock that held what this one waited for"),
+			ColumnMeta: textColumnMeta(
+				"Blocked By",
+				"Sessions of the deadlock that held what this one waited for. One that is ahead in queue asked for the "+
+					"same lock earlier and still waited for it: SQL Server grants a lock in the order of the requests.",
+			),
 			value: session(func(s *deadlock.Session) any {
-				ids := make([]string, len(s.BlockedBy))
-				for i, id := range s.BlockedBy {
-					ids[i] = strconv.Itoa(id)
+				var names []string
+				for _, id := range s.BlockedBy {
+					names = append(names, strconv.Itoa(id))
 				}
-				return optional(strings.Join(ids, ", "))
+				for _, id := range s.QueuedBehind {
+					names = append(names, strconv.Itoa(id)+" (ahead in queue)")
+				}
+				return optional(strings.Join(names, ", "))
 			}),
 		},
 		{

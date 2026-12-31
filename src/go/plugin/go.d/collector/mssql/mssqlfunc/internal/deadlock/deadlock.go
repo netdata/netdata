@@ -47,6 +47,9 @@ type Session struct {
 	Waited    []Lock
 	Wait      time.Duration
 	BlockedBy []int // sessions that held what this one waited for
+	// QueuedBehind are sessions that asked for the same lock before this one and waited too. SQL Server grants a lock in
+	// the order of the requests, and can name such a session instead of the holder. Those in BlockedBy are left out.
+	QueuedBehind []int
 
 	IsolationLevel   string // such as "read committed (2)"
 	Transaction      string
@@ -138,7 +141,8 @@ type resource struct {
 type participant struct {
 	Process string `xml:"id,attr"`
 	Mode    string `xml:"mode,attr"`
-	// Request is set for a process that waits. SQL Server also lists such processes as owners.
+	// Request is set for a process that waits. SQL Server also lists as an owner one that only waits ahead in the queue
+	// of the lock. One that converts a lock is listed twice: with the mode that it holds and with the one that it wants.
 	Request string `xml:"requestType,attr"`
 }
 
@@ -196,6 +200,9 @@ func Parse(text string) ([]Deadlock, error) {
 			continue
 		}
 		r.addLocks(processes, sessions)
+	}
+	for _, s := range sessions {
+		s.QueuedBehind = slices.DeleteFunc(s.QueuedBehind, func(id int) bool { return slices.Contains(s.BlockedBy, id) })
 	}
 
 	var deadlocks []Deadlock
@@ -324,19 +331,23 @@ func (r *resource) addLocks(processes map[string]*process, sessions []*Session) 
 		}
 	}
 
-	var holders []int
+	var holders, queued []int
 	for _, owner := range r.Owners {
 		p := processes[owner.Process]
-		if p == nil || owner.Request != "" {
+		if p == nil {
 			continue
 		}
 		s := sessions[p.index]
+		if owner.Request != "" {
+			queued = append(queued, s.ID)
+			continue
+		}
 		holders = append(holders, s.ID)
 		lock.Mode = owner.Mode
 		s.Held = appendNew(s.Held, lock)
 	}
 	slices.Sort(holders)
-	holders = slices.Compact(holders)
+	slices.Sort(queued)
 	for _, waiter := range r.Waiters {
 		p := processes[waiter.Process]
 		if p == nil {
@@ -349,12 +360,19 @@ func (r *resource) addLocks(processes map[string]*process, sessions []*Session) 
 			s.Wait = time.Duration(p.WaitTimeMs) * time.Millisecond
 		}
 		s.Waited = appendNew(s.Waited, lock)
-		for _, id := range holders {
-			if id != s.ID {
-				s.BlockedBy = appendNew(s.BlockedBy, id)
-			}
+		s.BlockedBy = appendOthers(s.BlockedBy, holders, s.ID)
+		s.QueuedBehind = appendOthers(s.QueuedBehind, queued, s.ID)
+	}
+}
+
+// appendOthers adds the new IDs, except for the one of the session itself.
+func appendOthers(list, ids []int, own int) []int {
+	for _, id := range ids {
+		if id != own {
+			list = appendNew(list, id)
 		}
 	}
+	return list
 }
 
 func newLock(r *resource) Lock {

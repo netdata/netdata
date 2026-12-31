@@ -31,6 +31,7 @@ type sessionSummary struct {
 	held      string
 	waited    string
 	blockedBy []int
+	behind    string
 }
 
 func summarize(d Deadlock) []sessionSummary {
@@ -42,6 +43,7 @@ func summarize(d Deadlock) []sessionSummary {
 			held:      joinLocks(s.Held),
 			waited:    joinLocks(s.Waited),
 			blockedBy: s.BlockedBy,
+			behind:    strings.Trim(fmt.Sprint(s.QueuedBehind), "[]"),
 		})
 	}
 	return sessions
@@ -81,6 +83,29 @@ func TestParse_LocksOfSessions(t *testing.T) {
 					held:      "X key lock on shop.dbo.orders (pk_orders)",
 					waited:    "X key lock on shop.dbo.customers (pk_customers)",
 					blockedBy: []int{93},
+				},
+			},
+		},
+		"a session waits behind another one that waits": {
+			file: "waiting_owner.xml",
+			want: []sessionSummary{
+				{
+					id:        92,
+					victim:    true,
+					held:      "X key lock on shop.dbo.orders (pk_orders)",
+					waited:    "X key lock on shop.dbo.customers (pk_customers)",
+					blockedBy: []int{93},
+				},
+				{
+					id:        94,
+					waited:    "S key lock on shop.dbo.orders (pk_orders)",
+					blockedBy: []int{92},
+				},
+				{
+					id:     93,
+					held:   "X key lock on shop.dbo.customers (pk_customers)",
+					waited: "X key lock on shop.dbo.orders (pk_orders)",
+					behind: "94",
 				},
 			},
 		},
@@ -291,6 +316,41 @@ func TestParse_Resources(t *testing.T) {
 					id:        52,
 					held:      "S key lock on stock (pk)",
 					waited:    "X key lock on stock (pk)",
+					blockedBy: []int{51},
+				},
+			},
+		},
+		"a reader waits behind a session that converts the lock it holds": {
+			processes: twoSessions,
+			resources: `<keylock objectname="orders" indexname="pk" mode="S"><owner-list>` +
+				`<owner id="p1" mode="S"/><owner id="p1" mode="X" requestType="convert"/></owner-list>` +
+				`<waiter-list><waiter id="p2" mode="S" requestType="wait"/></waiter-list></keylock>`,
+			want: []sessionSummary{
+				{
+					id:   51,
+					held: "S key lock on orders (pk)",
+				},
+				{
+					id:        52,
+					waited:    "S key lock on orders (pk)",
+					blockedBy: []int{51},
+				},
+			},
+		},
+		"a holder of one resource waits before the session for another one": {
+			processes: twoSessions + processXML("p3", "52", "1"),
+			resources: `<keylock objectname="a" mode="X"><owner-list><owner id="p1" mode="S" requestType="wait"/></owner-list>` +
+				`<waiter-list><waiter id="p2" mode="X" requestType="wait"/></waiter-list></keylock>` +
+				`<keylock objectname="b" mode="X"><owner-list><owner id="p1" mode="X"/></owner-list>` +
+				`<waiter-list><waiter id="p3" mode="X" requestType="wait"/></waiter-list></keylock>`,
+			want: []sessionSummary{
+				{
+					id:   51,
+					held: "X key lock on b",
+				},
+				{
+					id:        52,
+					waited:    "X key lock on a, X key lock on b",
 					blockedBy: []int{51},
 				},
 			},

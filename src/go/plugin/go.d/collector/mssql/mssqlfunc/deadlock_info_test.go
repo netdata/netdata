@@ -207,6 +207,24 @@ func TestDeadlockInfo_SessionsBelongToTheirDeadlock(t *testing.T) {
 	}
 }
 
+func TestDeadlockInfo_SessionBehindAnotherOneThatWaits(t *testing.T) {
+	server := deadlockServer{
+		health: runningSession(
+			10*time.Hour,
+			deadlockEvent{at: -time.Minute, text: eventText(t, -time.Minute, "waiting_owner")},
+		),
+	}
+
+	response := server.request(t, deadlockRequest("", -time.Hour), nil)
+
+	assert.Equal(t, [][]any{
+		{"3 sessions, 1 victim", nil, nil},
+		{"Session 92", "X key lock on shop.dbo.orders (pk_orders)", "93"},
+		{"Session 94", nil, "92"},
+		{"Session 93", "X key lock on shop.dbo.customers (pk_customers)", "94 (ahead in queue)"},
+	}, tableRows(t, response, "Deadlock", "Held", "Blocked By"))
+}
+
 func TestDeadlockInfo_RecordedDatabase(t *testing.T) {
 	const at = -20 * time.Minute
 	base := eventText(t, at, "procedures")
