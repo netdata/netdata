@@ -460,4 +460,42 @@ func TestCase034APITimestampGridIsImmutable(t *testing.T) {
 			t.Errorf("BROKEN %s: %s", trimmingContract, manifest[trimmingContract].Proves)
 		}
 	})
+
+	t.Run("near-live-partial-denominator", func(t *testing.T) {
+		const (
+			contract    = "CASE-034/near-live-partial-denominator-is-trimmed"
+			updateEvery = int64(60)
+		)
+		trackContract(t, contract)
+
+		const context = "fixture.c034_timestamp_grid.near_live_partial_denominator"
+		before := time.Now().Unix() - 1
+		before -= before % updateEvery
+		after := before - 6*updateEvery
+		host := c034NearLiveFixture(t, "near-live-partial-denominator", context, 348, c034NearLiveWindow{
+			updateEvery: updateEvery,
+			first:       after + updateEvery,
+			last:        before,
+			delayedLast: before - 2*updateEvery,
+		})
+		if now := time.Now().Unix(); before < now-2*updateEvery {
+			t.Fatalf("%s fixture aged outside the near-live window: before=%d now=%d", host, before, now)
+		}
+
+		params := daemon.DataParams(context, after, before, 6)
+		params.Set("scope_dimensions", "always|delayed")
+		params.Set("dimensions", "always")
+		params.Set("group_by", "selected")
+		params.Set("aggregation", "percentage")
+		params.Set("options", "jsonwrap|unaligned|virtual-points")
+		doc, err := td.DataV3(host, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := queryRawTimestampsExact(doc, []int64{
+			before - 2*updateEvery, before - 3*updateEvery, before - 4*updateEvery, before - 5*updateEvery,
+		}); err != nil {
+			t.Errorf("hidden denominator should trim the last two rows: %v", err)
+		}
+	})
 }
