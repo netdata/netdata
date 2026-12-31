@@ -380,6 +380,20 @@ func TestPreparedCommand_AppliesToCurrentEntry(t *testing.T) {
 				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, enabled: []testConfig{saved},
 			},
 		},
+		"update, the failed job stays as it is": {
+			command: "update",
+			before:  &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			after:   &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, replaced: []testConfig{saved},
+			},
+		},
+		"update, the job is enabled and fails": {
+			command: "update",
+			before:  &entry{Cfg: other, Status: StatusDisabled},
+			after:   &entry{Cfg: other, Status: StatusFailed, Enabled: true},
+			want:    outcome{code: 409, entry: &entry{Cfg: other, Status: StatusFailed, Enabled: true}},
+		},
 		"update, the same content is adopted": {
 			command: "update",
 			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
