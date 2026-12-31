@@ -220,6 +220,9 @@ WITH (MAX_DISPATCH_LATENCY = 1 SECONDS)`)
 			last := fills[0].Samples[len(fills[0].Samples)-1]
 			require.NotEmpty(t, last.Sessions)
 			assert.Equal(t, root.id, last.Sessions[0].ID)
+			assert.True(t, last.Sessions[0].Idle())
+			assert.Equal(t, 1, last.Sessions[0].OpenTransactions)
+			assert.Zero(t, last.Sessions[0].TransactionStart, "a report does not have it")
 			assert.True(t, last.ServerTime.After(recovered.ServerTime.Add(-10*time.Second)))
 		})
 
@@ -301,6 +304,7 @@ ALTER EVENT SESSION [%[1]s] ON SERVER ADD EVENT sqlserver.blocked_process_report
 		blockers := h.blockers(t, before.Time)
 		require.Len(t, blockers, 1, "samples and reports are about the same session")
 		assert.Equal(t, "samples and SQL Server reports", blockers[0].source())
+		assert.Contains(t, blockers[0].notes(), "Idle when last seen, transaction open for ")
 		assert.InDelta(t, after.Time.Sub(before.Time).Seconds(), blockers[0].blockingTime.Seconds(), 10, "counted once")
 	})
 }

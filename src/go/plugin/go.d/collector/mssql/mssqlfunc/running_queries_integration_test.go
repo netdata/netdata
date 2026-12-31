@@ -62,6 +62,13 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				Query:        "UPDATE dbo.t SET v = 3 WHERE id = 2 OPTION (RECOMPILE)",
 			},
 		}, rows.blocking("root", "middle", "leaf"))
+		assert.Regexp(
+			t,
+			`^Idle, transaction open for .+\. Query is its last one, which may not be the one that took the locks$`,
+			rows.byApp["root"]["Note"],
+		)
+		assert.Nil(t, rows.byApp["middle"]["Note"])
+		assert.Nil(t, rows.byApp["leaf"]["Note"])
 
 		for _, app := range []string{"root", "middle", "leaf"} {
 			row := rows.byApp[app]
@@ -269,7 +276,13 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 		waiter.start(lock)
 		lab.waitBlocked(t, waiter)
 
-		got := lab.call(t, "").blocking("applock-holder", "applock-waiter")
+		rows := lab.call(t, "")
+		assert.Equal(
+			t,
+			"Idle. Query is its last one, which may not be the one that took the locks",
+			rows.byApp["applock-holder"]["Note"],
+		)
+		got := rows.blocking("applock-holder", "applock-waiter")
 		assert.Equal(t, blockingView{
 			BlockedSessions: 1,
 			Status:          "sleeping",

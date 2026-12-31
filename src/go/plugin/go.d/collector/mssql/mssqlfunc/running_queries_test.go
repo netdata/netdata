@@ -133,6 +133,7 @@ func TestRunningQueries_Response(t *testing.T) {
 			"Row ID": "60", "Parent": nil, "Wait Category": nil, "CPU Time": nil, "Logical Reads": nil, "Writes": nil,
 			"Command": nil, "Isolation Level": "Read Committed", "Transaction Start": ago(10 * time.Second),
 			"Request Start": nil, "Login Time": ago(time.Hour), "Client Address": "192.0.2.2", "Query Hash": nil,
+			"Note": "Idle, transaction open for 10s. Query is its last one, which may not be the one that took the locks",
 		},
 		{
 			"Session": 57, "Blocked Sessions": 0, "Blocked By": "60", "Duration": int64(6000), "Wait Type": "LCK_M_X",
@@ -143,7 +144,7 @@ func TestRunningQueries_Response(t *testing.T) {
 			"Transaction Start": ago(
 				6 * time.Second,
 			), "Request Start": ago(6 * time.Second), "Login Time": ago(time.Hour),
-			"Client Address": "192.0.2.1", "Query Hash": "0x0102",
+			"Client Address": "192.0.2.1", "Query Hash": "0x0102", "Note": nil,
 		},
 		{
 			"Session": 58, "Blocked Sessions": 0, "Blocked By": "orphaned distributed transaction (-2)",
@@ -152,7 +153,7 @@ func TestRunningQueries_Response(t *testing.T) {
 			"Status": "suspended", "Open Transactions": 0, "Row ID": "58:0", "Parent": nil, "Wait Category": nil,
 			"CPU Time": int64(0), "Logical Reads": int64(0), "Writes": int64(0), "Command": "BACKUP DATABASE",
 			"Isolation Level": nil, "Transaction Start": nil, "Request Start": ago(0), "Login Time": ago(time.Hour),
-			"Client Address": nil, "Query Hash": nil,
+			"Client Address": nil, "Query Hash": nil, "Note": nil,
 		},
 	}
 	assert.Equal(t, want, got)

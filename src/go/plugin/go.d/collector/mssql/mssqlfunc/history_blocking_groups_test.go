@@ -532,6 +532,10 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 	older.RootBlocker = ""
 	olderSession := rootBlocker(51, 1, time.Minute, "app")
 	olderSession.RootBlocker = ""
+	idle := rootBlocker(51, 1, time.Minute, "app")
+	idle.Status = "sleeping"
+	idleAfterAnother := idle
+	idleAfterAnother.Query = "SELECT 1"
 	tests := map[string]struct {
 		samples []sample
 		want    []string // parts of the note, none for no note
@@ -575,6 +579,13 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 		"an earlier version stored the kind of the blocker only": {
 			samples: []sample{{older}, {older}},
 			want:    []string{"earlier version"},
+		},
+		"idle blockers ran the main query last": {
+			samples: []sample{{idle}, {rootBlocker(51, 2, time.Minute, "app")}},
+			want:    []string{"For idle blockers, Main Query is the last one"},
+		},
+		"idle blockers ran another query last": {
+			samples: []sample{{idleAfterAnother}, {rootBlocker(51, 2, time.Minute, "app")}},
 		},
 		"an earlier version stored the application of the blocker too": {
 			samples: []sample{{olderSession}, {olderSession}},

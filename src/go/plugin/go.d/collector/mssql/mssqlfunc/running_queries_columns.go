@@ -109,6 +109,12 @@ var runningQueriesColumns = slices.Concat(shown(
 		),
 		value: func(r *sessionRow) any { return optional(r.queryText()) },
 	},
+	runningQueriesColumn{
+		ColumnMeta: noteColumnMeta(
+			"Whether the session is idle, so that Query is only its last one, and for how long its transaction is open",
+		),
+		value: func(r *sessionRow) any { return optional(r.note()) },
+	},
 	textColumn(
 		"Login",
 		"SQL Server login that the session runs as",

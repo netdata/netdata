@@ -209,6 +209,8 @@ type blockerLine struct {
 	sampled, reported bool
 	// session is the blocker in its last sample. It is nil when the blocker is not a session.
 	session *sessionhistory.Session
+	// serverTime is the time of that sample on the clock of the server.
+	serverTime time.Time
 
 	note string // what the line or its link leaves out
 	gaps string
@@ -259,7 +261,7 @@ func (l *blockerLine) add(row *sessionhistory.StoredSession, selected time.Durat
 	if !row.Time.Before(l.last) {
 		l.last = row.Time
 		if row.Head == sessionhistory.HeadSession {
-			l.session = &row.Session
+			l.session, l.serverTime = &row.Session, row.ServerTime
 		}
 	}
 }
@@ -307,6 +309,19 @@ func (s *blockerSample) likelyWait(end time.Time) time.Duration {
 	before := min(s.waited, s.interval)
 	after := min(before, s.interval-before)
 	return min(before, s.selected) + min(after, end.Sub(s.at))
+}
+
+// notes explains the query of an idle blocker, and what the line leaves out.
+func (l *blockerLine) notes() string {
+	if l.session == nil || !l.session.Idle() {
+		return l.note
+	}
+	s := l.session
+	note := idleNote("Idle when last seen", s.OpenTransactions, s.TransactionStart, l.serverTime, s.Query)
+	if l.note != "" {
+		note += ". " + l.note
+	}
+	return note
 }
 
 func (l *blockerLine) source() string {
@@ -603,6 +618,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			"Reports of SQL Server count as samples too.",
 	)
 	seenIn.Sortable, seenIn.Filter = false, funcapi.FieldFilterNone // a text with numbers
+	note := noteColumnMeta("Whether the blocker was idle, so that Query is only its last one. Also gaps in sampling, " +
+		"missing blockers, and what Blocked Sessions leaves out.")
 
 	visible := []valueColumn[*blockerLine]{
 		column(
@@ -653,6 +670,7 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			),
 			session(func(s *sessionhistory.Session) any { return optional(s.Query) }),
 		),
+		column(note, func(l *blockerLine) any { return optional(l.notes()) }),
 		column(
 			textColumnMeta("Login", "SQL Server login that the blocker runs as"),
 			session(func(s *sessionhistory.Session) any { return optional(s.Login) }),
@@ -677,13 +695,8 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			measured(func(l *blockerLine) any { return l.longestWait.Milliseconds() }),
 		),
 		column(seenIn, func(l *blockerLine) any { return optional(l.seenIn) }),
-		column(
-			textColumnMeta("Note", "Gaps in sampling, missing blockers, or what Blocked Sessions leaves out"),
-			func(l *blockerLine) any { return optional(l.note) },
-		),
 	}
 	visible[0].Sticky = true
-	visible[len(visible)-1].Wrap = true
 	for i := range visible {
 		visible[i].Visible = true
 	}
