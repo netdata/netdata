@@ -140,7 +140,7 @@ func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 				}
 				f.Load(f.JVM.ID)
 				f.Proc.StartAgent(fakeproc.PID + withOption)
-				f.Proc.StartThread(fakeproc.PID+refused, "netdata-config")
+				f.Proc.StartThread(fakeproc.PID+refused, "netdata-otel")
 				start(t, h)
 				_, withdraw := register(t, h, checkout, from)
 				waitForStatuses(t, h, jobs[from]...)

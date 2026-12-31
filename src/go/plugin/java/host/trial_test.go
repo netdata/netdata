@@ -77,7 +77,7 @@ func TestTestSaysWhatTheTableWouldSay(t *testing.T) {
 		},
 		"unsupported launch": {
 			load: LoadStartup, change: launched("-javaagent:other.jar"),
-			wantErr: protocol.RefusalDetail(protocol.RefusedConfig),
+			wantErr: protocol.RefusalDetail("other other.jar"),
 		},
 		"no load while it runs": {
 			load: LoadRuntime, change: launched("-XX:+DisableAttachMechanism"),

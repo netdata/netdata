@@ -74,18 +74,23 @@ public final class Launcher {
     private static String start(Instrumentation instrumentation) throws Exception {
         Path launcher =
                 Paths.get(Launcher.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
+        // The application comes first. For an unsupported one, a change of anything else would be in vain.
+        String refusal = Eligibility.refuseJar(Paths.get(System.getProperty("java.class.path")));
+        if (refusal != null) return refusal;
         if (!Eligibility.supportedJVM(System.getProperties())) return Eligibility.JDK;
-        if (!Eligibility.compatibleProperties(System.getProperties())) return Eligibility.CONFIG;
-        String refusal = Eligibility.refuseVariables(System.getenv().entrySet(), launcher);
+        refusal = Eligibility.refuseProperties(System.getProperties());
+        if (refusal != null) return refusal;
+        refusal = Eligibility.refuseVariables(System.getenv().entrySet(), launcher);
         if (refusal != null) return refusal;
         List<String> options;
         try {
+            // They come from the command line and from every variable.
             options = ManagementFactory.getRuntimeMXBean().getInputArguments();
-            if (Eligibility.hasOtherAgent(options, launcher)) return Eligibility.CONFIG;
         } catch (LinkageError e) {
             return Eligibility.JDK; // A runtime without the module java.management.
         }
-        if (!Eligibility.supportedJar(Paths.get(System.getProperty("java.class.path")))) return Eligibility.STACK;
+        refusal = Eligibility.refuseOptions(options, launcher, null);
+        if (refusal != null) return refusal;
         refusal = new Memory(Paths.get("/proc"), "self", Paths.get("/sys/fs/cgroup"))
                 .refuseStart(maximumHeap(), Memory.heapShare(options));
         if (refusal != null) return refusal;
@@ -173,7 +178,10 @@ public final class Launcher {
         return false;
     }
 
-    /** Leaves an idle thread. java.plugin finds its name in /proc, which holds 15 characters of it. */
+    /**
+     * Leaves an idle thread. java.plugin finds its name in /proc, which holds 15 characters of it, so there is only
+     * room for the first word.
+     */
     private static void leaveReason(String refusal) {
         Thread thread = new Thread(null, new Runnable() {
             @Override
@@ -184,7 +192,7 @@ public final class Launcher {
                     Thread.interrupted();
                 }
             }
-        }, "netdata-" + refusal.toLowerCase(Locale.ROOT));
+        }, "netdata-" + refusal.split(" ")[0].toLowerCase(Locale.ROOT));
         thread.setDaemon(true);
         thread.setContextClassLoader(null);
         thread.start();

@@ -76,7 +76,7 @@ func TestCheckTarget(t *testing.T) {
 			process: func(r fakeproc.Root) {
 				r.WriteOf(req.PID, "cmdline", "java\x00-Dotel.x=y\x00-jar\x00orders.jar\x00")
 			},
-			wantErr: protocol.RefusalDetail(protocol.RefusedConfig),
+			wantErr: protocol.RefusalDetail("otel otel.x"),
 		},
 		"exited":        {process: func(r fakeproc.Root) { r.WriteOf(req.PID, "stat", "") }, wantErr: changed},
 		"reused PID":    {request: func(r *protocol.Request) { r.StartTime++ }, wantErr: changed},

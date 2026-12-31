@@ -1,0 +1,59 @@
+# Options of a JVM and what Netdata answers: ok, or a word of Eligibility.java with its details.
+# java.plugin checks command lines and the Java parts check every option, so both read this file in their tests.
+
+ok | -server
+ok | -verbose
+ok | -verbose:gc
+ok | --enable-preview
+ok | -ea
+ok | -ea:org.example...
+ok | -enableassertions:org.example.Main
+ok | -da
+ok | -da:org.example...
+ok | -disableassertions
+ok | -esa
+ok | -enablesystemassertions
+ok | -dsa
+ok | -disablesystemassertions
+ok | --add-opens=java.base/java.lang=ALL-UNNAMED
+ok | --add-exports=java.base/sun.nio.ch=ALL-UNNAMED
+ok | --add-reads=java.base=ALL-UNNAMED
+ok | --add-modules=ALL-SYSTEM
+ok | --enable-native-access=ALL-UNNAMED
+ok | -Xmx1g
+ok | -XX:+UseZGC
+ok | -Dserver.port=8080
+ok | -Dflag
+ok | -Dhotel.name=x
+ok | -Djava.security.manager=disallow
+
+OTHER dd-java-agent.jar | -javaagent:/opt/dd-java-agent.jar
+OTHER newrelic.jar | -javaagent:newrelic.jar=token=secret
+OTHER my-netdata-java-start.jar | -javaagent:/srv/my-netdata-java-start.jar
+OTHER netdata-java-start.jar | -javaagent:/usr/share/netdata/java/netdata-java-start.jar=secret
+OTHER liboneagent.so | -agentpath:/opt/liboneagent.so=key=/secret/file
+OTHER hprof | -agentlib:hprof=file=secret
+OTHER hprof | -Xrunhprof:file=secret
+OTHER - | -javaagent:
+OTHER - | -javaagent:/srv/secret name.jar
+DEBUG - | -agentlib:jdwp=transport=dt_socket,address=secret
+DEBUG - | -agentpath:/usr/lib/libjdwp.so=address=secret
+DEBUG - | -Xrunjdwp:transport=dt_socket,address=secret
+OTEL otel.service.name | -Dotel.service.name=secret
+OTEL otel.javaagent.debug | -Dotel.javaagent.debug
+OTEL OTEL_EXPORTER_OTLP_HEADERS | -DOTEL_EXPORTER_OTLP_HEADERS=secret
+OTEL otel-traces-exporter | -Dotel-traces-exporter=none
+OTEL - | -Dotel.secret name=x
+MANAGER - | -Djava.security.manager
+MANAGER - | -Djava.security.manager=
+MANAGER - | -Djava.security.manager=allow
+MANAGER - | -Djava.security.manager=org.example.Secret
+
+FLAG -cp | -cp
+FLAG -splash | -splash:secret
+FLAG --limit-modules | --limit-modules=secret
+FLAG --new-option | --new-option
+FLAG - | @secret
+FLAG - | secret
+FLAG - | -secret option
+FLAG - | --=secret

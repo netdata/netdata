@@ -3,9 +3,13 @@
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
+import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -18,64 +22,108 @@ public final class NetdataAttachTest {
         if (!condition) throw new AssertionError();
     }
 
-    private static void testArchive(String boot, String mvc, String tomcat, String hikari,
-                                    boolean supported, String... extra) throws Exception {
-        testArchive(Map.of(), boot, mvc, tomcat, hikari, supported, extra);
+    private static void requireAnswer(String expected, String answer) {
+        if (!Objects.equals(expected, answer)) throw new AssertionError("expected " + expected + ", got " + answer);
     }
 
-    private static void testArchive(Map<String, String> changes, String boot, String mvc, String tomcat, String hikari,
-                                    boolean supported, String... extra) throws Exception {
+    /** The versions are those of Spring Boot, Spring MVC, Tomcat and HikariCP. */
+    private static void testArchive(String expected, String versions, String... extra) throws Exception {
+        testArchive(expected, Map.of(), versions, extra);
+    }
+
+    private static void testArchive(String expected, Map<String, String> changes, String versions, String... extra)
+            throws Exception {
+        String[] version = versions.split(" ");
+        var libraries = new ArrayList<>(List.of("spring-boot-" + version[0], "spring-boot-autoconfigure-" + version[0],
+                "spring-webmvc-" + version[1], "tomcat-embed-core-" + version[2], "HikariCP-" + version[3]));
+        for (String library : extra) {
+            // A minus takes a library away.
+            if (library.startsWith("-")) require(libraries.remove(library.substring(1)));
+            else libraries.add(library);
+        }
         Path file = Files.createTempFile("netdata-attach", ".jar");
         try {
             var manifest = new Manifest();
             var attributes = manifest.getMainAttributes();
             attributes.putValue("Manifest-Version", "1.0");
             attributes.putValue("Main-Class", "org.springframework.boot.loader.launch.JarLauncher");
-            attributes.putValue("Spring-Boot-Version", boot);
-            changes.forEach(attributes::putValue);
+            attributes.putValue("Spring-Boot-Version", version[0]);
+            changes.forEach((name, value) -> {
+                if (value.isEmpty()) attributes.remove(new Attributes.Name(name));
+                else attributes.putValue(name, value);
+            });
             try (var jar = new JarOutputStream(Files.newOutputStream(file), manifest)) {
-                for (String module : new String[] {"spring-boot-" + boot, "spring-boot-autoconfigure-" + boot,
-                        "spring-webmvc-" + mvc, "tomcat-embed-core-" + tomcat, "HikariCP-" + hikari}) {
-                    jar.putNextEntry(new JarEntry("BOOT-INF/lib/" + module + ".jar"));
-                    jar.closeEntry();
-                }
-                for (String module : extra) {
-                    jar.putNextEntry(new JarEntry("BOOT-INF/lib/" + module + ".jar"));
+                for (String library : libraries) {
+                    jar.putNextEntry(new JarEntry("BOOT-INF/lib/" + library + ".jar"));
                     jar.closeEntry();
                 }
             }
-            require(Eligibility.supportedJar(file) == supported);
+            requireAnswer(expected, Eligibility.refuseJar(file));
         } finally {
             Files.delete(file);
         }
     }
 
     private static void testApplications() throws Exception {
-        testArchive("3.2.11", "6.1.14", "10.1.31", "5.0.1", true);
-        testArchive("3.2.12", "6.1.15", "10.1.33", "5.0.1", true);
-        testArchive("3.3.12", "6.1.20", "10.1.41", "5.1.0", true);
-        testArchive("3.3.13", "6.1.21", "10.1.42", "5.1.0", true);
-        testArchive("3.4.11", "6.2.12", "10.1.48", "5.1.0", true);
-        testArchive("3.4.12", "6.2.14", "10.1.49", "5.1.0", true);
-        testArchive("3.5.7", "6.2.12", "10.1.48", "6.3.3", true);
-        testArchive("3.5.8", "6.2.14", "10.1.49", "6.3.3", true);
-        testArchive("4.0.1", "7.0.2", "11.0.15", "7.0.2", true);
-        testArchive("4.0.2", "7.0.3", "11.0.15", "7.0.2", true);
+        // The tested versions, then later patch releases of the same lines.
+        for (String versions : List.of("3.2.11 6.1.14 10.1.31 5.0.1", "3.3.12 6.1.20 10.1.41 5.1.0",
+                "3.4.11 6.2.12 10.1.48 5.1.0", "3.5.7 6.2.12 10.1.48 6.3.3", "4.0.1 7.0.2 11.0.15 7.0.2",
+                "4.1.4 7.0.12 11.0.30 7.0.2", "4.2.1 7.1.1 11.0.30 7.1.0", "3.5.16 6.2.19 10.1.55 6.3.3",
+                "3.5.7 6.2.100 10.1.48 6.3.10", "4.0.2 7.0.2 11.0.15 7.0.2", "3.5.999999 6.2.12 10.1.48 6.3.3")) {
+            testArchive(null, versions);
+        }
 
-        testArchive("3.5.6", "6.2.12", "10.1.48", "6.3.3", false);
-        testArchive("3.5.7", "6.2.13", "10.1.48", "6.3.3", false);
-        testArchive("3.5.7", "6.2.12", "10.1.49", "6.3.3", false);
-        testArchive("3.5.7", "6.2.12", "10.1.48", "6.3.2", false);
-        testArchive("4.0.2", "7.0.2", "11.0.15", "7.0.2", false);
-        for (String other : new String[]{"spring-boot-3.5.7", "spring-webmvc-6.2.12",
-                "tomcat-embed-core-10.1.48", "HikariCP-5.1.0"}) {
-            testArchive("3.5.8", "6.2.14", "10.1.49", "6.3.3", false, other);
+        testArchive("BOOT 3.5.6 3.5.7", "3.5.6 6.2.12 10.1.48 6.3.3");
+        testArchive("MVC 6.2.11 6.2.12", "3.5.7 6.2.11 10.1.48 6.3.3");
+        testArchive("TOMCAT 10.1.9 10.1.48", "3.5.7 6.2.12 10.1.9 6.3.3");
+        testArchive("HIKARI 6.3.2 6.3.3", "3.5.7 6.2.12 10.1.48 6.3.2");
+        // The lines belong together, even if both are supported with other versions of Spring Boot.
+        testArchive("MVC 7.0.12 6.2.12", "3.5.7 7.0.12 10.1.48 6.3.3");
+        testArchive("TOMCAT 11.0.30 10.1.48", "3.5.7 6.2.12 11.0.30 6.3.3");
+        testArchive("HIKARI 7.0.2 6.3.3", "3.5.7 6.2.12 10.1.48 7.0.2");
+        for (String line : List.of("2.7.18", "3.1.12", "3.6.0", "3.50.7", "4.3.0", "5.0.0", "3.5", "35.7.1")) {
+            testArchive("BOOT " + line + " 3.2 4.2", line + " 6.2.12 10.1.48 6.3.3");
+        }
+        // Only plain releases.
+        for (String boot : List.of("3.5.8-SNAPSHOT", "3.5.8-RC1", "3.5.8.1", "3.5.08", "3.5.", "3.5.1000000", "3.5.x")) {
+            testArchive("BOOT " + boot + " 3.5.7", boot + " 6.2.12 10.1.48 6.3.3");
+        }
+        testArchive("TOMCAT 10.1.50-dev 10.1.48", "3.5.7 6.2.12 10.1.50-dev 6.3.3");
+        // Nothing unusual of the application gets into the answer.
+        testArchive("BOOT", "v3.5.7 6.2.12 10.1.48 6.3.3");
+        testArchive("BOOT", "3.5.7;x 6.2.12 10.1.48 6.3.3");
+        testArchive("BOOT", "3.5." + "1".repeat(40) + " 6.2.12 10.1.48 6.3.3");
+        testArchive("HIKARI", "3.5.7 6.2.12 10.1.48 java7-2.4.13");
+
+        for (String library : List.of("BOOT spring-boot-3.5.7", "MVC spring-webmvc-6.2.12",
+                "TOMCAT tomcat-embed-core-10.1.48", "HIKARI HikariCP-6.3.3")) {
+            String[] parts = library.split(" ");
+            testArchive(parts[0] + " several", "3.5.8 6.2.14 10.1.49 6.3.4", parts[1]);
+            testArchive(parts[0] + " none", "3.5.7 6.2.12 10.1.48 6.3.3", "-" + parts[1]);
         }
         // A launch that Netdata does not know, and an application that brings its own agent.
-        var changes = Map.of("Main-Class", "org.example.Main", "Launcher-Agent-Class", "org.example.Agent");
+        var changes = Map.of("Main-Class", "org.example.Main", "Launcher-Agent-Class", "org.example.Agent",
+                "Spring-Boot-Version", "");
         for (var change : changes.entrySet()) {
-            testArchive(Map.ofEntries(change), "3.5.8", "6.2.14", "10.1.49", "6.3.3", false);
+            testArchive("STACK", Map.ofEntries(change), "3.5.8 6.2.14 10.1.49 6.3.3");
         }
+        // The version is what a user can change, so it comes before the launcher class of old versions.
+        testArchive("BOOT 2.7.18 3.2 4.2", Map.of("Main-Class", "org.springframework.boot.loader.JarLauncher"),
+                "2.7.18 5.3.31 9.0.83 4.0.3");
+        requireAnswer("STACK", Eligibility.refuseJar(Path.of("/missing.jar")));
+    }
+
+    /** Both rules for options read these cases. Whatever contains "secret" is a value. */
+    private static void testOptions() throws IOException {
+        for (String line : Files.readAllLines(Path.of("src/collectors/java.plugin/tests/options.txt"))) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] parts = line.split(" \\| ", 2);
+            String answer = Eligibility.refuseOptions(List.of("-Xmx1g", parts[1], "-Dx=y"), null, null);
+            requireAnswer(parts[0].equals("ok") ? null : parts[0], answer);
+        }
+        requireAnswer(null, Eligibility.refuseOptions(List.of("--add-opens", "java.base/java.lang=ALL-UNNAMED"), null, null));
+        requireAnswer("FLAG -", Eligibility.refuseOptions(List.of("--enable-preview", "x"), null, null));
+        requireAnswer("OTHER a.jar", Eligibility.refuseOptions(List.of("-javaagent:a.jar", "-agentlib:jdwp"), null, null));
     }
 
     private static String refuse(String environment, Path launcher) throws Exception {
@@ -85,9 +133,11 @@ public final class NetdataAttachTest {
     private static void testConfiguration() throws Exception {
         require(refuse("", null) == null);
         require(refuse("PATH=/usr/bin\0EMPTY=\0", null) == null);
-        for (String key : new String[]{"OTEL_METRICS_EXPORTER", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
-                "otel.javaagent.configuration-file"}) {
-            require("CONFIG".equals(refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=other\0", null)));
+        for (String key : new String[]{"OTEL_METRICS_EXPORTER", "otel.javaagent.configuration-file"}) {
+            requireAnswer("OTEL " + key, refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=secret\0", null));
+        }
+        for (String key : new String[]{"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"}) {
+            requireAnswer("FLAG - " + key, refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=secret\0", null));
         }
         Path launcher = Files.createTempFile("netdata-java-start", ".jar");
         try {
@@ -121,15 +171,16 @@ public final class NetdataAttachTest {
             }
         }
         Properties system = new Properties();
-        require(Eligibility.compatibleProperties(system));
+        requireAnswer(null, Eligibility.refuseProperties(system));
         for (String key : new String[]{"otel.javaagent.configuration-file", "OTEL.EXPORTER.OTLP.HEADERS",
                 "otel-instrumentation-common-default-enabled", "java.security.manager"}) {
-            system.setProperty(key, "");
-            require(!Eligibility.compatibleProperties(system));
+            system.setProperty(key, "secret");
+            requireAnswer(key.equals("java.security.manager") ? "MANAGER -" : "OTEL " + key,
+                    Eligibility.refuseProperties(system));
             system.remove(key);
         }
         system.setProperty("java.security.manager", "disallow");
-        require(Eligibility.compatibleProperties(system));
+        requireAnswer(null, Eligibility.refuseProperties(system));
     }
 
     private static void testRuntimes() throws Exception {
@@ -143,43 +194,82 @@ public final class NetdataAttachTest {
             require(!NetdataAttach.supportedRuntime(release));
         }
 
-        // What procfs shows of a process: its program and its root directory.
-        Path proc = Files.createTempDirectory("netdata-attach");
-        Path release = proc.resolve("root/jdk/release");
-        Path program = proc.resolve("exe");
-        try {
-            Files.createDirectories(release.getParent());
-            Files.createSymbolicLink(program, Path.of("/jdk/bin/java"));
-            require("JDK".equals(NetdataAttach.examine(proc, Path.of("/launcher.jar"))));
-            require("INSTRUMENT".equals(NetdataAttach.examine(proc, null))); // A load asks the JVM for its version.
-            Files.writeString(release, "JAVA_VERSION=\"24.0.2\"\n");
-            require("JDK".equals(NetdataAttach.examine(proc, null)));
-            Files.writeString(release, temurin);
-            require("INSTRUMENT".equals(NetdataAttach.examine(proc, null)));
-        } finally {
-            for (Path path : List.of(program, release, release.getParent(), proc.resolve("root"), proc)) {
-                Files.deleteIfExists(path);
-            }
-        }
     }
 
     private static void testLaunches() throws Exception {
         var environment = NetdataAttach.parseEnvironment("PATH=/usr/bin\0");
-        require(NetdataAttach.refuseLaunch(List.of("-Xmx1g", "-Xshare:auto", "-Xshare:off",
+        requireAnswer(null, NetdataAttach.refuseConfiguration(List.of("-Xmx1g", "-Xshare:auto", "-Xshare:off",
                 "-XX:SharedArchiveFile=a.jsa", "-XX:-AutoCreateSharedArchive",
-                "-Dx=-XX:ArchiveClassesAtExit=a.jsa", "-Dy", "-Djava.security.manager=disallow"), environment, null) == null);
+                "-Dx=-XX:ArchiveClassesAtExit=a.jsa", "-Dy", "-Djava.security.manager=disallow"), environment, null));
         for (String option : new String[]{"-Xshare:dump", "-Xshare:on", "-XX:ArchiveClassesAtExit=a.jsa",
                 "-XX:+AutoCreateSharedArchive", "-XX:+RecordDynamicDumpInfo", "-XX:+DumpSharedSpaces",
                 "-XX:+DynamicDumpSharedSpaces", "-XX:VMOptionsFile=a", "-XX:Flags=a", "-XX:AOTMode=on",
                 "-XX:AOTCacheOutput=a.aot", "-XX:+AOTClassLinking"}) {
-            require("ARCHIVE".equals(NetdataAttach.refuseLaunch(List.of(option, "-Xmx1g"), environment, null)));
+            requireAnswer("ARCHIVE " + option.split("=")[0],
+                    NetdataAttach.refuseConfiguration(List.of(option, "-Xmx1g"), environment, null));
         }
-        for (String option : new String[]{"-Djava.security.manager", "-Djava.security.manager=allow", "-Dotel.x=y",
-                "-javaagent:other.jar", "-agentlib:jdwp=server=y"}) {
-            require("CONFIG".equals(NetdataAttach.refuseLaunch(List.of("-Xmx1g", option), environment, null)));
+        requireAnswer("OTEL otel.x", NetdataAttach.refuseConfiguration(List.of("-Dotel.x=y"), environment, null));
+        requireAnswer("OPTIONS", NetdataAttach.refuseConfiguration(List.of(),
+                NetdataAttach.parseEnvironment("JDK_JAVA_OPTIONS=-Xmx1g\0"), null));
+    }
+
+    /** What procfs shows of a process. */
+    private static void testProcesses() throws Exception {
+        Path proc = Files.createTempDirectory("netdata-attach").toRealPath();
+        Path home = proc.resolve("root/jdk");
+        Path jar = proc.resolve("root/srv/orders.jar");
+        try {
+            Files.createDirectories(home.resolve("lib"));
+            Files.createDirectories(jar.getParent());
+            Files.createDirectory(proc.resolve("fd"));
+            Files.createSymbolicLink(proc.resolve("exe"), Path.of("/jdk/bin/java"));
+            Files.writeString(proc.resolve("cmdline"), "java\0-Xmx64m\0-jar\0/srv/orders.jar\0");
+            Files.writeString(proc.resolve("environ"), "PATH=/usr/bin\0");
+            Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/server/libjvm.so\n");
+            // The application comes first, then the runtime, then its configuration.
+            for (Path launcher : new Path[]{Path.of("/launcher.jar"), null}) {
+                requireAnswer("STACK", NetdataAttach.examine(proc, launcher));
+            }
+            Files.writeString(jar, "");
+            Files.createSymbolicLink(proc.resolve("fd/4"), jar);
+            writeApplication(jar, "3.5.6");
+            requireAnswer("BOOT 3.5.6 3.5.7", NetdataAttach.examine(proc, null));
+            writeApplication(jar, "3.5.7");
+            requireAnswer("JDK", NetdataAttach.examine(proc, Path.of("/launcher.jar")));
+            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, null)); // A load asks the JVM for its version.
+            Files.writeString(home.resolve("release"), "JAVA_VERSION=\"24.0.2\"\n");
+            requireAnswer("JDK", NetdataAttach.examine(proc, null));
+            Files.writeString(home.resolve("release"), "JAVA_VERSION=\"21.0.9\"\n");
+            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, null));
+            Files.writeString(home.resolve("lib/libinstrument.so"), "");
+            requireAnswer("READY", NetdataAttach.examine(proc, null));
+            // An agent that no option shows.
+            Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/libinstrument.so\n");
+            requireAnswer("OTHER -", NetdataAttach.examine(proc, null));
+            Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/libjdwp.so\n");
+            requireAnswer("DEBUG -", NetdataAttach.examine(proc, null));
+            Files.writeString(proc.resolve("environ"), "OTEL_SERVICE_NAME=secret\0");
+            requireAnswer("OTEL OTEL_SERVICE_NAME", NetdataAttach.examine(proc, null));
+        } finally {
+            try (var files = Files.walk(proc)) {
+                files.sorted(Comparator.reverseOrder()).forEach(file -> file.toFile().delete());
+            }
         }
-        require("OPTIONS".equals(NetdataAttach.refuseLaunch(List.of(),
-                NetdataAttach.parseEnvironment("JDK_JAVA_OPTIONS=-Xmx1g\0"), null)));
+    }
+
+    /** Overwrites the file, because an open file of a process stays the same. */
+    private static void writeApplication(Path file, String boot) throws IOException {
+        var manifest = new Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Main-Class", "org.springframework.boot.loader.launch.JarLauncher");
+        manifest.getMainAttributes().putValue("Spring-Boot-Version", boot);
+        try (var jar = new JarOutputStream(Files.newOutputStream(file), manifest)) {
+            for (String library : List.of("spring-boot-" + boot, "spring-webmvc-6.2.12", "tomcat-embed-core-10.1.48",
+                    "HikariCP-6.3.3")) {
+                jar.putNextEntry(new JarEntry("BOOT-INF/lib/" + library + ".jar"));
+                jar.closeEntry();
+            }
+        }
     }
 
     private static void testHeaps() {
@@ -304,6 +394,8 @@ public final class NetdataAttachTest {
         testConfiguration();
         testRuntimes();
         testLaunches();
+        testOptions();
+        testProcesses();
         testHeaps();
         testMemoryAnswers();
         testJVMs();

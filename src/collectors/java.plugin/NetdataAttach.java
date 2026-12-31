@@ -33,7 +33,8 @@ public final class NetdataAttach {
     private static final String INSTRUMENT = "INSTRUMENT";
     /**
      * The JVM writes a class data archive. With the launch option it would not start. After a load, the
-     * archive can contain changed classes, which break the next start without the agent.
+     * archive can contain changed classes, which break the next start without the agent. The name of the option
+     * follows.
      */
     private static final String ARCHIVE = "ARCHIVE";
     private static final String BLOCKED = "BLOCKED";
@@ -89,9 +90,12 @@ public final class NetdataAttach {
         return Arrays.asList(readBounded(proc.resolve("cmdline"), 64 * 1024).split("\u0000"));
     }
 
+    /** The path that follows -jar, and the open file. */
+    private record Application(String path, Path file) {}
+
     // Inspect an open JAR, not just a pathname that could have been replaced
     // since launch. Application arguments following -jar are never interpreted.
-    private static String supportedApplication(Path proc) throws IOException {
+    private static Application application(Path proc) throws IOException {
         List<String> argv = commandLine(proc);
         for (int i = 1; i + 1 < argv.size(); i++) {
             if (!argv.get(i).equals("-jar")) continue;
@@ -101,15 +105,18 @@ public final class NetdataAttach {
                 for (var it = descriptors.iterator(); it.hasNext();) {
                     Path fd = it.next();
                     try {
-                        if (!Files.isSameFile(jar, fd)) continue;
+                        if (Files.isSameFile(jar, fd)) return new Application(launch, fd);
                     } catch (IOException ignored) {
-                        continue; // An unrelated descriptor may have closed.
+                        // An unrelated descriptor may have closed.
                     }
-                    return Eligibility.supportedJar(fd) ? launch : null;
                 }
             }
         }
         return null;
+    }
+
+    private static String refuseApplication(Application application) throws IOException {
+        return application == null ? Eligibility.STACK : Eligibility.refuseJar(application.file());
     }
 
     private static boolean maps(Path proc, Predicate<String> library) throws IOException {
@@ -128,9 +135,10 @@ public final class NetdataAttach {
         return mapping.contains("/libinstrument.so") || hasDebugger(mapping);
     }
 
-    private static boolean compatibleProcess(Path proc, Properties system) throws IOException {
-        return Eligibility.compatibleProperties(system) && Eligibility.refuseVariables(environment(proc), null) == null
-                && !maps(proc, NetdataAttach::hasAgent);
+    /** Checks what has been loaded into the process, whatever its options say. The launch option needs one library. */
+    private static String refuseLoaded(Path proc, boolean launcher) throws IOException {
+        if (maps(proc, NetdataAttach::hasDebugger)) return Eligibility.about(Eligibility.DEBUG, "", null);
+        return !launcher && maps(proc, NetdataAttach::hasAgent) ? Eligibility.about(Eligibility.OTHER, "", null) : null;
     }
 
     /** Reads what the runtime says about itself in its release file. A runtime made by jlink names no vendor. */
@@ -149,24 +157,19 @@ public final class NetdataAttach {
         return arguments.subList(1, arguments.indexOf("-jar"));
     }
 
-    private static boolean writesArchive(List<String> options) {
-        return options.stream().anyMatch(ARCHIVE_OPTION.asMatchPredicate());
+    private static String refuseArchive(List<String> options) {
+        return options.stream().filter(ARCHIVE_OPTION.asMatchPredicate()).findFirst()
+                .map(option -> Eligibility.about(ARCHIVE, option.split("=", 2)[0], null)).orElse(null);
     }
 
-    /** Returns why the application cannot have the launch option in its environment, or null. */
-    static String refuseLaunch(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
+    /**
+     * Returns why the configuration of the application rules out the agent, or null. Without a launcher, the answer
+     * is for a load into the running JVM.
+     */
+    static String refuseConfiguration(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
         String refusal = Eligibility.refuseVariables(environment, launcher);
-        if (refusal != null) return refusal;
-        if (writesArchive(options)) return ARCHIVE;
-        Properties system = new Properties();
-        for (String option : options) {
-            if (option.startsWith("-D")) {
-                String[] property = option.substring(2).split("=", 2);
-                system.setProperty(property[0], property.length == 2 ? property[1] : "");
-            }
-        }
-        return Eligibility.compatibleProperties(system) && !Eligibility.hasOtherAgent(options, launcher)
-                ? null : Eligibility.CONFIG;
+        if (refusal == null) refusal = Eligibility.refuseOptions(options, launcher, null);
+        return refusal == null ? refuseArchive(options) : refusal;
     }
 
     private static boolean hasLaunchOption(List<String> options, List<Map.Entry<String, String>> environment,
@@ -184,6 +187,9 @@ public final class NetdataAttach {
      * <p>Without a launcher, it says whether a load into the running JVM would work.
      */
     static String examine(Path proc, Path launcher) throws IOException {
+        // The application comes first. For an unsupported one, a change of anything else would be in vain.
+        String refusal = refuseApplication(application(proc));
+        if (refusal != null) return refusal;
         Path java = Files.readSymbolicLink(proc.resolve("exe"));
         Path home = proc.resolve("root" + java.getParent().getParent());
         try {
@@ -192,14 +198,13 @@ public final class NetdataAttach {
             if (launcher != null) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
         }
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
-        if (supportedApplication(proc) == null) return Eligibility.STACK;
         List<String> options = launchOptions(proc);
         var environment = environment(proc);
-        String refusal = refuseLaunch(options, environment, launcher);
+        refusal = refuseConfiguration(options, environment, launcher);
         if (refusal != null) return refusal;
         boolean present = hasLaunchOption(options, environment, launcher);
-        // The launcher itself needs libinstrument.so.
-        if (maps(proc, present ? NetdataAttach::hasDebugger : NetdataAttach::hasAgent)) return Eligibility.CONFIG;
+        refusal = refuseLoaded(proc, present);
+        if (refusal != null) return refusal;
         return present ? PRESENT : READY;
     }
 
@@ -298,30 +303,28 @@ public final class NetdataAttach {
         try {
             String options = agentOptions(agent, config);
             Path proc = Path.of("/proc", pid);
-            String launch = supportedApplication(proc);
-            if (launch == null) return Eligibility.STACK;
-            if (writesArchive(launchOptions(proc))) return ARCHIVE;
-            if (!compatibleProcess(proc, new Properties())) return Eligibility.CONFIG;
+            String refusal = examine(proc, null);
+            if (!refusal.equals(READY)) return refusal;
+            String launch = application(proc).path();
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
             requestGrant(in, "CONTACT");
             VirtualMachine vm = VirtualMachine.attach(pid);
             try {
                 Properties system = vm.getSystemProperties();
-                if (!Eligibility.supportedJVM(system)) {
-                    outcome = Eligibility.JDK;
-                } else if (!compatibleProcess(proc, system)) {
-                    outcome = Eligibility.CONFIG;
-                } else if (!launch.equals(system.getProperty("java.class.path"))
-                        || !launch.equals(supportedApplication(proc))) {
-                    outcome = Eligibility.STACK;
-                } else {
-                    String refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
-                    if (refusal != null) return refusal;
-                    requestGrant(in, "LOAD");
-                    outcome = "UNKNOWN";
-                    vm.loadAgent(agent, options);
-                    outcome = "ACK";
-                }
+                if (!Eligibility.supportedJVM(system)) return Eligibility.JDK;
+                refusal = Eligibility.refuseProperties(system);
+                if (refusal != null) return refusal;
+                // Nothing of the process may have changed since the first check.
+                refusal = examine(proc, null);
+                if (!refusal.equals(READY)) return refusal;
+                if (!launch.equals(system.getProperty("java.class.path"))
+                        || !launch.equals(application(proc).path())) return Eligibility.STACK;
+                refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
+                if (refusal != null) return refusal;
+                requestGrant(in, "LOAD");
+                outcome = "UNKNOWN";
+                vm.loadAgent(agent, options);
+                outcome = "ACK";
             } finally {
                 vm.detach();
             }

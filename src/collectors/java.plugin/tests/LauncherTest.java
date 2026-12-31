@@ -255,24 +255,26 @@ public final class LauncherTest {
         add("agent throws an error", refused("failed"), JAVA, "-Dtest.agent=throws", "-jar", app);
         add("agent does not start", refused("failed"), JAVA, "-Dtest.agent=silent", "-jar", app);
 
-        add("other libraries", refused("stack"), JAVA, "-jar", other);
+        add("other libraries", refused("boot"), JAVA, "-jar", other);
+        // The application comes first. For an unsupported one, another Java would be in vain.
+        add("other libraries and processor", refused("boot"), JAVA, "-Dos.arch=aarch64", "-jar", other);
         add("other processor", refused("jdk"), JAVA, "-Dos.arch=aarch64", "-jar", app);
-        add("OpenTelemetry property", refused("config"), JAVA, "-Dotel.service.name=x", "-jar", app);
+        add("OpenTelemetry property", refused("otel"), JAVA, "-Dotel.service.name=x", "-jar", app);
         // Later versions do not start with a security manager.
         if (Runtime.version().feature() < 24) {
-            add("security manager", refused("config"), JAVA, "-Djava.security.manager=allow", "-jar", app);
+            add("security manager", refused("manager"), JAVA, "-Djava.security.manager=allow", "-jar", app);
         }
-        add("debugger", refused("config"), JAVA,
+        add("debugger", refused("debug"), JAVA,
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0", "-jar", app);
         for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name", "_JAVA_OPTIONS",
                 "JAVA_TOOL_OPTIONS")) {
-            add("variable " + variable, refused("config"), bundle -> {}, Map.of(variable, "-Dtest.variable=x"),
-                    JAVA, "-jar", app);
+            add("variable " + variable, refused(variable.contains("JAVA") ? "flag" : "otel"), bundle -> {},
+                    Map.of(variable, "-Dtest.variable=x"), JAVA, "-jar", app);
         }
         // A second agent must not get into the JVM, whatever the order.
-        String refusedOther = "application started, netdata-config, other agent\n";
+        String refusedOther = "application started, netdata-other, other agent\n";
         add("agent on the command line", refusedOther, JAVA, otherAgent, "-jar", app);
-        add("agent before the launcher", refusedOther.replace("config", "options"), bundle -> {},
+        add("agent before the launcher", refusedOther.replace("netdata-other", "netdata-options"), bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", otherAgent + " LAUNCHER"), JAVA, "-jar", app);
         add("agent before the launcher on the command line", refusedOther, bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", ""), JAVA, otherAgent, "LAUNCHER", "-jar", app);

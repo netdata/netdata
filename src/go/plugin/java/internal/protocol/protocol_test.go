@@ -76,6 +76,56 @@ func TestJavaRefusalsAreExplained(t *testing.T) {
 	}
 }
 
+// An answer names its cause. What does not have the usual form stays out of the text.
+func TestRefusalsNameTheirCause(t *testing.T) {
+	const (
+		listed = " The documentation of java.plugin lists the supported versions."
+		noBoot = "The application has no supported version of Spring Boot." + listed
+	)
+	for answer, want := range map[string]string{
+		"BOOT 3.5.6 3.5.7": "Spring Boot 3.5.6 is not supported. Netdata supports 3.5.7 and later 3.5 releases.",
+		"BOOT 2.7.18 3.2 4.2": "Spring Boot 2.7.18 is not supported. " +
+			"Netdata supports the versions from 3.2 to 4.2 that the documentation of java.plugin lists.",
+		"TOMCAT 11.0.5 11.0.15": "Tomcat 11.0.5 is not supported with this version of Spring Boot. " +
+			"Netdata supports 11.0.15 and later 11.0 releases.",
+		"HIKARI none": "The application has no HikariCP. " +
+			"Netdata supports Spring Boot applications with Spring MVC, Tomcat and HikariCP.",
+		"MVC several": "The application contains more than one version of Spring MVC. Netdata supports only applications with one.",
+
+		"boot":                   noBoot,
+		"BOOT ":                  noBoot,
+		"BOOT 3.5.6":             noBoot,
+		"BOOT secret 3.5.7":      noBoot,
+		"BOOT 3.5.6 secret":      noBoot,
+		"BOOT 3.5.6 3.5.7 4.2":   noBoot,
+		"BOOT 3.5\u202e6 3.5.7":  noBoot,
+		"BOOT 3.5.6 3.2 4.2 4.3": noBoot,
+	} {
+		assert.Equal(t, want, protocol.RefusalDetail(answer), answer)
+	}
+
+	for answer, want := range map[string]string{
+		"OTHER dd-java-agent.jar":                   "another agent, dd-java-agent.jar. ",
+		"OTHER dd-java-agent.jar JAVA_TOOL_OPTIONS": "another agent, dd-java-agent.jar, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER - JAVA_TOOL_OPTIONS":                 "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER -":                                   "another agent. ",
+		"other":                                     "another agent. ",
+		"DEBUG - _JAVA_OPTIONS":                     "debugger (jdwp), set in _JAVA_OPTIONS. ",
+		"OTEL OTEL_SERVICE_NAME":                    "OpenTelemetry setting OTEL_SERVICE_NAME, ",
+		"MANAGER - JDK_JAVA_OPTIONS":                "security manager, set in JDK_JAVA_OPTIONS, ",
+		"FLAG --limit-modules":                      "Java option --limit-modules. ",
+		"ARCHIVE -Xshare:dump":                      "Java option -Xshare:dump, which ",
+		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS":    "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
+		"OTHER a;secret JAVA_TOOL_OPTIONS":          "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER a.jar secret":                        "another agent, a.jar. ",
+	} {
+		detail := protocol.RefusalDetail(answer)
+		assert.Contains(t, detail, want, answer)
+		assert.NotContains(t, detail, "secret", answer)
+		assert.NotContains(t, detail, "%", answer)
+	}
+}
+
 // The amount comes from the JVM, so nothing else of its word may get into the text.
 func TestMissingMemory(t *testing.T) {
 	unknown := protocol.RefusalDetail("something of the application")
