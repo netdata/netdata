@@ -81,7 +81,7 @@ func TestTestSaysWhatTheTableWouldSay(t *testing.T) {
 		},
 		"no load while it runs": {
 			load: LoadRuntime, change: launched("-XX:+DisableAttachMechanism"),
-			wantErr: detailAttachOff,
+			wantErr: protocol.RefusalDetail(protocol.RefusedAttach),
 		},
 		"no load while it runs, startup": {
 			load: LoadStartup, change: launched("-XX:+DisableAttachMechanism"),

@@ -101,12 +101,12 @@ func runCheckWorker(input io.Reader, output io.Writer) error {
 		if reason := hiddenFromLoad(procfs.Root, req.PID); reason != "" {
 			return refuse(output, reason)
 		}
-		return runClient("examine", strconv.Itoa(req.PID))
+		return runClient("load", strconv.Itoa(req.PID), bundlePath(launcherJar))
 	}
 	if reason := hiddenFrom(procfs.Root, req.PID); reason != "" {
 		return refuse(output, reason)
 	}
-	return runClient("examine", strconv.Itoa(req.PID), bundlePath(launcherJar))
+	return runClient("start", strconv.Itoa(req.PID), bundlePath(launcherJar))
 }
 
 // hiddenFromLoad looks for what a load into the running JVM needs. The Java client reads

@@ -92,7 +92,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"attachment disabled": {
 			load: LoadRuntime, change: attachOff,
-			status: statusUnsupported, detail: detailAttachOff, jvms: JVMs{Refused: 1},
+			status: statusUnsupported, detail: protocol.RefusalDetail(protocol.RefusedAttach), jvms: JVMs{Refused: 1},
 		},
 		"attachment disabled after a launch option": {
 			load: LoadRuntime, agent: true, change: attachOff,

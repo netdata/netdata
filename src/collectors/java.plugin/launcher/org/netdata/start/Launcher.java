@@ -80,7 +80,7 @@ public final class Launcher {
         if (!Eligibility.supportedJVM(System.getProperties())) return Eligibility.JDK;
         refusal = Eligibility.refuseProperties(System.getProperties());
         if (refusal != null) return refusal;
-        refusal = Eligibility.refuseVariables(System.getenv().entrySet(), launcher);
+        refusal = Eligibility.refuseVariables(System.getenv().entrySet());
         if (refusal != null) return refusal;
         List<String> options;
         try {
@@ -90,6 +90,8 @@ public final class Launcher {
             return Eligibility.JDK; // A runtime without the module java.management.
         }
         refusal = Eligibility.refuseOptions(options, launcher, null);
+        if (refusal != null) return refusal;
+        refusal = Eligibility.refuseLaunchVariable(System.getenv().entrySet(), launcher);
         if (refusal != null) return refusal;
         refusal = new Memory(Paths.get("/proc"), "self", Paths.get("/sys/fs/cgroup"))
                 .refuseStart(maximumHeap(), Memory.heapShare(options));

@@ -83,10 +83,8 @@ const (
 	detailPriorLoad = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing   = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
 		"If this stays, restart the application."
-	detailChecking  = "Netdata checks whether the application can start with the launch option."
-	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
-		"Set load to startup in the job to load the agent with the next start."
-	detailNoData = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
+	detailChecking = "Netdata checks whether the application can start with the launch option."
+	detailNoData   = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
 		"If not, look for errors of the agent in the output of the application, " +
 		"allow the application to connect to 127.0.0.1 on port 338, and restart it."
 	detailNoFreshData = "The last data is older than 5 seconds. " +
@@ -146,7 +144,7 @@ func (h *Host) assessFor(t *target, reg *Registration) assessment {
 	case reg.load == LoadStartup && !a.mayBeLoaded:
 		h.assessStart(&a, t, reg, busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
-		a.status, a.detail = statusUnsupported, detailAttachOff
+		a.status, a.detail = statusUnsupported, protocol.RefusalDetail(protocol.RefusedAttach)
 	default:
 		h.assessLoad(&a, t, reg, busy)
 		a.collects = a.mayBeLoaded

@@ -105,19 +105,20 @@ func TestRefusalsNameTheirCause(t *testing.T) {
 	}
 
 	for answer, want := range map[string]string{
-		"OTHER dd-java-agent.jar":                   "another agent, dd-java-agent.jar. ",
-		"OTHER dd-java-agent.jar JAVA_TOOL_OPTIONS": "another agent, dd-java-agent.jar, set in JAVA_TOOL_OPTIONS. ",
-		"OTHER - JAVA_TOOL_OPTIONS":                 "another agent, set in JAVA_TOOL_OPTIONS. ",
-		"OTHER -":                                   "another agent. ",
-		"other":                                     "another agent. ",
-		"DEBUG - _JAVA_OPTIONS":                     "debugger (jdwp), set in _JAVA_OPTIONS. ",
-		"OTEL OTEL_SERVICE_NAME":                    "OpenTelemetry setting OTEL_SERVICE_NAME, ",
-		"MANAGER - JDK_JAVA_OPTIONS":                "security manager, set in JDK_JAVA_OPTIONS, ",
-		"FLAG --limit-modules":                      "Java option --limit-modules. ",
-		"ARCHIVE -Xshare:dump":                      "Java option -Xshare:dump, which ",
-		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS":    "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
-		"OTHER a;secret JAVA_TOOL_OPTIONS":          "another agent, set in JAVA_TOOL_OPTIONS. ",
-		"OTHER a.jar secret":                        "another agent, a.jar. ",
+		"OTHER dd-java-agent.jar":                          "another agent, dd-java-agent.jar. ",
+		"OTHER dd-java-agent.jar JAVA_TOOL_OPTIONS":        "another agent, dd-java-agent.jar, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER - JAVA_TOOL_OPTIONS":                        "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER -":                                          "another agent. ",
+		"other":                                            "another agent. ",
+		"DEBUG - _JAVA_OPTIONS":                            "debugger (jdwp), set in _JAVA_OPTIONS. ",
+		"OTEL OTEL_SERVICE_NAME":                           "OpenTelemetry setting OTEL_SERVICE_NAME, ",
+		"MANAGER - JDK_JAVA_OPTIONS":                       "security manager, set in JDK_JAVA_OPTIONS, ",
+		"FLAG --limit-modules":                             "Java option --limit-modules. ",
+		"ATTACH -XX:+DisableAttachMechanism _JAVA_OPTIONS": "-XX:+DisableAttachMechanism, set in _JAVA_OPTIONS, ",
+		"ARCHIVE -Xshare:dump":                             "Java option -Xshare:dump, which ",
+		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS":           "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
+		"OTHER a;secret JAVA_TOOL_OPTIONS":                 "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER a.jar secret":                               "another agent, a.jar. ",
 	} {
 		detail := protocol.RefusalDetail(answer)
 		assert.Contains(t, detail, want, answer)

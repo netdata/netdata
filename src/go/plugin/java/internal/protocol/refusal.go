@@ -26,7 +26,9 @@ const (
 	refusedJDK        = "jdk"
 	refusedInstrument = "instrument"
 	refusedArchive    = "archive"
-	refusedBundle     = "bundle"
+	// RefusedAttach means that an option rules out a load into the running JVM.
+	RefusedAttach = "attach"
+	refusedBundle = "bundle"
 	// RefusedHidden means that the application cannot read the bundle. The helper
 	// finds that itself.
 	RefusedHidden = "hidden"
@@ -114,6 +116,12 @@ var configurations = map[string]struct{ named, unnamed string }{
 			"If the application does not need the option, remove it and restart the application.",
 		unnamed: "The agent is not loaded into a JVM with a Java option that Netdata does not know%s. " +
 			"If the application does not need the option, remove it and restart the application.",
+	},
+	RefusedAttach: {
+		named: "The application has the Java option %s%s, which disallows a load into the running JVM. " +
+			"Set load to startup in the job to load the agent with the next start.",
+		unnamed: "The application has Java options%s that disallow a load into the running JVM. " +
+			"Set load to startup in the job to load the agent with the next start.",
 	},
 	refusedArchive: {
 		named: "The application has the Java option %s%s, which creates a class data archive or requires one. " +

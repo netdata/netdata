@@ -266,15 +266,25 @@ public final class LauncherTest {
         }
         add("debugger", refused("debug"), JAVA,
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0", "-jar", app);
-        for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name", "_JAVA_OPTIONS",
-                "JAVA_TOOL_OPTIONS")) {
-            add("variable " + variable, refused(variable.contains("JAVA") ? "flag" : "otel"), bundle -> {},
-                    Map.of(variable, "-Dtest.variable=x"), JAVA, "-jar", app);
+        for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name")) {
+            add("variable " + variable, refused("otel"), bundle -> {}, Map.of(variable, "x"), JAVA, "-jar", app);
+        }
+        for (String variable : List.of("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS")) {
+            add("harmless options in " + variable, STARTED, bundle -> {},
+                    Map.of(variable, "-Dtest.variable='x y' -Xmx100m --add-opens=java.base/java.lang=ALL-UNNAMED"),
+                    JAVA, "-jar", app);
+            add("OpenTelemetry property in " + variable, refused("otel"), bundle -> {},
+                    Map.of(variable, "-Xmx100m -Dotel.service.name=x"), JAVA, "-jar", app);
+            add("debugger in " + variable, refused("debug"), bundle -> {},
+                    Map.of(variable, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0"),
+                    JAVA, "-jar", app);
+            add("agent in " + variable, "application started, netdata-other, other agent\n", bundle -> {},
+                    Map.of(variable, otherAgent), JAVA, "-jar", app);
         }
         // A second agent must not get into the JVM, whatever the order.
         String refusedOther = "application started, netdata-other, other agent\n";
         add("agent on the command line", refusedOther, JAVA, otherAgent, "-jar", app);
-        add("agent before the launcher", refusedOther.replace("netdata-other", "netdata-options"), bundle -> {},
+        add("agent before the launcher", refusedOther, bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", otherAgent + " LAUNCHER"), JAVA, "-jar", app);
         add("agent before the launcher on the command line", refusedOther, bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", ""), JAVA, otherAgent, "LAUNCHER", "-jar", app);

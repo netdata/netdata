@@ -124,19 +124,20 @@ public final class Eligibility {
         return key.toLowerCase(Locale.ROOT).replace('_', '.').replace('-', '.').startsWith("otel.");
     }
 
-    /**
-     * Checks the environment of the application. Only the launch option of this launcher is accepted. Without a
-     * launcher, no option is.
-     */
-    public static String refuseVariables(Iterable<Map.Entry<String, String>> environment, Path launcher) {
-        String refusal = null;
+    /** Refuses environment variables that would change the agent. */
+    public static String refuseVariables(Iterable<Map.Entry<String, String>> environment) {
         for (Map.Entry<String, String> variable : environment) {
-            String name = variable.getKey();
-            if (isOtelSetting(name)) return about(OTEL, name, null);
-            if (name.equals("JAVA_TOOL_OPTIONS") || name.equals("_JAVA_OPTIONS")) return about(FLAG, "", name);
-            if (name.equals(LAUNCH_VARIABLE) && !isLaunchOption(variable.getValue(), launcher)) refusal = OPTIONS;
+            if (isOtelSetting(variable.getKey())) return about(OTEL, variable.getKey(), null);
         }
-        return refusal;
+        return null;
+    }
+
+    /** Refuses options that the launch option would replace, because the application needs them. */
+    public static String refuseLaunchVariable(Iterable<Map.Entry<String, String>> environment, Path launcher) {
+        for (Map.Entry<String, String> variable : environment) {
+            if (variable.getKey().equals(LAUNCH_VARIABLE) && !isLaunchOption(variable.getValue(), launcher)) return OPTIONS;
+        }
+        return null;
     }
 
     /**

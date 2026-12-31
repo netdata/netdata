@@ -126,38 +126,22 @@ public final class NetdataAttachTest {
         requireAnswer("OTHER a.jar", Eligibility.refuseOptions(List.of("-javaagent:a.jar", "-agentlib:jdwp"), null, null));
     }
 
-    private static String refuse(String environment, Path launcher) throws Exception {
-        return Eligibility.refuseVariables(NetdataAttach.parseEnvironment(environment), launcher);
+    /** Checks an environment and a command line without options in front of -jar. */
+    private static String refuse(String environment, Path launcher, boolean running, String... options) throws Exception {
+        var variables = NetdataAttach.parseEnvironment(environment);
+        return NetdataAttach.refuseConfiguration(
+                NetdataAttach.sources(List.of(options), variables), variables, launcher, running);
     }
 
     private static void testConfiguration() throws Exception {
-        require(refuse("", null) == null);
-        require(refuse("PATH=/usr/bin\0EMPTY=\0", null) == null);
-        for (String key : new String[]{"OTEL_METRICS_EXPORTER", "otel.javaagent.configuration-file"}) {
-            requireAnswer("OTEL " + key, refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=secret\0", null));
-        }
-        for (String key : new String[]{"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"}) {
-            requireAnswer("FLAG - " + key, refuse("JDK_JAVA_OPTIONS=x\0ABC=1\0" + key + "=secret\0", null));
-        }
         Path launcher = Files.createTempFile("netdata-java-start", ".jar");
         try {
             Path link = launcher.resolveSibling(launcher.getFileName() + ".link");
             Files.createSymbolicLink(link, launcher);
             try {
-                for (Path path : new Path[]{launcher, link}) {
-                    require(refuse("JDK_JAVA_OPTIONS=-javaagent:" + path + "\0", launcher) == null);
-                    // Nothing that is already there may be taken over.
-                    require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=-javaagent:" + path + "\0", null)));
-                }
+                testEnvironments(launcher, link);
             } finally {
                 Files.delete(link);
-            }
-            for (String value : new String[]{"", "-Xmx1g", "-javaagent:", "-javaagent:/missing.jar",
-                    "-javaagent:" + launcher + "=x", "-javaagent:" + launcher + " -Xmx1g", launcher.toString()}) {
-                require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=" + value + "\0", launcher)));
-                // One value of two can be hidden behind the other.
-                require("OPTIONS".equals(refuse("JDK_JAVA_OPTIONS=" + value + "\0JDK_JAVA_OPTIONS=-javaagent:"
-                        + launcher + "\0", launcher)));
             }
         } finally {
             Files.delete(launcher);
@@ -183,6 +167,97 @@ public final class NetdataAttachTest {
         requireAnswer(null, Eligibility.refuseProperties(system));
     }
 
+    private static void testEnvironments(Path launcher, Path link) throws Exception {
+        String own = "JDK_JAVA_OPTIONS=-javaagent:";
+        for (boolean running : new boolean[]{false, true}) {
+            for (String harmless : new String[]{"", "PATH=/usr/bin\0EMPTY=\0", own + launcher + "\0", own + link + "\0",
+                    "JAVA_TOOL_OPTIONS=\0", "JAVA_TOOL_OPTIONS=-Xmx1g -Dfile.encoding=UTF-8\0_JAVA_OPTIONS=-Dx='a b'\0",
+                    "JAVA_TOOL_OPTIONS=-XX:+ExitOnOutOfMemoryError --add-opens=java.base/java.lang=ALL-UNNAMED\0"}) {
+                requireAnswer(null, refuse(harmless, launcher, running));
+            }
+            for (String key : new String[]{"OTEL_METRICS_EXPORTER", "otel.javaagent.configuration-file"}) {
+                requireAnswer("OTEL " + key, refuse("ABC=1\0" + key + "=secret\0", launcher, running));
+            }
+            for (String key : new String[]{"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"}) {
+                Map<String, String> refused = Map.of(
+                        "-javaagent:/opt/dd-java-agent.jar=secret -Xmx1g", "OTHER dd-java-agent.jar ",
+                        "-Xmx1g '-javaagent:/opt/a b/agent.jar'", "OTHER agent.jar ",
+                        "-java\"agent:/opt/x.jar\"", "OTHER x.jar ",
+                        "-Dx=y\n-agentlib:jdwp=address=secret", "DEBUG - ",
+                        "-Dotel.service.name=secret", "OTEL otel.service.name ",
+                        "-Djava.security.manager", "MANAGER - ",
+                        "@secret", "FLAG - ",
+                        "-Xmx1g -Dx='secret", "FLAG - ",
+                        "-XX:ArchiveClassesAtExit=secret", "ARCHIVE -XX:ArchiveClassesAtExit ",
+                        "-Xshare:dump", "ARCHIVE -Xshare:dump ");
+                for (var value : refused.entrySet()) {
+                    requireAnswer(value.getValue() + key,
+                            refuse(key + "=" + value.getKey() + "\0", launcher, running, "-Dserver.port=1"));
+                }
+                // One value of two can be hidden behind the other.
+                requireAnswer("FLAG - " + key, refuse(key + "=-Dx=y\0" + key + "=-Dx=y\0", launcher, running));
+            }
+            // Another variable is none of the JVM.
+            requireAnswer(null, refuse("JAVA_OPTS=-javaagent:x.jar\0MY_JAVA_TOOL_OPTIONS=x\0", launcher, running));
+        }
+
+        // The launch option replaces the variable, so the application would lose what is there.
+        for (String value : new String[]{"", "-Xmx1g", "-javaagent:" + launcher + " -Xmx1g"}) {
+            requireAnswer("OPTIONS", refuse("JDK_JAVA_OPTIONS=" + value + "\0", launcher, false));
+            requireAnswer(null, refuse("JDK_JAVA_OPTIONS=" + value + "\0", launcher, true));
+        }
+        for (String agent : new String[]{"/missing.jar", launcher + "=x"}) {
+            String name = agent.substring(agent.lastIndexOf('/') + 1).replace("=x", "");
+            requireAnswer("OTHER " + name + " JDK_JAVA_OPTIONS", refuse(own + agent + "\0", launcher, false));
+        }
+
+        // They rule out a load into the running JVM, but not a start with the agent.
+        for (String option : new String[]{"-XX:+DisableAttachMechanism", "-XX:-EnableDynamicAgentLoading"}) {
+            requireAnswer(null, refuse("JAVA_TOOL_OPTIONS=" + option + "\0", launcher, false));
+            requireAnswer("ATTACH " + option + " JAVA_TOOL_OPTIONS",
+                    refuse("JAVA_TOOL_OPTIONS=" + option + "\0", launcher, true));
+        }
+    }
+
+    /** What Java 17, 21 and 25 make of these values. */
+    private static void testSplit() {
+        var expected = Map.ofEntries(
+                Map.entry("", List.of()),
+                Map.entry(" \t ", List.of()),
+                Map.entry("-Xmx1g", List.of("-Xmx1g")),
+                Map.entry("  -Da=1\t-Db=2\n-Dc=3\u000b-Dd=4\f-De=5\r-Df=6 ",
+                        List.of("-Da=1", "-Db=2", "-Dc=3", "-Dd=4", "-De=5", "-Df=6")),
+                Map.entry("-Da=1\u00a0-Db=2", List.of("-Da=1\u00a0-Db=2")),
+                Map.entry("-Da='x y' \"-Db=1 2\"", List.of("-Da=x y", "-Db=1 2")),
+                Map.entry("-Da='it is \"x\"'", List.of("-Da=it is \"x\"")),
+                Map.entry("'-Xm'x\"64m\"", List.of("-Xmx64m")),
+                Map.entry("-Da=\\' -Xmx1g'", List.of("-Da=\\ -Xmx1g")),
+                Map.entry("-Da=1 ''", List.of("-Da=1", "")),
+                Map.entry("-Da='1 2", List.of("-Da=1 2", "")),
+                Map.entry("-Da=1 '", List.of("-Da=1", "", "")));
+        for (var value : expected.entrySet()) {
+            require(NetdataAttach.split(value.getKey()).equals(value.getValue()));
+        }
+    }
+
+    /** The JVM takes the last value: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, the command line, _JAVA_OPTIONS. */
+    private static void testOrder() throws Exception {
+        long mib = 1 << 20;
+        String tool = "JAVA_TOOL_OPTIONS=-Xmx1g\0";
+        String jdk = "JDK_JAVA_OPTIONS=-Xmx2g\0";
+        String last = "_JAVA_OPTIONS=-XX:MaxHeapSize=3g\0";
+        var heaps = Map.of(tool, 1024L, tool + jdk, 2048L, jdk + tool, 2048L, last + tool + jdk, 3072L, "", 256L);
+        for (var heap : heaps.entrySet()) {
+            var environment = NetdataAttach.parseEnvironment(heap.getKey());
+            require(NetdataAttach.maximumHeap(
+                    NetdataAttach.options(NetdataAttach.sources(List.of(), environment)), 1024 * mib) == heap.getValue() * mib);
+            // The command line comes after two of them.
+            long expected = heap.getKey().contains(last) ? 3072 : 64;
+            require(NetdataAttach.maximumHeap(
+                    NetdataAttach.options(NetdataAttach.sources(List.of("-Xmx64m"), environment)), 0) == expected * mib);
+        }
+    }
+
     private static void testRuntimes() throws Exception {
         String temurin = "IMPLEMENTOR=\"Eclipse Adoptium\"\nJAVA_VERSION=\"21.0.12.1\"\nMODULES=\"java.base\"\n";
         require(NetdataAttach.supportedRuntime(temurin));
@@ -196,21 +271,18 @@ public final class NetdataAttachTest {
 
     }
 
-    private static void testLaunches() throws Exception {
-        var environment = NetdataAttach.parseEnvironment("PATH=/usr/bin\0");
-        requireAnswer(null, NetdataAttach.refuseConfiguration(List.of("-Xmx1g", "-Xshare:auto", "-Xshare:off",
-                "-XX:SharedArchiveFile=a.jsa", "-XX:-AutoCreateSharedArchive",
-                "-Dx=-XX:ArchiveClassesAtExit=a.jsa", "-Dy", "-Djava.security.manager=disallow"), environment, null));
+    private static void testArchives() throws Exception {
+        Path launcher = Path.of("/launcher.jar");
+        requireAnswer(null, refuse("", launcher, false, "-Xmx1g", "-Xshare:auto", "-Xshare:off",
+                "-XX:SharedArchiveFile=a.jsa", "-XX:-AutoCreateSharedArchive", "-Dx=-XX:ArchiveClassesAtExit=a.jsa"));
         for (String option : new String[]{"-Xshare:dump", "-Xshare:on", "-XX:ArchiveClassesAtExit=a.jsa",
                 "-XX:+AutoCreateSharedArchive", "-XX:+RecordDynamicDumpInfo", "-XX:+DumpSharedSpaces",
                 "-XX:+DynamicDumpSharedSpaces", "-XX:VMOptionsFile=a", "-XX:Flags=a", "-XX:AOTMode=on",
                 "-XX:AOTCacheOutput=a.aot", "-XX:+AOTClassLinking"}) {
-            requireAnswer("ARCHIVE " + option.split("=")[0],
-                    NetdataAttach.refuseConfiguration(List.of(option, "-Xmx1g"), environment, null));
+            for (boolean running : new boolean[]{false, true}) {
+                requireAnswer("ARCHIVE " + option.split("=")[0], refuse("", launcher, running, option, "-Xmx1g"));
+            }
         }
-        requireAnswer("OTEL otel.x", NetdataAttach.refuseConfiguration(List.of("-Dotel.x=y"), environment, null));
-        requireAnswer("OPTIONS", NetdataAttach.refuseConfiguration(List.of(),
-                NetdataAttach.parseEnvironment("JDK_JAVA_OPTIONS=-Xmx1g\0"), null));
     }
 
     /** What procfs shows of a process. */
@@ -227,29 +299,36 @@ public final class NetdataAttachTest {
             Files.writeString(proc.resolve("environ"), "PATH=/usr/bin\0");
             Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/server/libjvm.so\n");
             // The application comes first, then the runtime, then its configuration.
-            for (Path launcher : new Path[]{Path.of("/launcher.jar"), null}) {
-                requireAnswer("STACK", NetdataAttach.examine(proc, launcher));
-            }
+            Path launcher = Files.writeString(proc.resolve("netdata-java-start.jar"), "");
+            requireAnswer("STACK", NetdataAttach.examine(proc, launcher, false));
+            requireAnswer("STACK", NetdataAttach.examine(proc, launcher, true));
             Files.writeString(jar, "");
             Files.createSymbolicLink(proc.resolve("fd/4"), jar);
             writeApplication(jar, "3.5.6");
-            requireAnswer("BOOT 3.5.6 3.5.7", NetdataAttach.examine(proc, null));
+            requireAnswer("BOOT 3.5.6 3.5.7", NetdataAttach.examine(proc, launcher, true));
             writeApplication(jar, "3.5.7");
-            requireAnswer("JDK", NetdataAttach.examine(proc, Path.of("/launcher.jar")));
-            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, null)); // A load asks the JVM for its version.
+            requireAnswer("JDK", NetdataAttach.examine(proc, launcher, false));
+            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, launcher, true)); // A load asks the JVM for its version.
             Files.writeString(home.resolve("release"), "JAVA_VERSION=\"24.0.2\"\n");
-            requireAnswer("JDK", NetdataAttach.examine(proc, null));
+            requireAnswer("JDK", NetdataAttach.examine(proc, launcher, true));
             Files.writeString(home.resolve("release"), "JAVA_VERSION=\"21.0.9\"\n");
-            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, null));
+            requireAnswer("INSTRUMENT", NetdataAttach.examine(proc, launcher, true));
             Files.writeString(home.resolve("lib/libinstrument.so"), "");
-            requireAnswer("READY", NetdataAttach.examine(proc, null));
+            for (boolean running : new boolean[]{false, true}) {
+                requireAnswer("READY", NetdataAttach.examine(proc, launcher, running));
+                Files.writeString(proc.resolve("environ"), "JAVA_TOOL_OPTIONS=-javaagent:/opt/dd-java-agent.jar\0");
+                requireAnswer("OTHER dd-java-agent.jar JAVA_TOOL_OPTIONS", NetdataAttach.examine(proc, launcher, running));
+                Files.writeString(proc.resolve("environ"), "JDK_JAVA_OPTIONS=-javaagent:" + launcher + "\0");
+                requireAnswer("PRESENT", NetdataAttach.examine(proc, launcher, running));
+                Files.writeString(proc.resolve("environ"), "PATH=/usr/bin\0");
+            }
             // An agent that no option shows.
             Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/libinstrument.so\n");
-            requireAnswer("OTHER -", NetdataAttach.examine(proc, null));
+            requireAnswer("OTHER -", NetdataAttach.examine(proc, launcher, true));
             Files.writeString(proc.resolve("maps"), "7f00 r-xp 00000000 08:01 1 /jdk/lib/libjdwp.so\n");
-            requireAnswer("DEBUG -", NetdataAttach.examine(proc, null));
+            requireAnswer("DEBUG -", NetdataAttach.examine(proc, launcher, true));
             Files.writeString(proc.resolve("environ"), "OTEL_SERVICE_NAME=secret\0");
-            requireAnswer("OTEL OTEL_SERVICE_NAME", NetdataAttach.examine(proc, null));
+            requireAnswer("OTEL OTEL_SERVICE_NAME", NetdataAttach.examine(proc, launcher, true));
         } finally {
             try (var files = Files.walk(proc)) {
                 files.sorted(Comparator.reverseOrder()).forEach(file -> file.toFile().delete());
@@ -325,10 +404,11 @@ public final class NetdataAttachTest {
         Path process = Files.createDirectory(proc.resolve("7"));
         Path cgroups = Files.createDirectories(proc.resolve("cgroups"));
         List<Path> files = List.of(process.resolve("cmdline"), process.resolve("cgroup"), proc.resolve("meminfo"),
+                process.resolve("environ"),
                 cgroups.resolve("cgroup.controllers"), cgroups.resolve("shop/cgroup.controllers"));
         Files.createDirectory(cgroups.resolve("shop"));
         List<String> contents = List.of("java\0-Xmx64m\0-jar\0a.jar\0", "0::/shop\n",
-                "MemTotal: 2097152 kB\nMemAvailable: 2097152 kB\n", "", "");
+                "MemTotal: 2097152 kB\nMemAvailable: 2097152 kB\n", "", "", "");
         try {
             for (int i = 0; i < files.size(); i++) Files.writeString(files.get(i), contents.get(i));
             var memory = new Memory(proc, "7", cgroups);
@@ -348,7 +428,33 @@ public final class NetdataAttachTest {
                 Files.writeString(files.get(1), "");
                 require(NetdataAttach.examineMemory(process, memory, running).equals("CGROUP"));
             }
+
+            // A heap from a variable counts below a limit, and only the last value does. A missed one could get the
+            // application killed.
+            Files.writeString(files.get(1), contents.get(1));
+            Files.writeString(files.get(2), contents.get(2));
+            Files.writeString(process.resolve("smaps_rollup"), "Pss_Anon: 102400 kB\nPss_Shmem: 0 kB\n");
+            for (var limit : Map.of("max", "1073741824\n", "high", "max\n", "current", "0\n", "stat", "inactive_file 0\n")
+                    .entrySet()) {
+                Files.writeString(cgroups.resolve("shop/memory." + limit.getKey()), limit.getValue());
+            }
+            for (boolean running : new boolean[]{false, true}) {
+                for (var heap : Map.of("", "READY", "JAVA_TOOL_OPTIONS=-Xmx900m\0", "READY",
+                        "_JAVA_OPTIONS=-Xmx900m\0", "M", "_JAVA_OPTIONS='-Xmx900m' -Xmx64m\0", "READY",
+                        "_JAVA_OPTIONS=-Xmx64m -XX:MaxHeapSize=900m\0", "M").entrySet()) {
+                    Files.writeString(process.resolve("environ"), heap.getKey());
+                    require(NetdataAttach.examineMemory(process, memory, running).startsWith(heap.getValue()));
+                }
+                Files.writeString(files.get(0), "java\0-jar\0a.jar\0");
+                Files.writeString(process.resolve("environ"), "JAVA_TOOL_OPTIONS=-Xmx900m\0");
+                require(NetdataAttach.examineMemory(process, memory, running).startsWith("M"));
+                Files.writeString(files.get(0), contents.get(0));
+            }
         } finally {
+            Files.deleteIfExists(process.resolve("smaps_rollup"));
+            for (String limit : List.of("max", "high", "current", "stat")) {
+                Files.deleteIfExists(cgroups.resolve("shop/memory." + limit));
+            }
             for (Path file : files) Files.deleteIfExists(file);
             for (Path directory : List.of(cgroups.resolve("shop"), cgroups, process, proc)) Files.delete(directory);
         }
@@ -393,7 +499,9 @@ public final class NetdataAttachTest {
         }
         testConfiguration();
         testRuntimes();
-        testLaunches();
+        testSplit();
+        testOrder();
+        testArchives();
         testOptions();
         testProcesses();
         testHeaps();
