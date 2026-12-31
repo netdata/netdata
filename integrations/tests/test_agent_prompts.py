@@ -1519,15 +1519,20 @@ class OtelPromptTest(unittest.TestCase):
     SCOPE = ('In scope for this task: the code and configuration of my own application that I name, only to make it '
              'send telemetry to Netdata.')
     ENTRIES = {'otel', 'logs-opentelemetry'}
-    # The only passage about the certificate of a listener. The agent never sets one.
+    # The only passage about the certificate of the OTLP/gRPC listener. The agent never sets one.
     TLS_LISTENER = (
-        'If the file or a variable sets a certificate for the listener to use (`tls.cert_file`, or '
-        '`endpoint.tls_cert_path` in older files), it accepts only TLS, even on `127.0.0.1`: tell me, and change '
-        'nothing about that listener. Then stop and wait until I give you the address that the certificate is valid '
-        'for, and the paths of any certificate files that the sender needs. Never open these files. In the steps '
-        'below, use what I gave you in place of the address without TLS and of `tls.insecure: true`. If the '
-        'application sends directly to Netdata, write that address in step 8 with `https://`, even if it is '
-        '`localhost`.'
+        'If the file or a variable sets a certificate for the OTLP/gRPC listener '
+        '(`receivers.otlp.protocols.grpc.tls.cert_file`, or `endpoint.tls_cert_path` in older files), it accepts only '
+        'TLS, even on `127.0.0.1`: tell me, and change nothing about that listener. Then stop and wait until I give '
+        'you the address that the certificate is valid for, and the paths of any certificate files that the sender '
+        'needs. Never open these files. In the steps below, use what I gave you in place of the address without TLS '
+        'and of `tls.insecure: true`. If the application sends directly to Netdata, write that address in step 8 with '
+        '`https://`, even if it is `localhost`.'
+    )
+    # The only passage about an exporter for an address that I gave.
+    OTHER_ADDRESS_EXPORTER = (
+        'For an address that I gave you in step 2 or in this step, give me an exporter for that address and its '
+        'protocol instead, without `tls.insecure: true` if the address uses TLS.'
     )
 
     # Full sentences: a prompt that keeps the words but weakens the requirement must fail.
@@ -1539,8 +1544,9 @@ class OtelPromptTest(unittest.TestCase):
             'in the rules below: tell me exactly what to change there, and wait for me.',
             'Ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until '
             'I confirm it. - The application, where its code and configuration are, and how it is started.',
-            'If the application already sends telemetry elsewhere, tell me how these settings would affect that, and '
-            'wait for my decision.',
+            'Do step 4 before you tell me what to add to the Collector. On either route, if the application already '
+            'sends telemetry elsewhere, tell me how sending to Netdata this way would affect that, and wait for my '
+            'decision. 4. Check that',
             'Change nothing in the application that is not needed to send telemetry.',
             'Install dependencies only inside this application. If something must be installed system-wide, or set in '
             'a file that other applications use, tell me what, and wait for me.',
@@ -1552,11 +1558,22 @@ class OtelPromptTest(unittest.TestCase):
             'By default the plugin receives OTLP/gRPC on `127.0.0.1:4317`, and OTLP/HTTP is off. That needs no change.',
             'If it has an `otel.yaml`, read it, but do not change it yet.',
             "`NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I set any.",
+            'Where both have the same setting, only the variable counts.',
+            'If a listener has a port other than its default, use its port in the steps below.',
             'If the file or a variable sets a listener to an address other than `127.0.0.1`, tell me, and change '
             'nothing about that listener.',
+            'If this is the OTLP/gRPC listener, `127.0.0.1` reaches it only when it listens on every interface. If it '
+            'does not, and it has no certificate, treat it in step 4 as an address that cannot be reached.',
+            'If the file or a variable turns the OTLP/gRPC listener off (`receivers.otlp.protocols.grpc.enabled` is '
+            '`false`, or `NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_GRPC_ENABLED` is `false`, `0` or `no`, in any '
+            'letter case), do not turn it on: tell me and stop.',
             TLS_LISTENER,
+            'If the application sends directly to Netdata and I gave you no address, use `127.0.0.1`, not '
+            '`localhost`, which can resolve to an IPv6 address: the plugin listens on IPv4.',
             "It can only when both run on this machine and share its network, so not from another machine, and not "
             "when one of them is in a container that does not use the host's network.",
+            'If I gave you an address in step 2 that is not loopback, ask me instead whether what sends to Netdata can '
+            'reach it.',
             'Never change the address of a listener: each listener has a single `endpoint`, so changing it also cuts '
             'off everything that already sends to it.',
             'If the address cannot be reached, or if I ask you to expose the receiver, change nothing. Tell me that '
@@ -1564,7 +1581,8 @@ class OtelPromptTest(unittest.TestCase):
             'exposing '
             "it needs TLS, and that I must set this up by hand with Netdata's guide, [Securing the OTLP Endpoint]"
             '(/docs/opentelemetry/securing-the-otlp-endpoint.md). Then stop and wait for me.',
-            'Only if I say that the receiver is already exposed and working, use the address and protocol I give you.',
+            'Only if I say that the receiver is already exposed and working, use the address and protocol I give you, '
+            'in place of any address I gave you in step 2.',
             'If that address is not loopback and does not use TLS, tell me that the telemetry crosses the network '
             'unencrypted, and wait for me.',
             "Show me what the checks show and the errors of the application's exporter, and stop. Do not change the "
@@ -1572,12 +1590,19 @@ class OtelPromptTest(unittest.TestCase):
             'of a listener or a firewall to make data arrive.',
         ),
         'OTLP/HTTP': (
-            'Use OTLP/gRPC, which needs no change to Netdata. Turn on OTLP/HTTP only if the application sends directly '
-            'to Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC.',
-            'If it is already on, leave it as it is and use it, as long as its address is `127.0.0.1`. Before you turn '
-            'it on, check all of these:',
-            'The address of the OTLP/HTTP listener must be `127.0.0.1`, in `otel.yaml` and in the variables of step 2. '
-            'If it is another address, do not turn on OTLP/HTTP: tell me and stop.',
+            '5. If the application sends directly to Netdata and its OpenTelemetry SDK cannot send with the protocol '
+            'of the address I gave you in step 4 or, if I gave you none there, in step 2 (OTLP/gRPC), change nothing, '
+            'tell me and stop.',
+            'If I gave you an address and protocol in step 4, use them for what sends to Netdata, change nothing '
+            'in Netdata, and skip the rest of this step and step 6.',
+            'Otherwise, use OTLP/gRPC to send to Netdata: it needs no change to Netdata. Use OTLP/HTTP only if the '
+            'application sends directly to Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC. In that case:',
+            '- If OTLP/HTTP is already on, its address is `127.0.0.1` and it has no certificate '
+            '(`receivers.otlp.protocols.http.tls.cert_file`), leave it as it is and use it.',
+            '- If it is already on with another address or with a certificate, do not use it: tell me and stop.',
+            '- If it is off, turn it on in step 6, but first check all of these:',
+            'The address of the OTLP/HTTP listener must be `127.0.0.1`, and it must have no certificate, in '
+            '`otel.yaml` and in the variables of step 2. If not, do not turn on OTLP/HTTP: tell me and stop.',
             "`NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_HTTP_ENABLED` must not be `false`, `0` or `no`, in any letter "
             "case, in Netdata's environment: each of these overrides the file and keeps OTLP/HTTP off. If it is, tell "
             'me and stop.',
@@ -1601,6 +1626,7 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'show before applying': (
             'Prepare the change to the application, without applying it.',
+            '3. Read the current documentation of the official OpenTelemetry SDK for the language of the application. '
             'If it does not support a signal I need, tell me and stop.',
             'Show me the complete change to the code, the dependencies and the configuration before you apply any of '
             'it, and wait for my approval.',
@@ -1612,9 +1638,21 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'collector': (
             'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether '
-            'the application must send to it or directly to Netdata. If to the Collector, tell me what to add to it, '
-            'and wait until I say it is done:',
-            'tell me to set this header in the Collector\'s exporter instead.',
+            'the application must send to it or directly to Netdata. If to the Collector, also ask me for the protocol '
+            'and the address of its OTLP receiver, as the application reaches it. If the SDK cannot send with that '
+            'protocol, tell me and stop. Do step 4 before you tell me what '
+            'to add to the Collector.',
+            'If the application sends to the Collector, now tell me what to add to it, and wait until I say it is '
+            'done:',
+            OTHER_ADDRESS_EXPORTER,
+            'The exporter must keep its default protobuf encoding and gzip compression. If the Collector shares '
+            "Netdata's network, it cannot listen on a port that Netdata uses: 4317, and 4318 when OTLP/HTTP is on.",
+            'If `auth.enabled` is `true` in Netdata, what sends logs or traces to Netdata must name its tenant: '
+            'first ask me for the tenant name, and include the header `x-scope-orgid` with that name in this '
+            'exporter.',
+            'If the application sends directly to Netdata and `auth.enabled` is `true` there, it must name its tenant '
+            'to send logs or traces. Ask me for the tenant name, and add `x-scope-orgid=<tenant name>` to '
+            '`OTEL_EXPORTER_OTLP_HEADERS`, next to the headers it already has.',
         ),
     }
 
@@ -1654,12 +1692,13 @@ class OtelPromptTest(unittest.TestCase):
     def test_the_two_prompts_differ_only_in_their_signals(self):
         self.assertEqual(self.ENTRIES, set(self.source))
         all_signals, logs = (self.source[name].splitlines() for name in ('otel', 'logs-opentelemetry'))
+        logs = [line.replace('in its logs pipeline only', 'in the pipeline of each signal I chose') for line in logs]
         expected = (
-            (logs, all_signals, ['My application sends its logs', '3. If an OpenTelemetry Collector runs',
+            (logs, all_signals, ['My application sends its logs',
                                  '   - This prompt covers logs only', '10. Ask me', '1. Run `curl', '2. The chart',
                                  "3. Ask me to open the node's Logs tab", 'If check 1 or 2 finds nothing']),
             (all_signals, logs, ['My application sends the OpenTelemetry signals', '- The signals to send',
-                                 '3. If an OpenTelemetry Collector runs', '   - Set `OTEL_METRICS_EXPORTER`',
+                                 '   - Set `OTEL_METRICS_EXPORTER`',
                                  '   - For metrics, do not use exponential histograms', '10. For metrics, first',
                                  '1. Run `curl', '   - Traces: a chart', '   - Metrics: charts',
                                  '2. For logs and traces',
@@ -1672,9 +1711,27 @@ class OtelPromptTest(unittest.TestCase):
 
     def test_collector_gets_only_the_signals_of_the_prompt(self):
         exporter = ('an OTLP/gRPC exporter with `endpoint: "127.0.0.1:4317"` and `tls.insecure: true`, which is right '
-                    'only for this loopback address, in {}. It must keep')
+                    'only for this loopback address, in {}. For an address')
         self.assertIn(exporter.format('the pipeline of each signal I chose'), self.prompts['otel'])
         self.assertIn(exporter.format('its logs pipeline only'), self.prompts['logs-opentelemetry'])
+
+    def test_every_check_that_can_stop_comes_before_a_change(self):
+        for name, source in self.source.items():
+            with self.subTest(name):
+                steps = re.split(r'^\d+\. ', source.partition('## Steps')[2].partition('## Verify')[0],
+                                 flags=re.MULTILINE)
+                listeners, choice, reach, protocol, change = steps[2:7]
+                self.assertIn('turns the OTLP/gRPC listener off', listeners)
+                self.assertTrue(choice.startswith('Read the current documentation of the official OpenTelemetry SDK'))
+                self.assertNotIn('exporter', choice)
+                self.assertLess(reach.index('If the address cannot be reached'), reach.index('now tell me what to add'))
+                self.assertLess(reach.index('use the address and protocol I give you'),
+                                reach.index('now tell me what to add'))
+                self.assertTrue(protocol.startswith('If the application sends directly to Netdata and its '
+                                                    'OpenTelemetry SDK cannot send with the protocol'))
+                self.assertLess(protocol.index('tell me and stop'), protocol.index('skip the rest of this step'))
+                self.assertIn('restart Netdata', change)
+                self.assertNotIn('documentation', steps[7])
 
     def test_no_prompt_configures_tls_or_another_address(self):
         for name, prompt in self.prompts.items():
@@ -1685,18 +1742,22 @@ class OtelPromptTest(unittest.TestCase):
                                     'crosses the network unencrypted, and wait for me.', '')
                 # A listener that already has a certificate keeps it, and I say how to reach it.
                 rest = rest.replace(self.TLS_LISTENER, '')
+                rest = rest.replace(self.OTHER_ADDRESS_EXPORTER, '')
+                # An OTLP/HTTP listener with a certificate is not used.
+                rest = rest.replace('it has no certificate (`receivers.otlp.protocols.http.tls.cert_file`)', '')
                 # The exporter of a Collector uses TLS unless told not to; the receiver on loopback has none.
                 rest = rest.replace('`tls.insecure: true`, which is right only for this loopback address', '')
                 self.assertNotRegex(rest, r'(?i)tls|cert_file|key_file|client_ca|https://|0\.0\.0\.0|\[?::\]?')
                 self.assertEqual({'127.0.0.1'}, set(re.findall(r'\b\d+\.\d+\.\d+\.\d+\b', rest)))
                 self.assertNotIn('journalctl', prompt)
 
-    def test_another_address_replaces_only_a_direct_one(self):
+    def test_an_address_i_gave_replaces_only_a_direct_one(self):
         for name, prompt in self.prompts.items():
             with self.subTest(name):
-                self.assertIn('If the application sends directly to Netdata and I gave you another address in step 2 '
-                              'or 4, use that one.', prompt)
-                self.assertNotIn('If I gave you another address', prompt)
+                self.assertIn('If the application sends directly to Netdata and I gave you an address in step 2 or 4, '
+                              'use that one.', prompt)
+                self.assertNotIn('another address that I gave', prompt)
+                self.assertNotIn('I gave you another address', prompt)
                 self.assertNotIn('In step 8, write that address', prompt)
 
     def test_guide_link_works_outside_the_repository(self):
