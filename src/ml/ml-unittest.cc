@@ -2843,6 +2843,47 @@ static void ml_life_test_obsolete_chart(RRDHOST *host, ml_life_phase phase)
     rrdset_free_obsolete_time_s = saved;
 }
 
+// The service deletes the dimensions of an obsolete chart even when the chart itself is in use and stays. Their requests
+// must be dropped, not retried until the chart is freed.
+static void ml_life_test_obsolete_chart_in_use(RRDHOST *host)
+{
+    fprintf(stderr, "  delete the dimension of an obsolete chart that is in use...\n");
+    ml_life_chart c = ml_life_chart_create(host, "obsolete-in-use");
+
+    time_t saved = rrdset_free_obsolete_time_s;
+    rrdset_free_obsolete_time_s = -10;      // no idle time needed
+
+    ml_life_park(c, ML_LIFE_SORTING);
+    RRDSET_ACQUIRED *rsa = rrdset_acquire(host, c.id.c_str());
+    rrdset_is_obsolete___safe_from_collector_thread(c.st);
+    ml_life_run("free obsolete charts", run_maintenace);
+    ML_LIFE_CHECK(rrdset_acquired_to_rrdset(rsa) == c.st && c.dim->chart->rs == c.st && !c.dim->rd,
+                  "the dimension is deleted and the chart stays");
+
+    enum ml_worker_result res = ml_worker_create_new_model(nullptr, c.dim);
+    ML_LIFE_CHECK(res == ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION, "the request of the deleted dimension is dropped");
+
+    bool was_orphan = rrdhost_flag_check(host, RRDHOST_FLAG_ORPHAN);
+    rrdhost_flag_set(host, RRDHOST_FLAG_ORPHAN);
+    res = ml_worker_create_new_model(nullptr, c.dim);
+    if (!was_orphan)
+        __atomic_and_fetch(&host->flags, (RRDHOST_FLAGS)~RRDHOST_FLAG_ORPHAN, __ATOMIC_RELEASE);
+    ML_LIFE_CHECK(res == ML_WORKER_RESULT_NULL_ACQUIRED_DIMENSION, "also when the node is disconnected");
+
+    ml_life_unpark(c, ML_LIFE_SORTING);
+    ML_LIFE_CHECK(ml_life_wait_for([&c] { return __atomic_load_n(&c.dim->refcount, __ATOMIC_ACQUIRE) == 1; }),
+                  "the training threads drop it while the chart stays");
+
+    rrdset_acquired_release(rsa);
+    ML_LIFE_CHECK(ml_life_wait_for([&c] {
+        run_maintenace();
+        return ml_life_chart_is_gone(c.host, c.id);
+    }), "the obsolete chart is freed once it is not in use");
+    ml_life_chart_release(c);
+
+    rrdset_free_obsolete_time_s = saved;
+}
+
 static bool ml_life_is_training(const ml_life_chart &c)
 {
     spinlock_lock(&c.dim->slock);
@@ -3073,6 +3114,7 @@ extern "C" int ml_lifecycle_unittest(void)
         ml_life_test_delete_chart(host, phase);
         ml_life_test_obsolete_chart(host, phase);
     }
+    ml_life_test_obsolete_chart_in_use(host);
     ml_life_test_delete_dimension_while_read(host);
     ml_life_test_replace_chart(host);
     ml_life_test_model_from_child(host);

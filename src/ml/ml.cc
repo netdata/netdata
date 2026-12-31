@@ -1269,6 +1269,17 @@ void ml_dimension_unref(ml_dimension_t *dim)
 
 AcquiredDimension::AcquiredDimension(ml_dimension_t *dim)
 {
+    // before the checks of the node and the chart, which can make a dimension unavailable for now: a deleted one never
+    // comes back, even when its obsolete chart or its disconnected node does
+    spinlock_lock(&dim->slock);
+    bool deleted = !dim->rd;
+    spinlock_unlock(&dim->slock);
+
+    if (deleted) {
+        acquire_failure_reason = "dimension is deleted";
+        return;
+    }
+
     ml_chart_t *chart = dim->chart;
     STRING *chart_id = nullptr;
 
@@ -1314,6 +1325,7 @@ AcquiredDimension::AcquiredDimension(ml_dimension_t *dim)
             temporarily_unavailable = true;
         }
         else {
+            // it can have been deleted since the check above
             spinlock_lock(&dim->slock);
             if (dim->rd)
                 AcqRD = rrddim_acquire_if_not_deleted(rs, dim->rda);
