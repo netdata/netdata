@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-	"golang.org/x/sync/semaphore"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 )
 
 type TokenProvider struct {
-	permit        *semaphore.Weighted
+	mu            sync.Mutex
 	cred          azcore.TokenCredential
 	scopes        []string
 	refreshMargin time.Duration
@@ -27,6 +27,14 @@ type TokenProvider struct {
 
 	cachedToken  string
 	cachedExpiry time.Time
+	refresh      *tokenRefresh
+}
+
+type tokenRefresh struct {
+	done   chan struct{}
+	token  string
+	expiry time.Time
+	err    error
 }
 
 func NewTokenProvider(cred azcore.TokenCredential, scopes []string, refreshMargin time.Duration) (*TokenProvider, error) {
@@ -44,7 +52,6 @@ func NewTokenProvider(cred azcore.TokenCredential, scopes []string, refreshMargi
 	}
 
 	return &TokenProvider{
-		permit:        semaphore.NewWeighted(1),
 		cred:          cred,
 		scopes:        scopes,
 		refreshMargin: refreshMargin,
@@ -52,35 +59,68 @@ func NewTokenProvider(cred azcore.TokenCredential, scopes []string, refreshMargi
 	}, nil
 }
 
-// Token uses the caller's context for both waiting and refreshing. One caller
-// refreshes at a time, and canceling a waiter leaves that refresh running.
+// Token returns a cached token while it is usable. A refresh is single-flight:
+// callers that arrive while a cached token is still valid return it without
+// waiting, and callers waiting for a refresh return when their context ends.
 func (p *TokenProvider) Token(ctx context.Context) (string, time.Time, error) {
-	if err := p.permit.Acquire(ctx, 1); err != nil {
-		return "", time.Time{}, err
-	}
-	defer p.permit.Release(1)
-
-	now := p.now()
-	if p.cachedToken != "" && now.Add(p.refreshMargin).Before(p.cachedExpiry) {
-		return p.cachedToken, p.cachedExpiry, nil
-	}
-
-	token, err := p.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: p.scopes})
-	if err != nil {
-		// Fall back to cached token if it hasn't expired yet
-		// Re-evaluate time after refresh attempt, because GetToken may block.
-		fallbackNow := p.now()
-		if p.cachedToken != "" && fallbackNow.Before(p.cachedExpiry) {
-			return p.cachedToken, p.cachedExpiry, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", time.Time{}, err
 		}
-		return "", time.Time{}, err
-	}
-	if token.Token == "" {
-		return "", time.Time{}, fmt.Errorf("received empty token for scopes %v", p.scopes)
-	}
 
-	p.cachedToken = token.Token
-	p.cachedExpiry = token.ExpiresOn
+		p.mu.Lock()
+		now := p.now()
+		if p.cachedToken != "" && now.Add(p.refreshMargin).Before(p.cachedExpiry) {
+			token, expiry := p.cachedToken, p.cachedExpiry
+			p.mu.Unlock()
+			return token, expiry, nil
+		}
+		if refresh := p.refresh; refresh != nil {
+			if p.cachedToken != "" && now.Before(p.cachedExpiry) {
+				token, expiry := p.cachedToken, p.cachedExpiry
+				p.mu.Unlock()
+				return token, expiry, nil
+			}
+			p.mu.Unlock()
+			select {
+			case <-refresh.done:
+				if refresh.err == nil {
+					return refresh.token, refresh.expiry, nil
+				}
+				continue
+			case <-ctx.Done():
+				return "", time.Time{}, ctx.Err()
+			}
+		}
 
-	return p.cachedToken, p.cachedExpiry, nil
+		refresh := &tokenRefresh{done: make(chan struct{})}
+		p.refresh = refresh
+		p.mu.Unlock()
+
+		token, err := p.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: p.scopes})
+
+		p.mu.Lock()
+		switch {
+		case err != nil:
+			// Fall back to cached token if it hasn't expired yet
+			// Re-evaluate time after refresh attempt, because GetToken may block.
+			if fallbackNow := p.now(); p.cachedToken != "" && fallbackNow.Before(p.cachedExpiry) {
+				refresh.token, refresh.expiry = p.cachedToken, p.cachedExpiry
+				err = nil
+			}
+		case token.Token == "":
+			err = fmt.Errorf("received empty token for scopes %v", p.scopes)
+		default:
+			p.cachedToken = token.Token
+			p.cachedExpiry = token.ExpiresOn
+			refresh.token, refresh.expiry = p.cachedToken, p.cachedExpiry
+		}
+		if err != nil {
+			refresh.err = err
+		}
+		p.refresh = nil
+		close(refresh.done)
+		p.mu.Unlock()
+		return refresh.token, refresh.expiry, refresh.err
+	}
 }
