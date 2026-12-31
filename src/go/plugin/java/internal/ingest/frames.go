@@ -48,6 +48,16 @@ func (f frame) join(next frame) frame {
 	return next
 }
 
+// completes reports whether two growths need fewer seconds of the charts together than apart. The JVM exports at fixed
+// times, so a late export is followed by the next one after a part of a second. Together they are one or two seconds.
+func (g *httpGrowth) completes(next *httpGrowth) bool {
+	if g == nil || next == nil || g.to != next.from {
+		return false
+	}
+	both := g.distance() + next.distance()
+	return both < maxSecond || both < maxTwoSeconds && max(g.distance(), next.distance()) >= maxSecond
+}
+
 // enqueue keeps the frame until collection takes it.
 func (a *appState) enqueue(f frame) {
 	if f.empty() {
@@ -55,8 +65,7 @@ func (a *appState) enqueue(f frame) {
 	}
 	n := len(a.pending)
 	switch {
-	case n > 0 && f.growth != nil && a.pending[n-1].growth != nil && a.pending[n-1].growth.to == f.growth.from &&
-		a.pending[n-1].growth.distance()+f.growth.distance() < maxSecond:
+	case n > 0 && a.pending[n-1].growth.completes(f.growth):
 		a.pending[n-1] = a.pending[n-1].join(f)
 	case n == maxPending:
 		a.pending = []frame{a.pending[0].join(a.pending[1]), f}

@@ -378,7 +378,7 @@ gets a part of its ID, too.
   but the sum over such a time is too low.
   - A distance of up to 1.5 seconds is one second with jitter, and its counts are shown unchanged. One of up to 2.5
     seconds is two seconds. The second in which the export arrives and the next one show half of the counts each, so a
-    single lost second changes no sum.
+    single lost second changes no sum. A late export and the one that follows it in time are often two seconds together.
   - An export that arrives 2.5 seconds or more after it was made is too old for the current second. The next one
     contains its requests. The same applies to one that follows the last one within half a second.
   - After a minute, the counting starts again. In tests with 5 % of a CPU, working applications were silent for up to 42

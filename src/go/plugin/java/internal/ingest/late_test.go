@@ -126,6 +126,54 @@ func TestLateExports(t *testing.T) {
 			requests:   []float64{6, gap, 9, 9, gap},
 			waiting:    []float64{1400, gap, gap, 3000, gap},
 		},
+		"a late export, and the next one in time": {
+			deliveries: []delivery{
+				{made: 1 * s, requests: 4},
+				{made: 2800 * ms, requests: 22},
+				{made: 3 * s, requests: 24},
+				{made: 4 * s, requests: 27},
+			},
+			requests: []float64{4, gap, 10, 10, 3, gap},
+			waiting:  []float64{1000, gap, gap, 3000, 4000, gap},
+		},
+		"a late export after a short distance": {
+			deliveries: []delivery{
+				{made: 1 * s, requests: 4},
+				{made: 1600 * ms, arrived: 3100 * ms, requests: 10},
+				{made: 3200 * ms, requests: 26},
+				{made: 4200 * ms, requests: 30},
+			},
+			requests: []float64{4, gap, 11, 11, 4, gap},
+			waiting:  []float64{1000, gap, gap, 3200, 4200, gap},
+		},
+		"two exports in one second": {
+			deliveries: []delivery{
+				{made: 1200 * ms, requests: 4},
+				{made: 1600 * ms, arrived: 1700 * ms, requests: 10},
+				{made: 2250 * ms, requests: 12},
+			},
+			requests: []float64{4, 8, gap},
+			waiting:  []float64{1200, 2250, gap},
+		},
+		"two whole seconds that arrive together": {
+			deliveries: []delivery{
+				{made: 1100 * ms, arrived: 2400 * ms, requests: 4},
+				{made: 2300 * ms, arrived: 2400 * ms, requests: 10},
+			},
+			requests: []float64{gap, 4, 6, gap},
+			waiting:  []float64{gap, 1100, 2300, gap},
+		},
+		"a late export behind another one": {
+			deliveries: []delivery{
+				{made: 1 * s, arrived: 1900 * ms, requests: 4},
+				{made: 2 * s, requests: 10},
+				{made: 3800 * ms, requests: 28},
+				{made: 4 * s, requests: 30},
+				{made: 5 * s, requests: 33},
+			},
+			requests: []float64{gap, 4, 6, 10, 10, 3, gap},
+			waiting:  []float64{gap, 1000, 2000, gap, 4000, 5000, gap},
+		},
 		"no rate from a part of a second": {
 			deliveries: []delivery{
 				{made: 1 * s, requests: 4},
