@@ -52,6 +52,9 @@ type Unsampled struct {
 	gapPrefix string
 }
 
+// Sampled reports whether the interval has samples. Then only blockers are missing.
+func (u *Unsampled) Sampled() bool { return u.MissingHeads && u.gapPrefix == "" }
+
 type span struct{ from, to time.Time }
 
 // Window reads the samples and gaps of a time frame. An empty history, a window before its oldest row and one after

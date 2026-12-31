@@ -995,9 +995,11 @@ modules:
             fix: |
               Set `functions.session_history.enabled: yes` in the job. The Functions appear within a minute after the
               job has started.
-          - error: "Query Waits or Blocking History shows `Not recorded` rows"
+          - error: "Query Waits or Blocking History starts with a row such as `40% not recorded` or `Blockers missing`"
             cause: |
-              There are no samples for this time. The `Note` explains what is missing. The causes in both Functions are:
+              There are no samples for this part of the timeframe, so the times in the table can be too low. The `Note` has the
+              main reason. Click on the row to see `Gaps`, with the single times and their reasons. The causes in both
+              Functions are:
 
               - The Agent or the job did not run, or the sample failed.
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
@@ -1016,7 +1018,9 @@ modules:
               - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
               - Some reports can be missing: the threshold or a clock was changed, the Extended Events session has a
                 filter or has dropped events, or its files or the stored history have reached their limits.
-              - There are samples, but the 200-row limit left out some blockers, or part of a sample is no longer stored.
+
+              `Blockers missing` is only in Blocking History. There are samples, but the 200-row limit left out some
+              blockers, or part of a sample is no longer stored. Then the order of the rows can be wrong.
             fix: |
               Keep the Agent and the job running, and set `functions.session_history.retention.max_size` and
               `functions.session_history.retention.max_duration` high enough for the time that you want to look back.
@@ -2557,8 +2561,9 @@ modules:
               With another `View By`, one row per wait category, wait type, application, host, login or database, with its main
               query. The columns that only these views have come last.
 
-              Rows named `Not recorded` come first and tell which times have no samples. `[not stored]` is the time of
-              sessions that SQL Server had, but that are not in the history: a sample keeps at most 200 of them.
+              When samples are missing, the first row tells for how much of the timeframe, such as `40% not recorded`. `Note`
+              has the main reason, and `Gaps` the single times. `[not stored]` is the time of sessions that SQL Server had,
+              but that are not in the history: a sample keeps at most 200 of them.
             columns:
               - name: Query
                 type: string
@@ -2672,6 +2677,11 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Query hash. Queries that differ only in values have the same one."
+              - name: Gaps
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "The single times without samples, and why. Lists the 10 longest."
               - name: Row ID
                 type: string
                 unit: ""
@@ -2756,9 +2766,15 @@ modules:
             - Some blocks have no session at the top, and their row says so: an orphaned distributed transaction, sessions
               that wait for each other, or a parallel query while more than 250 tasks wait for locks.
 
-            Rows named `Not recorded` come first. Read `Note` to see which intervals have gaps or missing blockers.
-            A complete read means Netdata detected no loss in the available reports. SQL Server can miss waits,
-            and a threshold or filter change that was reversed during an outage can go undetected.
+            When something is missing, up to two rows come first:
+
+            - A row such as `40% not recorded` tells how much of the timeframe has neither samples nor reports.
+            - `Blockers missing` tells that there are samples, but some blockers are not in them. Then the order of the
+              rows can be wrong.
+
+            `Note` has the main reason, and `Gaps` the single times. A complete read means Netdata detected no loss in the
+            available reports. SQL Server can miss waits, and a threshold or filter change that was reversed during an
+            outage can go undetected.
 
             To see who waited, with the applications, hosts and logins, use the Blocked Sessions action of a row. It opens
             [Session History](#session-history), which is also in the Logs tab, with the sessions that waited for the blockers of
@@ -2820,7 +2836,7 @@ modules:
               options: []
           returns:
             description: |
-              One row per blocker, up to 500, after any rows about gaps or missing blockers.
+              One row per blocker, up to 500, after at most two rows about missing samples and missing blockers.
 
               With another `View By`, one row per application, host or login, up to the 200 that caused the most waiting, then
               `[other]` with the time of the rest. The columns that only these views have come last.
@@ -2880,7 +2896,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "What is known about a time without samples. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. In the other views, also why the single blockers add up to less."
+                description: "How much time has no samples or lacks blockers, and the main reason. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. In the other views, also why the single blockers add up to less."
               - name: Status
                 type: string
                 unit: ""
@@ -2911,11 +2927,16 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Netdata samples or SQL Server reports. Reports can miss lock waits and underestimate their duration."
+              - name: Gaps
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "The single times without samples or with missing blockers, and why. Lists the 10 longest."
               - name: Row ID
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "The blocker, as Session History names it under Root Blocker, or the time without samples. In the other views, what the row is about."
+                description: "The blocker, as Session History names it under Root Blocker. In the other views, what the row is about. Rows about missing data have the ID `unsampled` or `blockers_missing`."
               - name: Blocking Application
                 type: string
                 unit: ""

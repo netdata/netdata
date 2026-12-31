@@ -26,6 +26,7 @@ const (
 		"Dashboards that can draw a chart for a table show it as the average number of sessions that ran or waited. " +
 		"All times are estimates from retained 10-second samples: a request counts for the whole time between two samples, so " +
 		"a query that few samples contain can have had much more or less time. " +
+		"When samples are missing, the first row tells for how much of the timeframe. " +
 		"A request without a wait counts as CPU: it runs, or waits for a CPU. Idle sessions and WAITFOR do not count. " +
 		"A parallel query counts once, with what its workers do. In samples of earlier versions it mostly says Parallelism. " +
 		"Blocking History counts less for a blocker in a single sample, so its rows can add up to much less. By application, host or login it counts as here. " +
@@ -345,7 +346,7 @@ func readQueryWaits(
 	}
 	return &queryWaitsResult{
 		sampled:      sampled,
-		rows:         append(unsampledWaitRows(sampled.Unsampled), report.rows()...),
+		rows:         append(unsampledWaitRows(sampled, after, before), report.rows()...),
 		chart:        report.chart(),
 		queries:      report.queryOptions(),
 		applications: report.applicationOptions(),

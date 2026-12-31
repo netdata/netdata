@@ -284,9 +284,30 @@ func TestBlockingHistory(t *testing.T) {
 				},
 			},
 			want: []string{
-				"Not recorded 20-90: Read all available lock wait reports without detecting loss (SQL Server reporting is best effort, estimated wait threshold 20s)",
+				"25% not recorded 20-90: Read all available lock wait reports without detecting loss (SQL Server reporting is best effort, estimated wait threshold 20s)",
 				"Session 77: 80 3 40 35, 40-60, 2 of 7 samples, app-77, SQL Server reports",
 				"Session 51: 30 1 30 21, 20-40, 2 of 7 samples, app-51, samples and SQL Server reports",
+			},
+		},
+		"a report in a gap lost a blocker": {
+			samples: []sample{
+				{at: 20, interval: 20},
+				{at: 120, interval: 20},
+				{at: 40, reported: true, sessions: []sessionhistory.Session{
+					blocker(51, 1, 21*time.Second), blocker(52, 1, 21*time.Second),
+				}, lost: 1},
+			},
+			gaps: []sessionhistory.Gap{{
+				From:    time.Unix(20, 0),
+				To:      time.Unix(120, 0),
+				Result:  sessionhistory.GapComplete,
+				Samples: 1,
+				MinWait: 20 * time.Second,
+			}},
+			want: []string{
+				"58% not recorded 20-120: Some rows that name blockers are no longer stored",
+				"Blockers missing 20-120: Some rows that name blockers are no longer stored",
+				"Session 52: 10 1 10 21, 40-40, 1 of 3 samples, app-52, SQL Server reports",
 			},
 		},
 		"a client tries again when the samples start again": {
@@ -306,7 +327,7 @@ func TestBlockingHistory(t *testing.T) {
 			),
 			gaps: []sessionhistory.Gap{{From: time.Unix(20, 0), To: time.Unix(40, 0), Result: sessionhistory.GapOpen}},
 			want: []string{
-				"Not recorded 20-40: The lock waits that SQL Server reported for this time are not read yet",
+				"<1% not recorded 20-40: The lock waits that SQL Server reported for this time are not read yet",
 				"Session 51: 40 1 40 25, 20-50, 4 of 9 samples, app-51, samples and SQL Server reports",
 			},
 		},
@@ -319,7 +340,7 @@ func TestBlockingHistory(t *testing.T) {
 				lost: 1,
 			}),
 			want: []string{
-				"Not recorded 10-20: Some rows that name blockers are no longer stored",
+				"Blockers missing 10-20: Some rows that name blockers are no longer stored",
 				"Session 52: 4 1 4 2, 20-20, 1 of 12 samples, app-52, samples",
 			},
 		},
@@ -331,7 +352,7 @@ func TestBlockingHistory(t *testing.T) {
 			},
 			gaps: []sessionhistory.Gap{{From: time.Unix(0, 0), To: time.Unix(110, 0), Result: sessionhistory.GapOpen}},
 			want: []string{
-				"Not recorded 0-110: The lock waits that SQL Server reported for this time are not read yet",
+				"78% not recorded 0-110: The lock waits that SQL Server reported for this time are not read yet",
 				"Session 51: 16 1 16 36, 104-110, 2 of 3 samples, app-51, samples and SQL Server reports",
 			},
 		},
@@ -358,16 +379,16 @@ func TestBlockingHistory(t *testing.T) {
 				},
 			),
 			want: []string{
-				"Not recorded 20-40: Some rows that name blockers are no longer stored",
-				"Not recorded 80-90: Some rows that name blockers are no longer stored",
+				"Blockers missing 20-90: Some rows that name blockers are no longer stored; " +
+					"Some rows that name blockers are no longer stored",
 				"Session 51: 2 1 2 1, 20-20, 1 of 12 samples, app-51, samples",
 			},
 		},
 		"lost blocker at the start of an outage": {
 			samples: []sample{{at: 0, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1}},
 			want: []string{
-				"Not recorded 0-120: Nothing is stored for this time",
-				"Not recorded 0-0: Some rows that name blockers are no longer stored",
+				"100% not recorded 0-120: Nothing is stored for this time",
+				"Blockers missing 0-0: Some rows that name blockers are no longer stored",
 			},
 		},
 		"lost blockers at the boundary and in the next sample": {
@@ -375,12 +396,12 @@ func TestBlockingHistory(t *testing.T) {
 				sample{at: 0, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1},
 				sample{at: 10, sessions: []sessionhistory.Session{blocker(51, 1, time.Second)}, lost: 1},
 			),
-			want: []string{"Not recorded 0-10: Some rows that name blockers are no longer stored"},
+			want: []string{"Blockers missing 0-10: Some rows that name blockers are no longer stored"},
 		},
 		"an outage that lasts": {
 			samples:  []sample{{at: 10}, {at: 20}},
 			failures: []sessionhistory.Failure{{Time: time.Unix(30, 0), Reason: "the connection to SQL Server failed"}},
-			want:     []string{"Not recorded 20-120: Sample failed: the connection to SQL Server failed"},
+			want:     []string{"83% not recorded 20-120: Sample failed: the connection to SQL Server failed"},
 		},
 	}
 	for name, test := range tests {
@@ -452,14 +473,17 @@ func TestBlockingHistory(t *testing.T) {
 					return row[column].(int64) / 1000
 				}
 				seen := func(column string) int64 { return row[column].(int64)/1000 - start.Unix() }
-				if row["Blocker"] == "Not recorded" {
+				if id == unsampledRowID || id == missingBlockersRowID {
 					assert.Nil(t, row["Total Wait"], "zero would say that nothing was blocked")
 					assert.Nil(t, row["Seen In"])
 					assert.Equal(t, map[string]any{"severity": "warning"}, row["rowOptions"])
-					got = append(
-						got,
-						fmt.Sprintf("Not recorded %d-%d: %v", seen("First Seen"), seen("Last Seen"), row["Note"]),
-					)
+					got = append(got, fmt.Sprintf(
+						"%v %d-%d: %s",
+						row["Blocker"],
+						seen("First Seen"),
+						seen("Last Seen"),
+						strings.Join(gapReasons(row), "; "),
+					))
 					continue
 				}
 				got = append(got, fmt.Sprintf(
@@ -719,7 +743,7 @@ func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 						}
 					}
 					sessions, most := storedSessions(t, call(sessionHistoryMethodID, followed))
-					if row["Blocker"] == "Not recorded" {
+					if row["Row ID"] == unsampledRowID {
 						assert.Empty(t, sessions)
 						continue
 					}
@@ -963,34 +987,8 @@ func TestBlockerLines_AverageError(t *testing.T) {
 	}
 }
 
-func TestBlockingHistory_Limits(t *testing.T) {
+func TestBlockingHistory_Limit(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
-	var parts []sessionhistory.Unsampled
-	for i := range 30 {
-		from := start.Add(time.Duration(i) * time.Minute)
-		parts = append(parts, sessionhistory.Unsampled{
-			From: from,
-			To:   from.Add(time.Duration(10+i) * time.Second),
-			Text: "down",
-		})
-	}
-	lines := unsampledLines(parts)
-	require.Len(t, lines, blockingHistoryGapLimit+1)
-	assert.True(
-		t,
-		slices.IsSortedFunc(
-			lines[:blockingHistoryGapLimit],
-			func(a, b *blockerLine) int { return a.first.Compare(b.first) },
-		),
-	)
-	assert.Equal(t, parts[20].From, lines[0].first, "the longest ones have a line of their own")
-	rest := lines[blockingHistoryGapLimit]
-	assert.Equal(t, parts[0].From, rest.first)
-	assert.Equal(t, parts[19].To, rest.last)
-	assert.Equal(t, "20 shorter times without samples, 6m30s in total", rest.note)
-	parts[0].MissingHeads = true
-	assert.Contains(t, unsampledLines(parts)[blockingHistoryGapLimit].note, "Some blockers are missing")
-
 	blockers := make(blockerLines)
 	for i := range blockingHistoryLimit + 5 {
 		blockers.add(&sessionhistory.StoredSession{
@@ -1065,14 +1063,20 @@ func TestBlockingHistory_ReportWindow(t *testing.T) {
 				}
 				require.NoError(t, rec.AddGap(t.Context(), fill.Gap))
 				lines := readBlockerLines(t, &rec.Stream, start.Add(-501*time.Second), start.Add(-499*time.Second))
-				require.Len(t, lines, min(test.roots, 200)+1)
+				first := slices.IndexFunc(lines, func(l *blockerLine) bool { return l.reported })
+				require.Positive(t, first)
+				require.Len(t, lines[first:], min(test.roots, 200))
+				assert.Equal(t, unsampledRowID, lines[0].key)
 				if test.limited {
-					assert.Contains(t, lines[0].note, "row limit")
+					require.Equal(t, 2, first)
+					assert.Equal(t, missingBlockersRowID, lines[1].key)
+					assert.Contains(t, lines[1].note, "row limit")
 					assert.NotContains(t, lines[0].note, "without detecting loss")
 				} else {
+					require.Equal(t, 1, first)
 					assert.Contains(t, lines[0].note, "without detecting loss")
 				}
-				for _, line := range lines[1:] {
+				for _, line := range lines[first:] {
 					require.Equal(t, time.Second, line.blockingTime)
 					require.Equal(t, time.Second, line.blockedTime)
 				}
