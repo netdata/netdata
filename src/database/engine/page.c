@@ -701,7 +701,7 @@ static void pgd_aral_unmark(PGD *pg) {
     aral_unmark_allocation(pgd_alloc_globals.aral_pgd[pg->partition], pg);
 
     // make sure we will not do this again
-    pg->options |= PAGE_OPTION_ARAL_UNMARKED;
+    __atomic_or_fetch(&pg->options, PAGE_OPTION_ARAL_UNMARKED, __ATOMIC_RELAXED);
 }
 
 // ----------------------------------------------------------------------------
@@ -946,7 +946,7 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
 
 static ALWAYS_INLINE void pgd_clear_all_values_empty(PGD *pg)
 {
-    __atomic_store_n(&pg->options, pg->options & ~PAGE_OPTION_ALL_VALUES_EMPTY, __ATOMIC_RELAXED);
+    __atomic_and_fetch(&pg->options, ~PAGE_OPTION_ALL_VALUES_EMPTY, __ATOMIC_RELAXED);
 }
 
 static ALWAYS_INLINE void pgd_publish_slot(PGD *pg)
