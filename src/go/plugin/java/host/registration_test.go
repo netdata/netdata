@@ -125,8 +125,8 @@ func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 	const loadedByHelper, withOption, refused, without = 0, 1, 2, 3
 	jobs := map[Load][]string{
 		LoadNever: {statusNotMonitored, statusNotMonitored, statusNotMonitored, statusNotMonitored},
-		// The first JVM stands against the launch option for the last one.
-		LoadStartup: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
+		// The first JVM could have the launch option, too, so it does not stand against it.
+		LoadStartup: {statusWaitingForData, statusWaitingForData, protocol.Blocked, statusNoOption},
 		// The load of the helper is refused, so that this JVM stays without the agent.
 		LoadRuntime: {statusWaitingForData, statusWaitingForData, protocol.Blocked, protocol.Blocked},
 	}
@@ -161,9 +161,13 @@ func TestLoadChangesForEveryKindOfJVM(t *testing.T) {
 				for i, row := range rows {
 					assert.Equal(t, i == loadedByHelper || i == withOption, mayBeLoaded(t, h, row), i)
 				}
-				// Only the JVM without the agent needs the helper.
-				for _, req := range append(f.Attached(), f.Checked()...) {
+				// Only the JVM without the agent gets a load. The launch option concerns every
+				// JVM that has started without it.
+				for _, req := range f.Attached() {
 					assert.Equal(t, fakeproc.PID+without, req.PID)
+				}
+				for _, req := range f.Checked() {
+					assert.Contains(t, []int{fakeproc.PID + loadedByHelper, fakeproc.PID + without}, req.PID)
 				}
 			})
 		}

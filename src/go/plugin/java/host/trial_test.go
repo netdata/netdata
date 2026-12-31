@@ -120,7 +120,7 @@ func TestTestSaysWhatTheTableWouldSay(t *testing.T) {
 				f.Proc.Add(second)
 				f.Load(second.ID)
 			},
-			wantErr: otherLoaded(second.PID), wantChecks: []bool{false},
+			wantChecks: []bool{false, false},
 		},
 		"the option would also reach an unsupported JVM": {
 			load: LoadStartup,

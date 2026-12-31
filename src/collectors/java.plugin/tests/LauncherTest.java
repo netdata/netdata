@@ -488,6 +488,10 @@ public final class LauncherTest {
         var large = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  1048576 kB\nPss_Shmem:  0 kB\n");
         large.limit(large.service, 2000, "max", 1841, 0).start(missing("M", 1));
         large.limit(large.service, 2000, "max", 1840, 0).start(null);
+        // After a load, that has the agent already. The next start needs no more than the process has.
+        large.limit(large.service, 2000, "max", 2000, 0);
+        require(large.memory().refuseRestart(320 * MIB, 0) == null);
+        require(missing("M", 1024 + 32 + 464 - 1024).equals(large.memory().refuseRestart(1024 * MIB, 0)));
         large.limit(large.service, 2000, "max", 1745, 0).load(missing("M", 1), 320, 320);
         large.limit(large.service, 2000, "max", 1744, 0).load(null, 320, 320);
         // An application that is still starting uses only 100 MiB outside its heap, so 364 are to come. The heap

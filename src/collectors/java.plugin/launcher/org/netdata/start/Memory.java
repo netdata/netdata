@@ -62,12 +62,23 @@ public final class Memory {
      * The share is that of {@link #heapShare}.
      */
     public String refuseStart(long maximumHeap, double share) {
+        // A process that already uses more than expected will do so after its next start, too, and then the agent
+        // comes on top.
+        return refuseStart(maximumHeap, share, AGENT);
+    }
+
+    /** Answers for the next start of a process that already has the agent. */
+    public String refuseRestart(long maximumHeap, double share) {
+        return refuseStart(maximumHeap, share, 0);
+    }
+
+    private String refuseStart(long maximumHeap, double share, long least) {
         long own = ownMemory();
         try {
             // A cgroup namespace of the application hides the limits above it.
             if (group().isEmpty()) return CGROUP;
-            return refuse(startNeed(maximumHeap, own), startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own),
-                    maximumHeap, share);
+            return refuse(Math.max(startNeed(maximumHeap, own), least),
+                    Math.max(startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own), least), maximumHeap, share);
         } catch (IOException e) {
             return e.getMessage();
         }
@@ -142,12 +153,9 @@ public final class Memory {
                 Files.exists(limit) ? number(limit, MAX) : Long.MAX_VALUE);
     }
 
-    /**
-     * What the process has counts for this start, or is free before the next one. A process that already uses more
-     * than expected will do so after its next start, too, and then the agent comes on top.
-     */
+    /** What the process has counts for this start, or is free before the next one. */
     private static long startNeed(long heap, long own) {
-        return Math.max(withTables(heap) + OUTSIDE_HEAP - own, AGENT);
+        return withTables(heap) + OUTSIDE_HEAP - own;
     }
 
     /** The garbage collector has tables about the heap. Their size grows with it. */

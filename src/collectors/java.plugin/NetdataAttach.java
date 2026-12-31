@@ -43,6 +43,16 @@ public final class NetdataAttach {
 
     private static final String LAUNCHER = "netdata-java-start.jar";
 
+    /** What java.plugin wants to know about a process. */
+    enum Question {
+        /** Can the application start with the launch option? */
+        START,
+        /** The same for an application that has the agent of Netdata from a load while it ran. */
+        RESTART,
+        /** Can the agent be loaded into the running JVM? */
+        LOAD
+    }
+
     // The last two name files that can contain such options. With the agent, Java 25 does not start with
     // -XX:AOTMode=on. The other AOT options and -Xshare:on are refused as a precaution.
     private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
@@ -142,10 +152,10 @@ public final class NetdataAttach {
         return mapping.contains("/libinstrument.so") || hasDebugger(mapping);
     }
 
-    /** Checks what has been loaded into the process, whatever its options say. The launch option needs one library. */
-    private static String refuseLoaded(Path proc, boolean launcher) throws IOException {
+    /** Checks what has been loaded into the process, whatever its options say. An agent of Netdata has one library. */
+    private static String refuseLoaded(Path proc, boolean own) throws IOException {
         if (maps(proc, NetdataAttach::hasDebugger)) return Eligibility.about(Eligibility.DEBUG, "", null);
-        return !launcher && maps(proc, NetdataAttach::hasAgent) ? Eligibility.about(Eligibility.OTHER, "", null) : null;
+        return !own && maps(proc, NetdataAttach::hasAgent) ? Eligibility.about(Eligibility.OTHER, "", null) : null;
     }
 
     /** Reads what the runtime says about itself in its release file. A runtime made by jlink names no vendor. */
@@ -219,20 +229,18 @@ public final class NetdataAttach {
 
     /**
      * Returns why the configuration of the application rules out the agent, or null.
-     *
-     * @param running the question is about a load into the running JVM
      */
     static String refuseConfiguration(List<Source> sources, List<Map.Entry<String, String>> environment, Path launcher,
-                                      boolean running) {
+                                      Question question) {
         String refusal = Eligibility.refuseVariables(environment);
         if (refusal != null) return refusal;
         for (Source source : sources) {
             refusal = Eligibility.refuseOptions(source.options(), launcher, source.variable());
             if (refusal == null) refusal = refuseOption(source, ARCHIVE, ARCHIVE_OPTION.asMatchPredicate());
-            if (refusal == null && running) refusal = refuseOption(source, ATTACH, NO_LOAD_OPTIONS::contains);
+            if (refusal == null && question == Question.LOAD) refusal = refuseOption(source, ATTACH, NO_LOAD_OPTIONS::contains);
             if (refusal != null) return refusal;
         }
-        return running ? null : Eligibility.refuseLaunchVariable(environment, launcher);
+        return question == Question.LOAD ? null : Eligibility.refuseLaunchVariable(environment, launcher);
     }
 
     private static String refuseOption(Source source, String word, Predicate<String> refused) {
@@ -241,13 +249,11 @@ public final class NetdataAttach {
     }
 
     /**
-     * Says whether the application would start with the launch option and get the agent. It only reads
-     * files. The launcher cannot protect an application from a JVM that does not start with it, so this
-     * must find these cases. The supervisor has checked that the application can see the launcher.
-     *
-     * @param running the question is about a load into the running JVM instead
+     * Answers the question as far as it does not depend on memory. It only reads files. The launcher cannot protect
+     * an application from a JVM that does not start with the launch option, so this must find these cases. The
+     * supervisor has checked that the application can see the launcher.
      */
-    static String examine(Path proc, Path launcher, boolean running) throws IOException {
+    static String examine(Path proc, Path launcher, Question question) throws IOException {
         // The application comes first. For an unsupported one, a change of anything else would be in vain.
         String refusal = refuseApplication(application(proc));
         if (refusal != null) return refusal;
@@ -256,16 +262,16 @@ public final class NetdataAttach {
         try {
             if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
         } catch (NoSuchFileException e) {
-            if (!running) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
+            if (question != Question.LOAD) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
         }
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
         List<Source> sources = sources(proc);
-        refusal = refuseConfiguration(sources, environment(proc), launcher, running);
+        refusal = refuseConfiguration(sources, environment(proc), launcher, question);
         if (refusal != null) return refusal;
         boolean present = options(sources).stream().anyMatch(option -> Eligibility.isLaunchOption(option, launcher));
-        refusal = refuseLoaded(proc, present);
+        refusal = refuseLoaded(proc, present || question == Question.RESTART);
         if (refusal != null) return refusal;
-        return present ? PRESENT : READY;
+        return present && question != Question.RESTART ? PRESENT : READY;
     }
 
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
@@ -328,7 +334,7 @@ public final class NetdataAttach {
     }
 
     /** Answers like the launcher at the next start, or as far as possible like a load into the running JVM. */
-    static String examineMemory(Path process, Memory memory, boolean running) throws IOException {
+    static String examineMemory(Path process, Memory memory, Question question) throws IOException {
         List<String> options = options(sources(process));
         long visible;
         try {
@@ -338,7 +344,11 @@ public final class NetdataAttach {
         }
         long maximum = maximumHeap(options, visible);
         double share = Memory.heapShare(options);
-        String refusal = running ? memory.refuseLoad(maximum, share) : memory.refuseStart(maximum, share);
+        String refusal = switch (question) {
+            case START -> memory.refuseStart(maximum, share);
+            case RESTART -> memory.refuseRestart(maximum, share);
+            case LOAD -> memory.refuseLoad(maximum, share);
+        };
         return refusal == null ? READY : refusal;
     }
 
@@ -364,7 +374,7 @@ public final class NetdataAttach {
             String options = agentOptions(agent, config);
             Path proc = Path.of("/proc", pid);
             Path launcher = Path.of(agent).resolveSibling(LAUNCHER);
-            String refusal = examine(proc, launcher, true);
+            String refusal = examine(proc, launcher, Question.LOAD);
             if (!refusal.equals(READY)) return refusal;
             String launch = application(proc).path();
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
@@ -376,7 +386,7 @@ public final class NetdataAttach {
                 refusal = Eligibility.refuseProperties(system);
                 if (refusal != null) return refusal;
                 // Nothing of the process may have changed since the first check.
-                refusal = examine(proc, launcher, true);
+                refusal = examine(proc, launcher, Question.LOAD);
                 if (!refusal.equals(READY)) return refusal;
                 if (!launch.equals(system.getProperty("java.class.path"))
                         || !launch.equals(application(proc).path())) return Eligibility.STACK;
@@ -396,8 +406,7 @@ public final class NetdataAttach {
     }
 
     /**
-     * Takes "attach", a process, the agent and its settings, or a question about a process with the launcher:
-     * "start" about its next start with the launch option, "load" about a load into the running JVM.
+     * Takes "attach", a process, the agent and its settings, or the name of a question, a process and the launcher.
      */
     public static void main(String[] args) {
         String outcome = BLOCKED;
@@ -408,12 +417,12 @@ public final class NetdataAttach {
             if (!args[1].matches("[1-9][0-9]*")) throw new IllegalArgumentException();
             if (args[0].equals("attach") && args.length == 4) {
                 outcome = attach(args[1], args[2], args[3]);
-            } else if (List.of("start", "load").contains(args[0]) && args.length == 3) {
+            } else if (args.length == 3) {
+                Question question = Question.valueOf(args[0]);
                 Path process = Path.of("/proc", args[1]);
-                boolean running = args[0].equals("load");
-                String launch = examine(process, Path.of(args[2]), running);
+                String launch = examine(process, Path.of(args[2]), question);
                 // An error in the second part must not look like a success.
-                outcome = launch.equals(READY) ? examineMemory(process, memory(args[1]), running) : launch;
+                outcome = launch.equals(READY) ? examineMemory(process, memory(args[1]), question) : launch;
             }
         } catch (Throwable ignored) {
             // As above.

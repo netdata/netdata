@@ -45,7 +45,7 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 			marked:  slices.Contains(marked, p.ID),
 			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
 		}
-		if !t.agent.Running {
+		if t.marked || !t.agent.Running {
 			t.option = options.read(p)
 		}
 		if p.Reason == jvm.ReasonStarting {

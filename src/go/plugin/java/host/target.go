@@ -20,7 +20,7 @@ type target struct {
 	missing bool
 	// label names the JVM in its charts, see labelJVMs.
 	label string
-	// option matters only for a JVM without the agent.
+	// option is not read for a JVM that has started with the agent.
 	option option
 }
 
@@ -30,6 +30,9 @@ type assessment struct {
 	// status is an outcome of the protocol or one of the constants below.
 	status string
 	detail string
+	// outlook tells what ends the monitoring of a JVM that sends data, if Netdata knows
+	// something.
+	outlook string
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
 	// wanted is what the helper shall do next.
@@ -148,6 +151,9 @@ func (h *Host) assessFor(t *target, reg *Registration) assessment {
 	default:
 		h.assessLoad(&a, t, reg, busy)
 		a.collects = a.mayBeLoaded
+		if reg.load == LoadStartup && t.marked {
+			h.assessRestart(&a, t, reg, busy)
+		}
 	}
 	return a
 }
@@ -169,8 +175,24 @@ func (a *assessment) assessCheck(result protocol.Result, busy bool) bool {
 	return true
 }
 
-// assessStart describes a JVM without the agent when the job waits for a restart
-// with the launch option. The caller holds mu.
+// assessRestart looks ahead for a JVM that has the agent from a load while it ran. The
+// job loads nothing, so the next start needs the launch option. The caller holds mu.
+func (h *Host) assessRestart(a *assessment, t *target, reg *Registration, busy bool) {
+	var next assessment
+	h.assessStart(&next, t, reg, busy)
+	a.wanted = next.wanted
+	switch next.status {
+	case statusChecking, statusRestart:
+		// The check is still to come, or the next start has the option.
+	case statusNoOption:
+		a.outlook = next.detail
+	default:
+		a.outlook = detailLastRun + "The application cannot have the launch option as it is. " + next.detail
+	}
+}
+
+// assessStart describes the next start of a JVM with the launch option. The caller
+// holds mu.
 func (h *Host) assessStart(a *assessment, t *target, reg *Registration, busy bool) {
 	if a.assessCheck(reg.checked[t.ID], busy) {
 		return
@@ -181,7 +203,7 @@ func (h *Host) assessStart(a *assessment, t *target, reg *Registration, busy boo
 			return
 		}
 	}
-	a.status, a.detail = statusNoOption, launchInstructions(t.Process, shared, t.option)
+	a.status, a.detail = statusNoOption, launchInstructions(t.Process, shared, t.marked, t.option)
 	if t.option == laterOption && !shared {
 		a.status = statusRestart
 	}
@@ -194,10 +216,7 @@ func (h *Host) obstacle(t *target, reg *Registration) (status, detail string) {
 		outcome := reg.checked[other.ID].Status
 		switch {
 		case other.Unit != t.Unit:
-		case other.marked:
-			// The check refuses every JVM with an agent.
-			return protocol.Blocked, otherLoaded(other.PID)
-		case other.agent != (jvm.Agent{}):
+		case !other.marked && other.agent != (jvm.Agent{}):
 			// It has started with the launch option.
 		case other.Reason == jvm.ReasonStarting, other.Eligible && outcome == "":
 			// A refusal of the next one matters more.
@@ -253,7 +272,7 @@ func (h *Host) assessLoad(a *assessment, t *target, reg *Registration, busy bool
 func (a assessment) withExport(app ingest.Application) assessment {
 	switch {
 	case app.Fresh:
-		a.status, a.detail = statusCollecting, ""
+		a.status, a.detail = statusCollecting, a.outlook
 	case a.status == protocol.Attached && app.LastSeen.IsZero():
 		a.status, a.detail = statusWaitingForData, detailNoData
 	case a.status == protocol.Attached:

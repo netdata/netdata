@@ -32,6 +32,7 @@ func TestLaunchInstructions(t *testing.T) {
 	tests := map[string]struct {
 		process jvm.Process
 		shared  bool
+		loaded  bool
 		option  option
 		want    []string
 		not     []string
@@ -41,6 +42,17 @@ func TestLaunchInstructions(t *testing.T) {
 			want: []string{adds + "orders.service\n", "\nsudo systemctl restart orders.service\n",
 				"\nsudo rm /etc/systemd/system/orders.service.d/netdata-java.conf && sudo systemctl daemon-reload"},
 			not: []string{javaOption},
+		},
+		"service of a loaded process": {
+			process: orders, loaded: true,
+			want: []string{"Monitoring ends with the next restart", adds + "orders.service\n", "need not restart now",
+				"\nsudo rm /etc/systemd/system/orders.service.d/netdata-java.conf && sudo systemctl daemon-reload"},
+			not: []string{javaOption, "systemctl restart"},
+		},
+		"loaded process outside a service": {
+			loaded: true,
+			want:   []string{"Monitoring ends with the next restart", javaOption, "need not restart now"},
+			not:    []string{"systemctl"},
 		},
 		"instance": {
 			process: instance,
@@ -74,7 +86,7 @@ func TestLaunchInstructions(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := launchInstructions(test.process, test.shared, test.option)
+			got := launchInstructions(test.process, test.shared, test.loaded, test.option)
 			for _, want := range test.want {
 				assert.Contains(t, got, want)
 			}
@@ -106,7 +118,7 @@ func TestOptionCommand(t *testing.T) {
 		strings.Repeat("a", 300) + ".service",
 	} {
 		t.Run(unit, func(t *testing.T) {
-			instructions := launchInstructions(inService(unit, unit), false, noOption)
+			instructions := launchInstructions(inService(unit, unit), false, false, noOption)
 			if !validUnit.MatchString(unit) {
 				assert.NotContains(t, instructions, "systemctl")
 				if unit != "" {
