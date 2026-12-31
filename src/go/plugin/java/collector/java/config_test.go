@@ -23,6 +23,14 @@ func TestFormAndMetadata(t *testing.T) {
 	metadata, err := os.ReadFile("metadata.yaml")
 	require.NoError(t, err)
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
+
+	alerts, err := os.ReadFile("../../../../../health/health.d/java.conf")
+	require.NoError(t, err)
+	collecttest.AssertHealthAlertsTargetChartTemplate(t, alerts, chartTemplateYAML)
+	// The check doesn't fit the others: one has a share as its unit, and one uses a dimension with a space.
+	collecttest.AssertHealthAlertsMatchMetadataWith(t, alerts, metadata, collecttest.HealthAlertsCheck{
+		ContextPrefix: "java.pool_",
+	})
 }
 
 func TestConfigCheck(t *testing.T) {

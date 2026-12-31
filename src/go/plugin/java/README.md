@@ -382,7 +382,7 @@ gets a part of its ID, too.
   - An export that arrives 2.5 seconds or more after it was made is too old for the current second. The next one
     contains its requests. The same applies to one that follows the last one within half a second.
   - After a minute, the counting starts again. In tests with 5 % of a CPU, working applications were silent for up to 42
-    seconds.
+    seconds. The alerts look back a minute, so no value tells about an older time than they do.
   - Requests in progress and pools have only the values from the moment of an export. Nobody knows the values between
     two exports, so there is a gap.
 - HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
@@ -397,6 +397,13 @@ gets a part of its ID, too.
   the average, if this is longer.
 - Durations need the Tomcat instrumentation. An application that reports only the Servlet instrumentation has no
   charts of the duration, because a part of each request can be missing there.
+
+## Alerts
+
+The [alerts](../../../health/health.d/java.conf) tell about server errors, a pool without free connections and JVMs that
+send no data. A window without any value makes an alert undefined instead of clear, because a frozen application has not
+recovered. The alert for errors compares average rates instead of sums, because the sum of a chart is too low when an
+application exports late. It needs more than two requests per second.
 
 ## When something fails or ends
 
