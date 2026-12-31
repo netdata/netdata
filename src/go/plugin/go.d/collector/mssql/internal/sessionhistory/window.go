@@ -14,9 +14,6 @@ const (
 	// Rounding leaves tiny holes between samples. One failed sample leaves up to a second, or 5 seconds in rows of
 	// earlier versions.
 	minHole = 10 * time.Second
-	// Two parts with missing blockers become one across such a hole, but not across a complete sample, which stands for
-	// 8 seconds or more.
-	maxJoinedHole = 6 * time.Second
 	// One sample can have failed, up to 12 seconds after the last good one, and the next can still be on its way. It
 	// comes up to 12 seconds later and takes up to 5 seconds.
 	minHoleAtEnd = 29 * time.Second
@@ -36,6 +33,7 @@ type Window struct {
 }
 
 type expectedHeads struct {
+	order    int // of the sample among all samples of the time frame
 	at       time.Time
 	duration time.Duration // time credited to the sample, counting overlaps once
 	count    int
@@ -78,7 +76,7 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 
 	covered := make([]span, 0, len(samples)+len(gaps)+1)
 	last := from
-	for _, sample := range samples {
+	for i, sample := range samples {
 		interval := span{sample.Time.Add(-sample.Interval), sample.Time}
 		covered = append(covered, interval)
 		counted := sample.Time.Sub(later(interval.from, last))
@@ -95,6 +93,7 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 		// with no time to credit still needs its heads verified.
 		if sample.BlockedSessions > 0 {
 			w.expected[sample.ID] = expectedHeads{
+				order:    i,
 				at:       sample.Time,
 				duration: counted,
 				count:    sample.Heads,
@@ -254,7 +253,11 @@ func (w *Window) addLost(found map[string]int) {
 			gaps[gap.SampleIDPrefix()] = &w.Unsampled[i]
 		}
 	}
-	var lost []Unsampled
+	type lostHeads struct {
+		Unsampled
+		order int
+	}
+	var lost []lostHeads
 	for id, want := range w.expected {
 		if found[id] >= want.count {
 			continue
@@ -268,22 +271,25 @@ func (w *Window) addLost(found map[string]int) {
 			part.gap.Result, part.gap.Reason = GapIncomplete, reportsDeleted
 			part.Text = part.gap.Summary()
 		}
-		lost = append(lost, Unsampled{
-			From:         want.at.Add(-want.duration),
-			To:           want.at,
-			Text:         text,
-			MissingHeads: true,
+		lost = append(lost, lostHeads{
+			Unsampled: Unsampled{
+				From:         want.at.Add(-want.duration),
+				To:           want.at,
+				Text:         text,
+				MissingHeads: true,
+			},
+			order: want.order,
 		})
 	}
-	slices.SortFunc(lost, compareUnsampled)
-	var previous *Unsampled
-	for _, part := range lost {
-		if previous != nil && part.Text == previous.Text && part.From.Sub(previous.To) < maxJoinedHole {
-			previous.To = later(previous.To, part.To)
+	slices.SortFunc(lost, func(a, b lostHeads) int { return cmp.Compare(a.order, b.order) })
+	for i, part := range lost {
+		// Samples that follow each other become one part. A complete sample between them can be as short as a hole.
+		if i > 0 && part.order == lost[i-1].order+1 && part.Text == lost[i-1].Text &&
+			part.From.Sub(lost[i-1].To) < minHole {
+			w.Unsampled[len(w.Unsampled)-1].To = part.To
 			continue
 		}
-		w.Unsampled = append(w.Unsampled, part)
-		previous = &w.Unsampled[len(w.Unsampled)-1]
+		w.Unsampled = append(w.Unsampled, part.Unsampled)
 	}
 	slices.SortFunc(w.Unsampled, compareUnsampled)
 }

@@ -480,8 +480,8 @@ func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	at := func(seconds int) time.Time { return now.Add(time.Duration(seconds-100) * time.Second) }
 	type stored struct {
-		at, interval int
-		complete     bool
+		at, interval   int
+		complete, idle bool
 	}
 	type part struct{ from, to int }
 	tests := map[string]struct {
@@ -496,9 +496,18 @@ func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 			samples: []stored{{at: 10, interval: 10}, {at: 35, interval: 20}},
 			want:    []part{{0, 35}},
 		},
-		"a complete sample between them, at the shortest distance": {
+		"a complete sample between them": {
 			samples: []stored{{at: 10, interval: 10}, {at: 18, interval: 8, complete: true}, {at: 28, interval: 10}},
 			want:    []part{{0, 10}, {18, 28}},
+		},
+		// The first report of a gap stands only for the time since the gap started.
+		"a short complete sample between them": {
+			samples: []stored{{at: 10, interval: 10}, {at: 13, interval: 3, complete: true}, {at: 23, interval: 10}},
+			want:    []part{{0, 10}, {13, 23}},
+		},
+		"a short sample without blocked sessions between them": {
+			samples: []stored{{at: 10, interval: 10}, {at: 13, interval: 3, idle: true}, {at: 23, interval: 10}},
+			want:    []part{{0, 10}, {13, 23}},
 		},
 	}
 	for name, test := range tests {
@@ -515,10 +524,13 @@ func TestWindow_CheckHeads_JoinsParts(t *testing.T) {
 					BlockedSessions: 1,
 					Heads:           2,
 				}
+				head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
 				if s.complete {
 					sample.Heads = 1
 				}
-				head := []Session{{ID: 51, Head: HeadSession, BlockedSessions: 1}}
+				if s.idle {
+					sample.Sessions, sample.BlockedSessions, sample.Heads, head = 0, 0, 0, nil
+				}
 				require.NoError(t, recorder.AddSample(t.Context(), sample, head))
 			}
 			require.NoError(t, recorder.Flush(t.Context()))
