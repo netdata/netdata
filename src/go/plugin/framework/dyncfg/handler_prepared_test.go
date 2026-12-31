@@ -23,9 +23,9 @@ func TestPreparedUpdate_AcceptErrorDisposesUnacceptedActivation(t *testing.T) {
 	incumbent := h.AddDiscoveredConfig(cfg, StatusRunning)
 	acceptErr := errors.New("ownership unavailable")
 	disposed := 0
-	cb.prepareUpdateFn = func(Function, testConfig, testConfig) (PreparedActivation, error) {
+	cb.prepareUpdateFn = func(Function, testConfig) (PreparedActivation[testConfig], error) {
 		return &mockPreparedActivation{
-			accept:  func() (func(), error) { return nil, acceptErr },
+			accept:  func(testConfig) (func(), error) { return nil, acceptErr },
 			dispose: func() { disposed++ },
 		}, nil
 	}
@@ -70,6 +70,7 @@ func TestPreparedCommand_AdoptionOutcomes(t *testing.T) {
 		{"running update", "update", StatusRunning, true, "dyncfg", false, 202, StatusAccepted, true, 1},
 		{"failed update", "update", StatusFailed, true, "dyncfg", false, 202, StatusAccepted, true, 1},
 		{"running identical update", "update", StatusRunning, true, "dyncfg", true, 200, StatusRunning, true, 0},
+		{"pending identical update", "update", StatusAccepted, true, "dyncfg", true, 202, StatusAccepted, true, 0},
 		{"running identical conversion", "update", StatusRunning, true, "stock", true, 202, StatusAccepted, true, 1},
 		{"disabled conversion", "update", StatusDisabled, false, "stock", false, 200, StatusDisabled, false, 0},
 		{"passive update rejected", "update", StatusAccepted, false, "dyncfg", false, 403, StatusAccepted, false, 0},
@@ -126,7 +127,7 @@ func TestPreparedCommand_AdoptionOutcomes(t *testing.T) {
 }
 
 func TestPreparedUpdate_UnacceptedOwnership(t *testing.T) {
-	for _, mode := range []string{"dispose", "canceled apply", "stale predecessor"} {
+	for _, mode := range []string{"dispose", "canceled apply"} {
 		t.Run(mode, func(t *testing.T) {
 			cb := &mockCallbacks{}
 			h := newTestHandler(cb)
@@ -138,9 +139,9 @@ func TestPreparedUpdate_UnacceptedOwnership(t *testing.T) {
 			}
 			incumbent := h.AddDiscoveredConfig(cfg, StatusRunning)
 			accepted, disposed := 0, 0
-			cb.prepareUpdateFn = func(Function, testConfig, testConfig) (PreparedActivation, error) {
+			cb.prepareUpdateFn = func(Function, testConfig) (PreparedActivation[testConfig], error) {
 				return &mockPreparedActivation{
-					accept:  func() (func(), error) { accepted++; return nil, nil },
+					accept:  func(testConfig) (func(), error) { accepted++; return nil, nil },
 					dispose: func() { disposed++ },
 				}, nil
 			}
@@ -155,13 +156,6 @@ func TestPreparedUpdate_UnacceptedOwnership(t *testing.T) {
 				cancel(cause)
 				_, err = prepared.Apply(ctx)
 				require.ErrorIs(t, err, cause)
-			case "stale predecessor":
-				require.True(t, h.SetStatus(cfg, StatusFailed))
-				incumbent, _ = h.exposed.LookupByKey("job1")
-				applied, err := prepared.Apply(context.Background())
-				require.NoError(t, err)
-				assert.Equal(t, 409, applied.Result.Code)
-				assert.Empty(t, applied.Notifications)
 			}
 			assert.Zero(t, accepted)
 			assert.Equal(t, 1, disposed)
@@ -243,11 +237,11 @@ func TestPreparedUpdate_PreflightDoesNotHoldStateOwner(t *testing.T) {
 	h.AddDiscoveredConfig(cfg, StatusRunning)
 	entered, release := make(chan struct{}), make(chan struct{})
 	accepted, disposed := 0, 0
-	cb.prepareUpdateFn = func(Function, testConfig, testConfig) (PreparedActivation, error) {
+	cb.prepareUpdateFn = func(Function, testConfig) (PreparedActivation[testConfig], error) {
 		close(entered)
 		<-release
 		return &mockPreparedActivation{
-			accept:  func() (func(), error) { accepted++; return nil, nil },
+			accept:  func(testConfig) (func(), error) { accepted++; return nil, nil },
 			dispose: func() { disposed++ },
 		}, nil
 	}
@@ -269,11 +263,186 @@ func TestPreparedUpdate_PreflightDoesNotHoldStateOwner(t *testing.T) {
 	require.NoError(t, prepared.err)
 	applied, err := prepared.command.Apply(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, 409, applied.Result.Code)
+	assert.Equal(t, 200, applied.Result.Code)
 	assert.Zero(t, accepted)
 	assert.Equal(t, 1, disposed)
 	current, _ := h.exposed.LookupByKey("job1")
-	assert.Same(t, incumbent, current)
+	assert.Equal(t, "dyncfg:job1", current.Cfg.UID())
+	assert.Equal(t, StatusDisabled, current.Status)
+}
+
+func TestPreparedCommand_AppliesToCurrentEntry(t *testing.T) {
+	file := testConfig{uid: "file:job1", key: "job1", sourceType: "user", hash: 100}
+	edited := testConfig{uid: "file:job1", key: "job1", sourceType: "user", hash: 101}
+	saved := testConfig{uid: "dyncfg:job1", key: "job1", sourceType: "dyncfg", hash: 200}
+	other := testConfig{uid: "dyncfg:job1", key: "job1", sourceType: "dyncfg", hash: 201}
+
+	type entry = Entry[testConfig]
+	type outcome struct {
+		code     int
+		entry    *entry
+		enabled  []testConfig
+		stopped  []testConfig
+		replaced []testConfig
+		disposed int
+	}
+	tests := map[string]struct {
+		command string
+		before  *entry
+		after   *entry
+		want    outcome
+	}{
+		"add, a file is loaded": {
+			command: "add",
+			after:   &entry{Cfg: file, Status: StatusAccepted},
+			want:    outcome{code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted}, stopped: []testConfig{file}},
+		},
+		"add, the file is removed": {
+			command: "add",
+			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			want:    outcome{code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted}},
+		},
+		"enable, the file is edited": {
+			command: "enable",
+			before:  &entry{Cfg: file, Status: StatusAccepted},
+			after:   &entry{Cfg: edited, Status: StatusAccepted},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: edited, Status: StatusAccepted, Enabled: true}, enabled: []testConfig{edited},
+			},
+		},
+		"enable, the file is removed": {
+			command: "enable",
+			before:  &entry{Cfg: file, Status: StatusAccepted},
+			want:    outcome{code: 404},
+		},
+		"disable, the status changes": {
+			command: "disable",
+			before:  &entry{Cfg: file, Status: StatusAccepted, Enabled: true},
+			after:   &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			want:    outcome{code: 200, entry: &entry{Cfg: file, Status: StatusDisabled}, stopped: []testConfig{file}},
+		},
+		"remove, the status changes": {
+			command: "remove",
+			before:  &entry{Cfg: saved, Status: StatusAccepted, Enabled: true},
+			after:   &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			want:    outcome{code: 200, stopped: []testConfig{saved}},
+		},
+		"remove, a file takes over": {
+			command: "remove",
+			before:  &entry{Cfg: saved, Status: StatusRunning, Enabled: true},
+			after:   &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			want:    outcome{code: 405, entry: &entry{Cfg: file, Status: StatusRunning, Enabled: true}},
+		},
+		"update, the status changes": {
+			command: "update",
+			before:  &entry{Cfg: file, Status: StatusAccepted, Enabled: true},
+			after:   &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, replaced: []testConfig{file},
+			},
+		},
+		"update, the file is edited": {
+			command: "update",
+			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			after:   &entry{Cfg: edited, Status: StatusAccepted, Enabled: true},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, replaced: []testConfig{edited},
+			},
+		},
+		"update, the file is removed": {
+			command: "update",
+			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			want:    outcome{code: 404, disposed: 1},
+		},
+		"update, the job waits for a decision again": {
+			command: "update",
+			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			after:   &entry{Cfg: edited, Status: StatusAccepted},
+			want:    outcome{code: 403, entry: &entry{Cfg: edited, Status: StatusAccepted}, disposed: 1},
+		},
+		"update, the job is disabled": {
+			command: "update",
+			before:  &entry{Cfg: other, Status: StatusRunning, Enabled: true},
+			after:   &entry{Cfg: other, Status: StatusDisabled},
+			want:    outcome{code: 200, entry: &entry{Cfg: saved, Status: StatusDisabled}, disposed: 1},
+		},
+		"update, the job is enabled": {
+			command: "update",
+			before:  &entry{Cfg: other, Status: StatusDisabled},
+			after:   &entry{Cfg: other, Status: StatusAccepted, Enabled: true},
+			want:    outcome{code: 409, entry: &entry{Cfg: other, Status: StatusAccepted, Enabled: true}},
+		},
+		"update, the same content fails to start": {
+			command: "update",
+			before:  &entry{Cfg: saved, Status: StatusAccepted, Enabled: true},
+			after:   &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, enabled: []testConfig{saved},
+			},
+		},
+		"update, the failed job stays as it is": {
+			command: "update",
+			before:  &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			after:   &entry{Cfg: saved, Status: StatusFailed, Enabled: true},
+			want: outcome{
+				code: 202, entry: &entry{Cfg: saved, Status: StatusAccepted, Enabled: true}, replaced: []testConfig{saved},
+			},
+		},
+		"update, the job is enabled and fails": {
+			command: "update",
+			before:  &entry{Cfg: other, Status: StatusDisabled},
+			after:   &entry{Cfg: other, Status: StatusFailed, Enabled: true},
+			want:    outcome{code: 409, entry: &entry{Cfg: other, Status: StatusFailed, Enabled: true}},
+		},
+		"update, the same content is adopted": {
+			command: "update",
+			before:  &entry{Cfg: file, Status: StatusRunning, Enabled: true},
+			after:   &entry{Cfg: saved, Status: StatusRunning, Enabled: true},
+			want:    outcome{code: 200, entry: &entry{Cfg: saved, Status: StatusRunning, Enabled: true}, disposed: 1},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got outcome
+			cb := &mockCallbacks{
+				parseAndValidateFn: func(Function, string) (testConfig, error) { return saved, nil },
+				prepareUpdateFn: func(Function, testConfig) (PreparedActivation[testConfig], error) {
+					return &mockPreparedActivation{
+						accept: func(incumbent testConfig) (func(), error) {
+							got.replaced = append(got.replaced, incumbent)
+							return nil, nil
+						},
+						dispose: func() { got.disposed++ },
+					}, nil
+				},
+			}
+			h := newTestHandler(cb)
+			if tc.before != nil {
+				h.exposed.Add(tc.before)
+			}
+			prepared, err := h.Prepare(newTestFn("test:job1", tc.command, "job1", []byte(`{}`)))
+			require.NoError(t, err)
+			if tc.after != nil {
+				h.exposed.Add(tc.after)
+			} else if tc.before != nil {
+				h.exposed.Remove(tc.before.Cfg)
+			}
+
+			applied, err := prepared.Apply(t.Context())
+			require.NoError(t, err)
+
+			got.code, got.enabled, got.stopped = applied.Result.Code, cb.startCalls, cb.stopCalls
+			got.entry, _ = h.exposed.LookupByKey("job1")
+			assert.Equal(t, tc.want, got)
+			if got.entry != nil {
+				require.NotEmpty(t, applied.Notifications)
+				last := applied.Notifications[len(applied.Notifications)-1]
+				if last.Kind == NotificationStatus {
+					assert.Equal(t, got.entry.Status, last.Status)
+				}
+			}
+		})
+	}
 }
 
 func TestPreparedCommand_PublicationReleasesActivation(t *testing.T) {
@@ -299,9 +468,9 @@ func TestPreparedCommand_PublicationReleasesActivation(t *testing.T) {
 				activated = true
 			}
 			cb.enableFn = func(testConfig) (func(), error) { return published, nil }
-			cb.prepareUpdateFn = func(Function, testConfig, testConfig) (PreparedActivation, error) {
+			cb.prepareUpdateFn = func(Function, testConfig) (PreparedActivation[testConfig], error) {
 				return &mockPreparedActivation{
-					accept:  func() (func(), error) { return published, nil },
+					accept:  func(testConfig) (func(), error) { return published, nil },
 					dispose: func() { disposed = true },
 				}, nil
 			}
@@ -337,7 +506,7 @@ func TestPreparedUpdate_RejectionPreservesExactIncumbent(t *testing.T) {
 				hash:       100,
 			}
 			incumbent := h.AddDiscoveredConfig(cfg, StatusRunning)
-			cb.updateFn = func(testConfig, testConfig) error { return errors.New("preflight failed") }
+			cb.updateFn = func(testConfig) error { return errors.New("preflight failed") }
 			prepared, err := h.Prepare(newTestFn("test:job1", "update", "", []byte(`{}`)))
 			require.NoError(t, err)
 			applied, err := prepared.Apply(context.Background())

@@ -13,6 +13,7 @@ machine. Service discovery supplies structural parsing and runtime ownership via
 | UPDATE of enabled configuration | Structural validation and component preflight | 202, enabled Accepted replacement |
 | UPDATE of disabled configuration | Structural validation | 200, disabled replacement |
 | UPDATE with identical content of a running DynCfg configuration | Structural validation | 200, unchanged running configuration |
+| UPDATE with identical content of an enabled Accepted DynCfg configuration | Structural validation | 202, unchanged; it is not built again |
 | DISABLE / REMOVE | Existing configuration lookup and command policy | 200, logical revocation |
 
 ENABLE of an already running configuration returns 200. ENABLE of enabled
@@ -30,23 +31,32 @@ Failed only after acceptance has been published.
 Managed callers register a `CommandPreparer` through `PreparedRegistry` and use
 these phases:
 
-1. `Prepare` performs rejection-capable work against an immutable exposed entry.
+1. `Prepare` performs rejection-capable work that the exposed entry calls for now.
    `ParseAndValidate` is structural; only enabled UPDATE calls `PrepareUpdate`
    to materialize a candidate. Preparation cannot change caches, stop an
    incumbent or publish frames. It may run concurrently with the state owner.
 2. `Apply` runs on the component's serialized state owner. It checks cancellation
-   before entering adoption and checks the exact exposed predecessor snapshot.
-   A changed predecessor returns 409 without adopting the candidate. Successful
-   adoption updates desired state and revokes prior output authority without
-   waiting for physical cleanup.
+   before entering adoption, then applies the command policy to the entry that is
+   exposed at that moment. Successful adoption updates desired state and revokes
+   prior output authority without waiting for physical cleanup.
 3. The caller publishes the returned `Result` and `Notifications`, in that order,
    before invoking `Published` once. The component must keep state publication
    serialized across this interval so activation health cannot precede Accepted.
    A failed publication must fail the component closed without invoking the
    activation continuation.
 
+The component may replace the exposed entry between the two phases: it loads files and records status changes at any
+time, in particular while the plugin starts and the Agent sends the saved configurations. The Agent sends each command
+once, so such a change must not refuse a command that is still valid. ADD replaces whatever is exposed by then. UPDATE
+passes the current configuration to `Accept`, and drops its candidate when the configuration is disabled by then or
+already has this content. UPDATE prepares no candidate for content that is being started. If that start has failed by
+then, the configuration starts again, as with ENABLE.
+
+The caller must keep the commands for one configuration in order. An UPDATE that needs a candidate and has prepared
+none returns 409. This guards against a second command between the two phases.
+
 The caller must apply or dispose a prepared command exactly once. Canceled Apply,
-stale predecessors and explicit Dispose release unaccepted preflight resources.
+unused candidates and explicit Dispose release unaccepted preflight resources.
 `PreparedActivation.Accept` transfers ownership only on success. An error must
 leave the incumbent unchanged and the candidate available for Dispose. Successful
 acceptance transfers cleanup responsibility to the component, including when

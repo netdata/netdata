@@ -91,7 +91,8 @@ func (n Notification) Emit(output Output) {
 // Accept must be bounded and non-blocking on physical work. On error it must
 // preserve the incumbent and leave the result owned by the caller for Dispose.
 // Dispose drops an unaccepted result without disturbing the incumbent.
-type PreparedActivation interface {
-	Accept() (published func(), err error)
+type PreparedActivation[C Config] interface {
+	// Accept replaces the incumbent that is exposed now.
+	Accept(incumbent C) (published func(), err error)
 	Dispose()
 }

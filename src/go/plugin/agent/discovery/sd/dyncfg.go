@@ -105,27 +105,26 @@ func (cb *sdCallbacks) Enable(cfg sdConfig) (func(), error) {
 	return cb.sd.mgr.enable(cfg, nil, nil)
 }
 
-func (cb *sdCallbacks) PrepareUpdate(fn dyncfg.Function, oldCfg, newCfg sdConfig) (dyncfg.PreparedActivation, error) {
-	prepared, err := cb.sd.preparePipeline(fn.Context(), newCfg)
+func (cb *sdCallbacks) PrepareUpdate(fn dyncfg.Function, cfg sdConfig) (dyncfg.PreparedActivation[sdConfig], error) {
+	prepared, err := cb.sd.preparePipeline(fn.Context(), cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &sdPreparedActivation{
 		manager:  cb.sd.mgr,
-		old:      oldCfg,
-		config:   newCfg,
+		config:   cfg,
 		pipeline: prepared,
 	}, nil
 }
 
 type sdPreparedActivation struct {
-	manager     *PipelineManager
-	old, config sdConfig
-	pipeline    sdPipeline
+	manager  *PipelineManager
+	config   sdConfig
+	pipeline sdPipeline
 }
 
-func (p *sdPreparedActivation) Accept() (func(), error) {
-	published, err := p.manager.enable(p.config, p.pipeline, p.old)
+func (p *sdPreparedActivation) Accept(incumbent sdConfig) (func(), error) {
+	published, err := p.manager.enable(p.config, p.pipeline, incumbent)
 	if err == nil {
 		p.pipeline = nil
 	}

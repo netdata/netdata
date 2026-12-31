@@ -1611,9 +1611,10 @@ it does not establish runtime health. Rejected preflight preserves the exact inc
   A different revision may prepare while accepted activation is still constructing, without revoking the incumbent
   before adoption. Retrying identical retained construction cannot bypass containment; runtime exclusion remains
   logical/origin-scoped independently of construction identity.
-- Apply rechecks the exact immutable predecessor. Its result and notification batch belong to the command. The actor
-  pauses commands, runtime events and discovered output until composition publishes the reply and notifications,
-  then releases activation. Publication failure ends the generation without releasing activation; shutdown remains selectable.
+- Apply decides from the entry that is exposed at that moment, because the event loop may have loaded a file or
+  recorded a status since Prepare. Its result and notification batch belong to the command. The actor pauses commands,
+  runtime events and discovered output until composition publishes the reply and notifications, then releases
+  activation. Publication failure ends the generation without releasing activation; shutdown remains selectable.
 - Each desired revision carries epoch and generation. Its slot retains the current runtime or finite snapshot, a
   prepared successor, and grace sources. Desired and incumbent logical identities have separate indexes: file rename
   retains the incumbent during preparation, and takeover of its old name retires only that incumbent while preserving
