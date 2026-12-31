@@ -223,10 +223,12 @@ finds these causes in the running JVMs and then shows no command:
   policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
   reads the files as the application user. Users who have allowed access can add the option without the check.
 - The Java runtime has no module `java.instrument`.
-- The options `-XX:MaxMetaspaceSize` and `-XX:CompressedClassSpaceSize` limit the memory for classes. In testing, the
-  agent needed about 24 MiB of it, however large the application was. When nothing is left, no class can be loaded, and
-  with `-XX:+ExitOnOutOfMemoryError` the JVM ends. Only the application knows how much it needs itself, so every such
-  limit is refused, by the launcher and before a load, too.
+- The options `-XX:MaxMetaspaceSize` and `-XX:CompressedClassSpaceSize` limit the memory for classes. In testing with
+  Java 17, 21 and 25, the agent needed up to 28 MiB of it, and up to 4 MiB of the compressed class space, however large
+  the application was. When nothing is left, no class can be loaded, and with `-XX:+ExitOnOutOfMemoryError` the JVM
+  ends. So the lowest limits are 256 MiB and 64 MiB, for the launcher and for a load, too. When an option is there more
+  than once, each value counts. A size in hexadecimal digits is refused. Netdata doesn't know how much the application
+  uses itself. One that needs nearly all of its limit without the agent needs a higher one.
 - The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
   agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
   doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such

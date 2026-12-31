@@ -45,7 +45,7 @@ public final class Eligibility {
     private static final String OTEL = "OTEL";
     /** A security manager, which the agent does not support. */
     private static final String MANAGER = "MANAGER";
-    /** A limit for the memory of classes. The agent brings classes, and the application ends when none is left. */
+    /** A low limit for the memory of classes. The agent needs some, too, and without any, the application can end. */
     private static final String CLASSES = "CLASSES";
     /** An option that Netdata does not know. */
     private static final String FLAG = "FLAG";
@@ -90,8 +90,12 @@ public final class Eligibility {
     private static final List<String> HARMLESS_WITH_VALUE = Arrays.asList(
             "--add-exports", "--add-modules", "--add-opens", "--add-reads", "--enable-native-access");
 
-    private static final List<String> CLASS_LIMITS =
-            Arrays.asList("-XX:MaxMetaspaceSize", "-XX:CompressedClassSpaceSize");
+    /**
+     * The lowest limits for the memory of classes in MiB, also in refusal.go. Measured with Java 17, 21 and 25: the
+     * agent needs up to 28 MiB, and up to 4 MiB of the compressed class space, however large the application is.
+     */
+    private static final long LOWEST_METASPACE = 256;
+    private static final long LOWEST_CLASS_SPACE = 64;
 
     private Eligibility() {}
 
@@ -176,10 +180,22 @@ public final class Eligibility {
             return about(debugger ? DEBUG : OTHER, debugger ? "" : name, variable);
         }
         String limit = before(option, "=");
-        if (CLASS_LIMITS.contains(limit)) return about(CLASSES, limit, variable);
+        if (limit.equals("-XX:MaxMetaspaceSize") && !reaches(option, LOWEST_METASPACE)
+                || limit.equals("-XX:CompressedClassSpaceSize") && !reaches(option, LOWEST_CLASS_SPACE)) {
+            return about(CLASSES, limit, variable);
+        }
         String name = optionName(option);
         if (option.startsWith("-X") || HARMLESS_OPTIONS.contains(name) || HARMLESS_WITH_VALUE.contains(name)) return null;
         return about(FLAG, option.startsWith("-") ? name : "", variable);
+    }
+
+    /** Says no for a size that Netdata does not know. */
+    private static boolean reaches(String option, long mebibytes) {
+        try {
+            return Memory.bytes(option.substring(option.indexOf('=') + 1)) >= mebibytes << 20;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /** Leaves out the value, which can be private. */

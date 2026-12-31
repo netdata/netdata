@@ -266,6 +266,13 @@ public final class LauncherTest {
         }
         add("debugger", refused("debug"), JAVA,
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0", "-jar", app);
+        add("enough memory for classes", STARTED, JAVA, "-XX:MaxMetaspaceSize=256m", "-XX:CompressedClassSpaceSize=64m",
+                "-jar", app);
+        // The JVM starts with all of them.
+        for (String limit : List.of("MaxMetaspaceSize=255m", "MaxMetaspaceSize=0x10000000",
+                "MaxMetaspaceSize=9223372036854775808", "CompressedClassSpaceSize=63m")) {
+            add(limit, refused("classes"), JAVA, "-XX:" + limit, "-jar", app);
+        }
         for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name")) {
             add("variable " + variable, refused("otel"), bundle -> {}, Map.of(variable, "x"), JAVA, "-jar", app);
         }

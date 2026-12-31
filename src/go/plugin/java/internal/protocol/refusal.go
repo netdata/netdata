@@ -112,15 +112,6 @@ var configurations = map[string]struct{ named, unnamed string }{
 		unnamed: "The application has a security manager%s, which the agent does not support. " +
 			"Remove the setting java.security.manager and restart the application.",
 	},
-	RefusedClasses: {
-		named: "The application limits the memory for its classes with the Java option %s%s. " +
-			"The agent needs some of it, too, so the application could run out of it and end. " +
-			"Remove the option and restart the application.",
-		unnamed: "The application limits the memory for its classes with a Java option " +
-			"(-XX:MaxMetaspaceSize or -XX:CompressedClassSpaceSize)%s. " +
-			"The agent needs some of it, too, so the application could run out of it and end. " +
-			"Remove the option and restart the application.",
-	},
 	RefusedOption: {
 		named: "The agent is not loaded into a JVM with the Java option %s%s. " +
 			"If the application does not need the option, remove it and restart the application.",
@@ -139,6 +130,13 @@ var configurations = map[string]struct{ named, unnamed string }{
 		unnamed: "The application creates a class data archive, or its Java options require one%s. " +
 			"With the agent, it might not start any more. Remove these options and restart the application.",
 	},
+}
+
+// LowestClassLimits are the lowest limits for the memory of classes in MiB that leave
+// room for the agent. Eligibility.java has them, too.
+var LowestClassLimits = map[string]uint64{
+	"-XX:MaxMetaspaceSize":         256,
+	"-XX:CompressedClassSpaceSize": 64,
 }
 
 // memoryFiles are what Memory.java could not read, by its words.
@@ -200,7 +198,7 @@ func RefusalDetail(answer string) string {
 	if library, ok := libraries[word]; ok {
 		return libraryDetail(library, details)
 	}
-	if _, ok := configurations[word]; ok {
+	if _, ok := configurations[word]; ok || word == RefusedClasses {
 		details = append(details, "", "")
 		return ConfigurationDetail(word, details[0], details[1])
 	}
@@ -267,9 +265,25 @@ func ConfigurationDetail(word, name, variable string) string {
 	if validVariable.MatchString(variable) {
 		from = ", set in " + variable
 	}
+	if word == RefusedClasses {
+		return classesDetail(name, from)
+	}
 	text := configurations[word]
 	if text.named == "" || !validName.MatchString(name) {
 		return fmt.Sprintf(text.unnamed, from)
 	}
 	return fmt.Sprintf(text.named, name, from)
+}
+
+// classesDetail tells the lowest limit. Without a known option, it covers both.
+func classesDetail(name, from string) string {
+	const reason = "The agent needs some of it, too, so the application could run out of it and end. "
+	if lowest, ok := LowestClassLimits[name]; ok {
+		return fmt.Sprintf("The application limits the memory for its classes with the Java option %s%s. "+reason+
+			"Set the option to at least %dm, or remove it, and restart the application.", name, from, lowest)
+	}
+	return fmt.Sprintf("The application limits the memory for its classes%s. "+reason+
+		"Set -XX:MaxMetaspaceSize to at least %dm and -XX:CompressedClassSpaceSize to at least %dm, or remove them, "+
+		"and restart the application.",
+		from, LowestClassLimits["-XX:MaxMetaspaceSize"], LowestClassLimits["-XX:CompressedClassSpaceSize"])
 }

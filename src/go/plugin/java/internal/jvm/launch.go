@@ -3,8 +3,10 @@
 package jvm
 
 import (
+	"math"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,7 +96,8 @@ func optionRefusal(option string) string {
 			return agentRefusal(prefix, agent)
 		}
 	}
-	if limit, _, _ := strings.Cut(option, "="); slices.Contains(classLimits, limit) {
+	limit, size, _ := strings.Cut(option, "=")
+	if lowest, ok := protocol.LowestClassLimits[limit]; ok && bytes(size) < lowest<<20 {
 		return protocol.ConfigurationDetail(protocol.RefusedClasses, limit, "")
 	}
 	name := optionName(option)
@@ -132,9 +135,21 @@ func agentRefusal(prefix, agent string) string {
 	return protocol.ConfigurationDetail(protocol.RefusedAgent, name, "")
 }
 
-// classLimits leave too little memory for the classes of the agent. The application would
-// end when it is used up, and nobody knows how much it needs itself.
-var classLimits = []string{"-XX:MaxMetaspaceSize", "-XX:CompressedClassSpaceSize"}
+// bytes reads the size in an option of the JVM like Memory.java. It returns 0 for a
+// size that Netdata does not know.
+func bytes(size string) uint64 {
+	var shift int
+	if last := len(size) - 1; last >= 0 {
+		if unit := strings.IndexByte("kmgt", size[last]|0x20); unit >= 0 { // in lower case
+			size, shift = size[:last], 10*(unit+1)
+		}
+	}
+	number, err := strconv.ParseUint(size, 10, 64)
+	if err != nil || number > math.MaxInt64>>shift {
+		return 0
+	}
+	return number << shift
+}
 
 // harmlessOptions change neither the program that runs nor what the agent needs.
 var harmlessOptions = []string{

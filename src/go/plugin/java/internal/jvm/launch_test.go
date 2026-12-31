@@ -40,7 +40,11 @@ func TestParseLaunch(t *testing.T) {
 		"launcher and an agent":  {cmdline: "java\x00-javaagent:" + launcher + "\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: custom},
 		"launcher behind a link": {cmdline: "java\x00-javaagent:/srv" + launcher + "\x00-jar\x00orders.jar\x00", jar: "orders.jar"},
 		"existing agent":         {cmdline: "java\x00-javaagent:custom.jar\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: custom},
-		"first refusal":          {cmdline: "java\x00-javaagent:custom.jar\x00--limit-modules\x00x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: custom},
+		"low limit for classes": {
+			cmdline: "java\x00-XX:MaxMetaspaceSize=64m\x00-XX:MaxMetaspaceSize=1g\x00-jar\x00orders.jar\x00", jar: "orders.jar",
+			refusal: protocol.RefusalDetail("classes -XX:MaxMetaspaceSize"),
+		},
+		"first refusal": {cmdline: "java\x00-javaagent:custom.jar\x00--limit-modules\x00x\x00-jar\x00orders.jar\x00", jar: "orders.jar", refusal: custom},
 
 		// Another argument than the application names the JAR.
 		"class path":            {cmdline: "java\x00-cp\x00/x\x00org.example.Main\x00-jar\x00fake.jar\x00", refusal: unsupportedLaunch},

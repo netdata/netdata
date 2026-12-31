@@ -50,8 +50,58 @@ MANAGER - | -Djava.security.manager=
 MANAGER - | -Djava.security.manager=allow
 MANAGER - | -Djava.security.manager=org.example.Secret
 
-CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=96m
-CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=16m
+# The memory for classes needs room for those of the agent.
+ok | -XX:MaxMetaspaceSize=268435456
+ok | -XX:MaxMetaspaceSize=268435457
+ok | -XX:MaxMetaspaceSize=262144k
+ok | -XX:MaxMetaspaceSize=262144K
+ok | -XX:MaxMetaspaceSize=256m
+ok | -XX:MaxMetaspaceSize=256M
+ok | -XX:MaxMetaspaceSize=0256m
+ok | -XX:MaxMetaspaceSize=257m
+ok | -XX:MaxMetaspaceSize=1g
+ok | -XX:MaxMetaspaceSize=1G
+ok | -XX:MaxMetaspaceSize=1t
+ok | -XX:MaxMetaspaceSize=1T
+ok | -XX:MaxMetaspaceSize=9223372036854775807
+ok | -XX:CompressedClassSpaceSize=67108864
+ok | -XX:CompressedClassSpaceSize=65536k
+ok | -XX:CompressedClassSpaceSize=64m
+ok | -XX:CompressedClassSpaceSize=64M
+ok | -XX:CompressedClassSpaceSize=65m
+ok | -XX:CompressedClassSpaceSize=1g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=268435455
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=262143k
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=255m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=255M
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=64m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=67108863
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=65535k
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=63m
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=16M
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=0
+# Netdata does not read these sizes. The JVM knows the hexadecimal ones and larger numbers.
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=secret
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256mb
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256 m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=+256m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=-1
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256.5m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=1p
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0x10000000
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=٢٥٦m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=9223372036854775808
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=9007199254740992k
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=8589934592g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=8388608t
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=17179869185g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=99999999999999999999g
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=0x4000000
 
 FLAG -cp | -cp
 FLAG -splash | -splash:secret

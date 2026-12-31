@@ -277,11 +277,11 @@ public final class NetdataAttach {
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
     static long maximumHeap(List<String> options, long memory) {
         String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
-        if (maximum != null) return bytes(maximum);
+        if (maximum != null) return Memory.bytes(maximum);
         String assumed = lastValue(options, "-XX:MaxRAM=");
-        long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
+        long share = (long) ((assumed == null ? memory : Memory.bytes(assumed)) * Memory.defaultHeapShare(options));
         String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
-        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : Memory.bytes(initial));
     }
 
     private static String lastValue(List<String> options, String... names) {
@@ -292,11 +292,6 @@ public final class NetdataAttach {
             }
         }
         return value;
-    }
-
-    private static long bytes(String size) {
-        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(size.length() - 1))));
-        return Long.parseLong(shift == 0 ? size : size.substring(0, size.length() - 1)) << shift;
     }
 
     /** Returns how much of this heap is in memory, or 0 when the JVM does not tell its address. */

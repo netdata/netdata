@@ -123,6 +123,9 @@ public final class NetdataAttachTest {
         }
         requireAnswer(null, Eligibility.refuseOptions(List.of("--add-opens", "java.base/java.lang=ALL-UNNAMED"), null, null));
         requireAnswer("FLAG -", Eligibility.refuseOptions(List.of("--enable-preview", "x"), null, null));
+        // A low limit counts, also when a later one replaces it.
+        requireAnswer("CLASSES -XX:MaxMetaspaceSize", Eligibility.refuseOptions(
+                List.of("-XX:MaxMetaspaceSize=1g", "-XX:MaxMetaspaceSize=64m", "-XX:MaxMetaspaceSize=1g"), null, null));
         requireAnswer("OTHER a.jar", Eligibility.refuseOptions(List.of("-javaagent:a.jar", "-agentlib:jdwp"), null, null));
     }
 
@@ -172,6 +175,7 @@ public final class NetdataAttachTest {
         for (NetdataAttach.Question question : NetdataAttach.Question.values()) {
             for (String harmless : new String[]{"", "PATH=/usr/bin\0EMPTY=\0", own + launcher + "\0", own + link + "\0",
                     "JAVA_TOOL_OPTIONS=\0", "JAVA_TOOL_OPTIONS=-Xmx1g -Dfile.encoding=UTF-8\0_JAVA_OPTIONS=-Dx='a b'\0",
+                    "_JAVA_OPTIONS=-XX:MaxMetaspaceSize=256m -XX:CompressedClassSpaceSize=64m\0",
                     "JAVA_TOOL_OPTIONS=-XX:+ExitOnOutOfMemoryError --add-opens=java.base/java.lang=ALL-UNNAMED\0"}) {
                 requireAnswer(null, refuse(harmless, launcher, question));
             }
@@ -195,7 +199,7 @@ public final class NetdataAttachTest {
                             refuse(key + "=" + value.getKey() + "\0", launcher, question, "-Dserver.port=1"));
                 }
                 requireAnswer("CLASSES -XX:MaxMetaspaceSize " + key,
-                        refuse(key + "=-XX:MaxMetaspaceSize=1g\0", launcher, question));
+                        refuse(key + "=-XX:MaxMetaspaceSize=255m\0", launcher, question, "-XX:MaxMetaspaceSize=1g"));
                 // One value of two can be hidden behind the other.
                 requireAnswer("FLAG - " + key, refuse(key + "=-Dx=y\0" + key + "=-Dx=y\0", launcher, question));
             }

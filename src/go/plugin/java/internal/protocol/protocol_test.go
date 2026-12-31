@@ -104,6 +104,26 @@ func TestRefusalsNameTheirCause(t *testing.T) {
 		assert.Equal(t, want, protocol.RefusalDetail(answer), answer)
 	}
 
+	const (
+		limited = "The application limits the memory for its classes"
+		classes = "The agent needs some of it, too, so the application could run out of it and end. "
+		restart = ", and restart the application."
+		both    = limited + ". " + classes + "Set -XX:MaxMetaspaceSize to at least 256m and " +
+			"-XX:CompressedClassSpaceSize to at least 64m, or remove them" + restart
+	)
+	for answer, want := range map[string]string{
+		"CLASSES -XX:MaxMetaspaceSize": limited + " with the Java option -XX:MaxMetaspaceSize. " + classes +
+			"Set the option to at least 256m, or remove it" + restart,
+		"CLASSES -XX:CompressedClassSpaceSize JAVA_TOOL_OPTIONS": limited +
+			" with the Java option -XX:CompressedClassSpaceSize, set in JAVA_TOOL_OPTIONS. " + classes +
+			"Set the option to at least 64m, or remove it" + restart,
+		"classes":                 both,
+		"CLASSES -":               both,
+		"CLASSES -XX:SecretLimit": both,
+	} {
+		assert.Equal(t, want, protocol.RefusalDetail(answer), answer)
+	}
+
 	for answer, want := range map[string]string{
 		"OTHER dd-java-agent.jar":                          "another agent, dd-java-agent.jar. ",
 		"OTHER dd-java-agent.jar JAVA_TOOL_OPTIONS":        "another agent, dd-java-agent.jar, set in JAVA_TOOL_OPTIONS. ",
@@ -115,12 +135,10 @@ func TestRefusalsNameTheirCause(t *testing.T) {
 		"MANAGER - JDK_JAVA_OPTIONS":                       "security manager, set in JDK_JAVA_OPTIONS, ",
 		"FLAG --limit-modules":                             "Java option --limit-modules. ",
 		"ATTACH -XX:+DisableAttachMechanism _JAVA_OPTIONS": "-XX:+DisableAttachMechanism, set in _JAVA_OPTIONS, ",
-		"CLASSES -XX:MaxMetaspaceSize JAVA_TOOL_OPTIONS":   "Java option -XX:MaxMetaspaceSize, set in JAVA_TOOL_OPTIONS. ",
-		"CLASSES":                                "Java option (-XX:MaxMetaspaceSize or -XX:CompressedClassSpaceSize). ",
-		"ARCHIVE -Xshare:dump":                   "Java option -Xshare:dump, which ",
-		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS": "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
-		"OTHER a;secret JAVA_TOOL_OPTIONS":       "another agent, set in JAVA_TOOL_OPTIONS. ",
-		"OTHER a.jar secret":                     "another agent, a.jar. ",
+		"ARCHIVE -Xshare:dump":                             "Java option -Xshare:dump, which ",
+		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS":           "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
+		"OTHER a;secret JAVA_TOOL_OPTIONS":                 "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER a.jar secret":                               "another agent, a.jar. ",
 	} {
 		detail := protocol.RefusalDetail(answer)
 		assert.Contains(t, detail, want, answer)

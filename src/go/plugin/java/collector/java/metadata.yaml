@@ -161,8 +161,11 @@ modules:
               that begin with `-X` or `-D`, `--add-opens`, `--add-exports`, `--add-reads`, `--add-modules`,
               `--enable-native-access`, `--enable-preview`, `-verbose`, and those that turn assertions on or off.
               For any other option, the table shows its name.
-              `-XX:MaxMetaspaceSize` and `-XX:CompressedClassSpaceSize` are not supported either. They limit the memory
-              for classes, and the application could end when the classes of the agent use it up.
+
+              The agent needs memory for its classes, so `-XX:MaxMetaspaceSize` must be at least 256 MiB and
+              `-XX:CompressedClassSpaceSize` at least 64 MiB. Netdata does not check how much of it the application
+              uses. An application that already uses nearly all of such a limit needs a higher one with the agent.
+              Otherwise, it could run out of this memory and end.
 
               The same options are accepted in the variables `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`. With
               `load: runtime`, that is also true for `JDK_JAVA_OPTIONS`. With `load: startup`, the launch option of

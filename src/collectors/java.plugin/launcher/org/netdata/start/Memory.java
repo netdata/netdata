@@ -146,6 +146,19 @@ public final class Memory {
         return share < 0 ? older : share; // The percentage wins, wherever it is.
     }
 
+    /**
+     * Reads the size in an option like the JVM, which also knows hexadecimal and larger numbers. Here they end with a
+     * NumberFormatException.
+     */
+    public static long bytes(String size) {
+        if (!size.matches("[0-9]+[kKmMgGtT]?")) throw new NumberFormatException();
+        int digits = size.length() - 1;
+        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(digits))));
+        long number = Long.parseLong(shift == 0 ? size : size.substring(0, digits));
+        if (number > Long.MAX_VALUE >> shift) throw new NumberFormatException();
+        return number << shift;
+    }
+
     /** Returns the memory from which a JVM derives its maximum heap. */
     public long visible() throws IOException {
         Path limit = cgroups.resolve(group()).resolve("memory.max");
