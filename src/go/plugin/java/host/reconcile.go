@@ -11,6 +11,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
@@ -118,7 +119,13 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	labelJVMs(targets, known)
 	for _, reg := range h.registrations {
 		// After a failed list, the targets still contain JVMs that have exited.
-		maps.DeleteFunc(reg.reported, func(id procfs.ID, _ string) bool { return h.targets[id] == nil })
+		maps.DeleteFunc(reg.reported, func(id procfs.ID, status string) bool {
+			exited := h.targets[id] == nil
+			if exited && status == protocol.Attached {
+				reg.lost = append(reg.lost, id.StartTime)
+			}
+			return exited
+		})
 	}
 	h.listErr = nil
 	h.full = len(marked) >= maxProducers

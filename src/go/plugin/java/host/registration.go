@@ -5,6 +5,8 @@ package host
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,6 +62,9 @@ type Registration struct {
 	charts map[string][]string
 	// reported has the last status of each JVM that is in the log.
 	reported map[procfs.ID]string
+	// lost has the start times of the JVMs with the agent that have exited and have no
+	// successor yet.
+	lost []uint64
 	// ended names the JVMs whose admission has ended since the last Collect.
 	ended []string
 }
@@ -94,9 +99,11 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	reg := newRegistration(h, app, load)
 	h.mu.Lock()
 	taken := h.registrations[app] != nil
+	ends := !taken && !load.collects() && h.monitored[app]
 	if !taken {
 		h.registrations[app] = reg
 		delete(h.failures, app)
+		delete(h.monitored, app)
 	}
 	h.mu.Unlock()
 	if taken {
@@ -104,6 +111,10 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 			h.leaveReceiver()
 		}
 		return nil, fmt.Errorf("another job already monitors %s", app.JobName())
+	}
+	if ends {
+		h.log.Infof("%s: load is never now, so monitoring has ended. The agent stays in the running application "+
+			"until it restarts", app.JobName())
 	}
 	h.requestList()
 	return reg, nil
@@ -228,6 +239,9 @@ func (reg *Registration) Withdraw() {
 	h.mu.Lock()
 	// From here on nothing can be admitted or loaded for this job.
 	delete(h.registrations, reg.application)
+	if slices.Contains(slices.Collect(maps.Values(reg.reported)), protocol.Attached) {
+		h.monitored[reg.application] = true
+	}
 	for _, instance := range reg.ingress.Instances() {
 		reg.revoke(instance)
 	}
@@ -236,6 +250,17 @@ func (reg *Registration) Withdraw() {
 	if reg.load.collects() {
 		h.leaveReceiver()
 	}
+}
+
+// succeeds reports whether a JVM continues for one that had the agent and has exited.
+// It returns true once for each of those. The caller holds mu.
+func (reg *Registration) succeeds(start uint64) bool {
+	i := slices.IndexFunc(reg.lost, func(lost uint64) bool { return lost < start })
+	if i < 0 {
+		return false
+	}
+	reg.lost = slices.Delete(reg.lost, i, i+1)
+	return true
 }
 
 // revoke refuses further exports of a JVM. The caller holds mu.

@@ -137,6 +137,8 @@ type Host struct {
 	crowded map[uint32]time.Time
 	// failures has the last failed start of the job of an application.
 	failures map[jvm.Application]failure
+	// monitored has the applications whose last job has ended while they had the agent.
+	monitored map[jvm.Application]bool
 	// adopted has the JVMs that proved their agent since the last list began.
 	adopted map[procfs.ID]struct{}
 	// unproven delays accounts whose process has no agent, although it exports.
@@ -159,6 +161,7 @@ func New(sys System, discovery Discovery) *Host {
 		listErr:       errNotListed,
 		crowded:       make(map[uint32]time.Time),
 		failures:      make(map[jvm.Application]failure),
+		monitored:     make(map[jvm.Application]bool),
 		adopted:       make(map[procfs.ID]struct{}),
 		unproven:      make(map[uint32]pause),
 		decoding:      make(chan struct{}, maxDecoding),

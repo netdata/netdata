@@ -199,8 +199,8 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	for range 3 {
 		h.refresh(t.Context())
 	}
-	require.Equal(t, 1, log.count("checkout@checkout, process 8388608: the agent is loaded"))
-	require.Equal(t, 1, log.count("orders@orders, process 8388609: the agent is loaded"))
+	require.Equal(t, 1, log.count("checkout@checkout, process 8388608: Netdata has loaded the agent"))
+	require.Equal(t, 1, log.count("orders@orders, process 8388609: the application has the agent"))
 	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: detail of the helper"))
 	require.Equal(t, 3, log.count("process "), "%s", log)
 
@@ -209,7 +209,7 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	for range 3 {
 		h.refresh(t.Context())
 	}
-	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the agent is loaded"))
+	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the application has the agent"))
 	require.Equal(t, 4, log.count("process "), "%s", log)
 
 	// While the lists fail, nothing is known about new JVMs, and nothing changes for the others.
@@ -226,6 +226,182 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	f.Proc.StartThread(add(5, "orders.jar").PID, "netdata-stack")
 	h.refresh(t.Context())
 	require.Equal(t, 4, log.count("process "), "%s", log)
+}
+
+// Nobody looks at the table after a restart, so the log tells that the monitoring has ended.
+func TestLogOfARestartWithoutTheAgent(t *testing.T) {
+	const ended = "monitoring has ended, because the application has restarted without the agent. "
+	exit := func(f *fakehost.Host, h *Host) {
+		f.Proc.Remove(f.JVM.PID)
+		h.refresh(t.Context())
+	}
+	for name, test := range map[string]struct {
+		load Load
+		// age is the one of the JVM that comes next.
+		age    time.Duration
+		change func(f *fakehost.Host, next jvm.Process)
+		// before runs before the JVM with the agent has exited.
+		before bool
+		want   string
+	}{
+		"without the option": {
+			load: LoadStartup, age: agentDelay, want: ended + "The table Java applications in Netdata shows what to do.",
+		},
+		"before the other one has exited": {
+			load: LoadStartup, age: agentDelay, before: true, want: ended + "The table Java applications in Netdata shows what to do.",
+		},
+		"the agent can still come": {load: LoadStartup, age: agentDelay - time.Second},
+		"with the option": {
+			load: LoadStartup, age: agentDelay,
+			change: func(f *fakehost.Host, next jvm.Process) { f.Proc.StartAgent(next.PID) },
+			want:   "the application has the agent",
+		},
+		"refused": {
+			load: LoadStartup, age: jvm.StartupAge,
+			change: func(f *fakehost.Host, next jvm.Process) { f.Proc.StartThread(next.PID, "netdata-stack") },
+			want:   ended + protocol.RefusalDetail("STACK"),
+		},
+		"Netdata loads it again": {load: LoadRuntime, age: agentDelay},
+		"six other JVMs are loaded": {
+			load: LoadRuntime, age: agentDelay,
+			change: func(f *fakehost.Host, _ jvm.Process) {
+				for i := range maxProducers {
+					other := fakeproc.JVM(fakeproc.PID+10+i, fakehost.Account, "other.jar")
+					f.Proc.Add(other)
+					f.Load(other.ID)
+				}
+			},
+			want: ended + "The table Java applications in Netdata shows what to do.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			f.Proc.StartAgent(f.JVM.PID)
+			enroll(h, checkout, test.load)
+			h.refresh(t.Context())
+			require.Equal(t, 1, log.count("process "), "%s", log)
+			if !test.before {
+				exit(f, h)
+			}
+			f.Proc.SetAge(test.age + 10*time.Millisecond) // It starts one tick later.
+			next := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+			next.StartTime++
+			f.Proc.Add(next)
+			if test.change != nil {
+				test.change(f, next)
+			}
+			for range 2 {
+				h.refresh(t.Context())
+				if test.load == LoadStartup {
+					runChecks(t, h)
+				}
+			}
+			if test.before {
+				require.Equal(t, 1, log.count("process "), "nothing has ended: %s", log)
+				exit(f, h)
+			}
+			lines := 1
+			if test.want != "" {
+				lines++
+				require.Equal(t, 1, log.count("process 8388609: "+test.want), "%s", log)
+			}
+			require.Equal(t, lines, log.count("process "), "%s", log)
+		})
+	}
+}
+
+// Only the next JVM of the application can continue for the one that has exited.
+func TestLogOfOneInstanceWithoutTheAgent(t *testing.T) {
+	f, h := newHost(t)
+	log := recordLog(h)
+	f.Proc.SetAge(time.Hour)
+	enroll(h, checkout, LoadStartup)
+	add := func(i int) int {
+		p := fakeproc.JVM(fakeproc.PID+i, fakehost.Account, fakehost.JAR)
+		p.StartTime += uint64(i)
+		f.Proc.Add(p)
+		return p.PID
+	}
+	list := func() {
+		h.refresh(t.Context())
+		runChecks(t, h)
+		h.refresh(t.Context())
+	}
+	withAgent := add(1)
+	f.Proc.StartAgent(withAgent)
+	list()
+	f.Proc.Remove(withAgent)
+	list()
+	require.Zero(t, log.count("monitoring has ended"), "the other instance is older: %s", log)
+	add(2)
+	list()
+	add(3)
+	list()
+	require.Equal(t, 1, log.count("monitoring has ended"), "%s", log)
+	require.Equal(t, 1, log.count("process 8388610: monitoring has ended"), "%s", log)
+}
+
+func runChecks(t *testing.T, h *Host) {
+	t.Helper()
+	for next := h.dispatch(); next != nil; next = h.dispatch() {
+		require.False(t, next.loads())
+		h.settle(next, h.sys.Check(t.Context(), next.request()), false)
+	}
+}
+
+// An application that restarts all the time must not fill the log.
+func TestLogOfARestartLoop(t *testing.T) {
+	for name, change := range map[string]func(*fakehost.Host, jvm.Process){
+		"with the agent": func(f *fakehost.Host, p jvm.Process) { f.Proc.StartAgent(p.PID) },
+		"refused":        func(f *fakehost.Host, p jvm.Process) { f.Proc.StartThread(p.PID, "netdata-stack") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			enroll(h, checkout, LoadStartup)
+			last := f.JVM.PID
+			for i := range 3 * maxReports {
+				f.Proc.Remove(last)
+				last = fakeproc.PID + 1 + i
+				p := fakeproc.JVM(last, fakehost.Account, fakehost.JAR)
+				f.Proc.Add(p)
+				change(f, p)
+				h.refresh(t.Context())
+			}
+			require.Equal(t, maxReports, log.count("process "), "%s", log)
+		})
+	}
+}
+
+func TestLogOfAJobThatChangesToNever(t *testing.T) {
+	const ended = "checkout@checkout: load is never now, so monitoring has ended."
+	f, h := newHost(t)
+	log := recordLog(h)
+	change := func(from *Registration, load Load) *Registration {
+		t.Helper()
+		if from != nil {
+			from.Withdraw()
+		}
+		reg, err := h.Register(checkout, load)
+		require.NoError(t, err)
+		h.refresh(t.Context())
+		return reg
+	}
+	reg := change(nil, LoadNever)
+	reg = change(reg, LoadStartup)
+	reg = change(reg, LoadNever)
+	require.Zero(t, log.count(ended), "it had no agent")
+
+	f.Proc.StartAgent(f.JVM.PID)
+	reg = change(reg, LoadStartup)
+	reg = change(reg, LoadRuntime)
+	require.Zero(t, log.count(ended))
+	reg = change(reg, LoadNever)
+	require.Equal(t, 1, log.count(ended), "%s", log)
+	reg = change(reg, LoadNever)
+	require.Equal(t, 1, log.count(ended), "%s", log)
+	reg.Withdraw()
 }
 
 // The helper can give up before a slow application has started the agent.
@@ -250,7 +426,7 @@ func TestAgentRunsAfterUnconfirmedLoad(t *testing.T) {
 	assert.Equal(t, statusWaitingForData, applications(t, h)[0].Status)
 	assert.Empty(t, h.pending)
 	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: detail of the helper"), "%s", log)
-	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: the agent is loaded"), "%s", log)
+	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: Netdata has loaded the agent"), "%s", log)
 }
 
 func TestInterruptedCheckIsRepeated(t *testing.T) {
