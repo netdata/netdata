@@ -55,7 +55,7 @@ func (a *appState) enqueue(f frame) {
 	}
 	n := len(a.pending)
 	switch {
-	case n > 0 && f.growth != nil && a.pending[n-1].growth != nil &&
+	case n > 0 && f.growth != nil && a.pending[n-1].growth != nil && a.pending[n-1].growth.to == f.growth.from &&
 		a.pending[n-1].growth.distance()+f.growth.distance() < maxSecond:
 		a.pending[n-1] = a.pending[n-1].join(f)
 	case n == maxPending:

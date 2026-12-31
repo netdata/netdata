@@ -22,7 +22,7 @@ const (
 	maxDelay = 2500 * time.Millisecond
 
 	// maxDistance limits the time that an average covers. Working applications that lacked CPU were silent for
-	// up to 42 seconds. A minute is also what the alerts look back.
+	// up to 42 seconds. The alerts look back a minute, too.
 	maxDistance = time.Minute
 )
 

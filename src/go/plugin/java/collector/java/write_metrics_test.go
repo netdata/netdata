@@ -146,6 +146,14 @@ func (ct *chartTest) failed() {
 	*p.Sum += .0205
 }
 
+// slow counts a response with status 503 that took 12 seconds, longer than the last limit of the histogram.
+func (ct *chartTest) slow() {
+	p := ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0]
+	p.Count++
+	p.BucketCounts[len(p.BucketCounts)-1]++
+	*p.Sum += 12
+}
+
 // setPool changes an attribute of the only pool.
 func (ct *chartTest) setPool(key, value string) {
 	for _, metric := range ct.scopes()[1].Metrics {
@@ -412,17 +420,32 @@ func TestLateExport(t *testing.T) {
 		ct.failed()
 	}
 	ct.refused(20)
+	ct.slow()
 	got := ct.send(testInstance)
-	assert.Equal(t, map[string]any{"requests": 2.5}, got["java.http_requests"])
-	assert.Equal(t, map[string]any{"5xx": .5}, got["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"requests": 2.6}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"5xx": .6}, got["java.http_server_errors"])
 	assert.Equal(t, map[string]any{"4xx": 2.}, got["java.http_client_errors"])
 	assert.Equal(t, map[string]any{"in progress": 7.}, got["java.http_active_requests"])
-	assert.InDelta(t, (5*20.5+20*1)/25, got["java.http_latency"]["average"], 1e-9)
+	assert.InDelta(t, (5*.0205+20*.001+12)/26*1000, got["java.http_latency"]["average"], 1e-9)
 	duration := got["java.http_request_duration"]
 	assert.Equal(t, .5, duration["0.025"])
 	assert.Equal(t, 2., duration["0.005"])
-	assert.Equal(t, 0., duration["+Inf"])
+	assert.Equal(t, .1, duration["+Inf"])
 	assertOpenPool(t, got)
+}
+
+func TestLateExportWithoutStatusCode(t *testing.T) {
+	const context = "java.http_unclassified_responses"
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.send(testInstance)
+	for range 3 {
+		ct.tick()
+	}
+	ct.noStatus()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": .5}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"unclassified": .5}, ct.send(testInstance)[context])
 }
 
 // A JVM can end in the second in which its last responses wait for their late chart. The

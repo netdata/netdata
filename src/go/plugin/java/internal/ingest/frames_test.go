@@ -51,6 +51,41 @@ func TestCollectKeepsJitteredExportsTogether(t *testing.T) {
 	assert.Empty(t, s.Collect(now, maxAge))
 }
 
+// Two exports that follow each other closely are shown as one, but not across a new baseline.
+func TestShortDistanceAfterBaseline(t *testing.T) {
+	s := admittedStore()
+	req := httpOnly(t)
+	p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
+	send := func(after time.Duration, requests uint64) {
+		t.Helper()
+		p.Count += requests
+		p.BucketCounts[0] += requests
+		*p.Sum += .001 * float64(requests)
+		at(req, observed.Add(after))
+		_, err := s.Ingest(fixtureInstance, req, observed.Add(after))
+		require.NoError(t, err)
+	}
+	collect := func(after time.Duration) *Interval {
+		t.Helper()
+		apps := s.Collect(observed.Add(after), maxAge)
+		require.Len(t, apps, 1)
+		return apps[0].Interval
+	}
+	send(0, 0)
+	collect(0)
+	send(time.Second, 100)
+	p.StartTimeUnixNano = uint64(observed.Add(1050 * time.Millisecond).UnixNano())
+	send(1100*time.Millisecond, 1)
+	send(1400*time.Millisecond, 2)
+	complete := collect(1450 * time.Millisecond)
+	require.NotNil(t, complete)
+	assert.EqualValues(t, 100, complete.Requests)
+	send(2400*time.Millisecond, 10)
+	next := collect(2450 * time.Millisecond)
+	require.NotNil(t, next)
+	assert.EqualValues(t, 12, next.Requests)
+}
+
 func TestCollectDeferredInterval(t *testing.T) {
 	for name, tc := range map[string]struct {
 		httpOnly bool
