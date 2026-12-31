@@ -1529,6 +1529,12 @@ class OtelPromptTest(unittest.TestCase):
         'and of `tls.insecure: true`. If the application sends directly to Netdata, write that address in step 8 with '
         '`https://`, even if it is `localhost`.'
     )
+    # The only passage that chooses between OTLP/gRPC and OTLP/HTTP.
+    PROTOCOL_CHOICE = (
+        'Otherwise, use OTLP/gRPC to send to Netdata, which needs no change to Netdata, except in one case: the '
+        'application sends directly to Netdata, and OTLP/gRPC is off or its OpenTelemetry SDK cannot send it. In '
+        'that case, if the SDK cannot send OTLP/HTTP, change nothing, tell me and stop. If it can, use OTLP/HTTP:'
+    )
     # The only passage about an exporter for an address that I gave.
     OTHER_ADDRESS_EXPORTER = (
         'For an address that I gave you in step 2 or in this step, give me an exporter for that address and its '
@@ -1566,7 +1572,9 @@ class OtelPromptTest(unittest.TestCase):
             'does not, and it has no certificate, treat it in step 4 as an address that cannot be reached.',
             'If the file or a variable turns the OTLP/gRPC listener off (`receivers.otlp.protocols.grpc.enabled` is '
             '`false`, or `NETDATA_OTEL_CFG_RECEIVERS_OTLP_PROTOCOLS_GRPC_ENABLED` is `false`, `0` or `no`, in any '
-            'letter case), do not turn it on: tell me and stop.',
+            'letter case), do not turn it on. If both listeners are off, tell me and stop. If OTLP/gRPC is off and '
+            'OTLP/HTTP is on, go on, and ignore the address, the port and the certificate of the OTLP/gRPC listener '
+            'in all steps.',
             TLS_LISTENER,
             'If the application sends directly to Netdata and I gave you no address, use `127.0.0.1`, not '
             '`localhost`, which can resolve to an IPv6 address: the plugin listens on IPv4.',
@@ -1590,13 +1598,15 @@ class OtelPromptTest(unittest.TestCase):
             'of a listener or a firewall to make data arrive.',
         ),
         'OTLP/HTTP': (
-            '5. If the application sends directly to Netdata and its OpenTelemetry SDK cannot send with the protocol '
-            'of the address I gave you in step 4 or, if I gave you none there, in step 2 (OTLP/gRPC), change nothing, '
-            'tell me and stop.',
+            '5. This check applies only if the application sends directly to Netdata and I gave you an address in '
+            'step 2 or 4. If its OpenTelemetry SDK cannot send with the protocol of that address, which is OTLP/gRPC '
+            'for an address from step 2, change nothing, tell me and stop.',
             'If I gave you an address and protocol in step 4, use them for what sends to Netdata, change nothing '
             'in Netdata, and skip the rest of this step and step 6.',
-            'Otherwise, use OTLP/gRPC to send to Netdata: it needs no change to Netdata. Use OTLP/HTTP only if the '
-            'application sends directly to Netdata and its OpenTelemetry SDK cannot send OTLP/gRPC. In that case:',
+            PROTOCOL_CHOICE,
+            '- `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_EXPORTER_OTLP_ENDPOINT`: if step 5 chose OTLP/gRPC, `grpc` and '
+            '`http://127.0.0.1:4317`. If it chose OTLP/HTTP, `http/protobuf` and `http://127.0.0.1:4318`. If the '
+            "application sends to a Collector, use the protocol and address of the Collector's own receiver.",
             '- If OTLP/HTTP is already on, its address is `127.0.0.1` and it has no certificate '
             '(`receivers.otlp.protocols.http.tls.cert_file`), leave it as it is and use it.',
             '- If it is already on with another address or with a certificate, do not use it: tell me and stop.',
@@ -1638,10 +1648,10 @@ class OtelPromptTest(unittest.TestCase):
         ),
         'collector': (
             'If an OpenTelemetry Collector runs on this machine, do not change it or its configuration. Ask me whether '
-            'the application must send to it or directly to Netdata. If to the Collector, also ask me for the protocol '
-            'and the address of its OTLP receiver, as the application reaches it. If the SDK cannot send with that '
-            'protocol, tell me and stop. Do step 4 before you tell me what '
-            'to add to the Collector.',
+            'the application must send to it or directly to Netdata. If to the Collector and OTLP/gRPC is off in '
+            'Netdata, tell me and stop. If to the Collector, also ask me for the protocol and the address of its OTLP '
+            'receiver, as the application reaches it. If the SDK cannot send with that protocol, tell me and stop. Do '
+            'step 4 before you tell me what to add to the Collector.',
             'If the application sends to the Collector, now tell me what to add to it, and wait until I say it is '
             'done:',
             OTHER_ADDRESS_EXPORTER,
@@ -1722,14 +1732,17 @@ class OtelPromptTest(unittest.TestCase):
                                  flags=re.MULTILINE)
                 listeners, choice, reach, protocol, change = steps[2:7]
                 self.assertIn('turns the OTLP/gRPC listener off', listeners)
+                self.assertIn(self.TLS_LISTENER, ' '.join(listeners.split()))
+                self.assertIn('If to the Collector and OTLP/gRPC is off in Netdata, tell me and stop.', choice)
                 self.assertTrue(choice.startswith('Read the current documentation of the official OpenTelemetry SDK'))
                 self.assertNotIn('exporter', choice)
                 self.assertLess(reach.index('If the address cannot be reached'), reach.index('now tell me what to add'))
                 self.assertLess(reach.index('use the address and protocol I give you'),
                                 reach.index('now tell me what to add'))
-                self.assertTrue(protocol.startswith('If the application sends directly to Netdata and its '
-                                                    'OpenTelemetry SDK cannot send with the protocol'))
+                self.assertTrue(protocol.startswith('This check applies only if the application sends directly to '
+                                                    'Netdata and I gave you an address in step 2 or 4.'))
                 self.assertLess(protocol.index('tell me and stop'), protocol.index('skip the rest of this step'))
+                self.assertIn(self.PROTOCOL_CHOICE, ' '.join(protocol.split()))
                 self.assertIn('restart Netdata', change)
                 self.assertNotIn('documentation', steps[7])
 
