@@ -668,7 +668,8 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                 }
 
                 worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
-                int delay = 0;
+                int delay = (status > rc->status) ? rc->config.delay_up_duration
+                                                  : rc->config.delay_down_duration;
 
                 // apply trigger hysteresis only for transitions entering or leaving
                 // a raised state (skip internal/startup transitions such as
