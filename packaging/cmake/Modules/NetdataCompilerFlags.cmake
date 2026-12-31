@@ -61,12 +61,11 @@ function(add_double_extra_compiler_flag match flag1 flag2 result)
   endif()
 endfunction()
 
-# Add the highest _FORTIFY_SOURCE level the toolchain accepts without warnings.
+# Add the highest _FORTIFY_SOURCE level the toolchain accepts without warning about it.
 #
-# The generic flag probe cannot judge this one. It compiles an empty program
-# without optimization, while the conflicts only show in an optimized compile
-# that includes a libc header: compilers that predefine another level (Ubuntu,
-# Alpine) report a redefinition, and glibc reports level 3 with GCC older than 12.
+# The generic flag probe cannot judge this one, because it compiles an empty
+# program without asking for optimization. glibc warns about level 3 with GCC
+# older than 12 only in an optimized compile that includes one of its headers.
 function(add_fortify_source_flag result)
   if("${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS}" MATCHES "_FORTIFY_SOURCE")
     message(STATUS "Using the _FORTIFY_SOURCE setting of the compiler flags given to this build")
@@ -77,17 +76,20 @@ function(add_fortify_source_flag result)
   set(source "#include <stdio.h>\nint main(void) { return 0; }")
 
   foreach(level 3 2)
-    # Clear a level the compiler predefines, so that ours is not a redefinition.
+    # Some compilers predefine a level when optimizing (Ubuntu, Alpine). Clear it,
+    # so that ours is not a redefinition.
     set(flags -U_FORTIFY_SOURCE "-D_FORTIFY_SOURCE=${level}")
 
     cmake_push_check_state()
-    set(CMAKE_REQUIRED_FLAGS "-Werror -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${level}")
+    # Only a #warning fails the probe. With a plain -Werror, an unrelated warning
+    # in the header would silently drop the hardening.
+    set(CMAKE_REQUIRED_FLAGS "-Werror=cpp -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${level}")
     check_c_source_compiles("${source}" HAVE_C_FORTIFY_SOURCE_${level})
     check_cxx_source_compiles("${source}" HAVE_CXX_FORTIFY_SOURCE_${level})
     cmake_pop_check_state()
 
     if(HAVE_C_FORTIFY_SOURCE_${level} AND HAVE_CXX_FORTIFY_SOURCE_${level})
-      message(STATUS "Using _FORTIFY_SOURCE=${level}")
+      message(STATUS "Adding -D_FORTIFY_SOURCE=${level}")
       add_compile_options(${flags})
       add_link_options(${flags})
       set(${result} ADDED PARENT_SCOPE)
@@ -95,7 +97,7 @@ function(add_fortify_source_flag result)
     endif()
   endforeach()
 
-  message(STATUS "Not setting _FORTIFY_SOURCE, the compiler does not accept it without warnings")
+  message(STATUS "Not adding _FORTIFY_SOURCE, the checks for levels 3 and 2 both failed")
   set(${result} UNSUPPORTED PARENT_SCOPE)
 endfunction()
 
