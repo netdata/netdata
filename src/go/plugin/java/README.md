@@ -418,6 +418,10 @@ secret exists. The receiver recognizes the sender in two steps.
 An account can therefore send false values only for its own monitored JVMs. It can also start a process with such a
 thread name, which gives it nothing more than that.
 
+The agent starts an export every second, also when the last one is still on its way. By default it would then overwrite
+the data that is being sent, and print an exception to the output of the application. The setting `memory_mode` prevents
+this.
+
 The receiver accepts [every version of the agent](internal/ingest/http.go) that Netdata has installed so far, so running
 JVMs keep sending after an update. It decodes four exports at a time, because the decoded data of one can need 32 MiB.
 

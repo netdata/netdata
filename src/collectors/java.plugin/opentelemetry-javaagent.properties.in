@@ -13,6 +13,9 @@ otel.exporter.otlp.metrics.protocol=http/protobuf
 otel.exporter.otlp.metrics.temporality.preference=cumulative
 otel.exporter.otlp.metrics.default.histogram.aggregation=explicit_bucket_histogram
 otel.metric.export.interval=1000
+# Without enough CPU an export takes longer than the interval. By default the next one would change its
+# data meanwhile, and the exporter would print a stack trace to the application's output.
+otel.java.exporter.memory_mode=immutable_data
 otel.metrics.exemplar.filter=always_off
 otel.instrumentation.common.default-enabled=false
 otel.instrumentation.opentelemetry-api.enabled=false
