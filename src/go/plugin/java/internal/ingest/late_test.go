@@ -287,8 +287,8 @@ func TestResponseClasses(t *testing.T) {
 		0:   {Requests: 2, Unclassified: 2},
 		200: {Requests: 2},
 		399: {Requests: 2},
-		400: {Requests: 2},
-		499: {Requests: 2},
+		400: {Requests: 2, ClientErrors: 2},
+		499: {Requests: 2, ClientErrors: 2},
 		500: {Requests: 2, ServerErrors: 2},
 		599: {Requests: 2, ServerErrors: 2},
 	} {

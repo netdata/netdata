@@ -383,10 +383,12 @@ gets a part of its ID, too.
     contains its requests. The same applies to one that follows the last one within half a second.
   - After a minute, the counting starts again. In tests with 5 % of a CPU, working applications were silent for up to 42
     seconds.
-  - Pools have only the values from the moment of an export. Nobody knows the values between two exports, so there is a
-    gap.
+  - Requests in progress and pools have only the values from the moment of an export. Nobody knows the values between
+    two exports, so there is a gap.
 - HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
-  either when they begin together with it. A pool usually loses its first values to the gap.
+  either when they begin together with it. Pools and requests in progress usually lose their first value to the gap.
+- A JVM keeps its agent until it restarts. One with the agent of an earlier build doesn't report requests in progress,
+  so it gets no chart for them.
 - The chart of responses without a status code begins with the first one. It is always one second late, so the gap at
   its beginning doesn't hide this response. It gets its last value one second after its JVM has ended.
 - The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes

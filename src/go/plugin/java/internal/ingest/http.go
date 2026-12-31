@@ -67,6 +67,8 @@ type cumulative struct {
 
 type httpTotals struct {
 	Requests uint64
+	// ClientErrors has the responses with status 4xx.
+	ClientErrors uint64
 	// ServerErrors has the responses with status 5xx.
 	ServerErrors uint64
 	Unclassified uint64
@@ -79,6 +81,8 @@ func (t *httpTotals) add(status int64, n uint64) {
 		t.Unclassified += n
 	case status >= 500:
 		t.ServerErrors += n
+	case status >= 400:
+		t.ClientErrors += n
 	}
 }
 
@@ -136,15 +140,20 @@ func (e *httpExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now
 	}
 }
 
-func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
-	source, h := scope.GetScope(), m.GetHistogram()
+// validHTTPSource reports whether Netdata knows how this instrumentation counts requests.
+func validHTTPSource(scope *metricsv1.ScopeMetrics) bool {
+	source := scope.GetScope()
 	_, supported := supportedInstrumentation[instrumentation{
 		version: source.GetVersion(),
 		schema:  scope.GetSchemaUrl(),
 	}]
-	return supported &&
-		len(source.GetAttributes()) == 0 && source.GetDroppedAttributesCount() == 0 &&
-		m.GetUnit() == "s" && len(h.GetDataPoints()) != 0 &&
+	return supported && (source.GetName() == tomcatScope || source.GetName() == servletScope) &&
+		len(source.GetAttributes()) == 0 && source.GetDroppedAttributesCount() == 0
+}
+
+func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
+	h := m.GetHistogram()
+	return validHTTPSource(scope) && m.GetUnit() == "s" && len(h.GetDataPoints()) != 0 &&
 		h.GetAggregationTemporality() == metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE
 }
 
@@ -352,6 +361,7 @@ func (g *httpGrowth) join(next *httpGrowth) *httpGrowth {
 	joined := *next
 	joined.from = g.from
 	joined.totals.Requests += g.totals.Requests
+	joined.totals.ClientErrors += g.totals.ClientErrors
 	joined.totals.ServerErrors += g.totals.ServerErrors
 	joined.totals.Unclassified += g.totals.Unclassified
 	joined.sum += g.sum

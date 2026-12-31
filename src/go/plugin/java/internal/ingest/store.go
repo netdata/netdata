@@ -46,6 +46,8 @@ type Application struct {
 
 	// Set by Collect.
 	Interval *Interval
+	// ActiveRequests is nil without a measurement.
+	ActiveRequests *int64
 	// PoolSamples has the pools of the export. A pool without a chart is announced
 	// while HTTPBoundary holds the export back.
 	PoolSamples []Pool
@@ -57,9 +59,10 @@ type Application struct {
 }
 
 type appState struct {
-	name  string
-	http  httpState
-	pools poolState
+	name   string
+	http   httpState
+	active activeState
+	pools  poolState
 	// pending has the frames that wait for collection, the oldest first.
 	pending []frame
 	// rest is a frame whose first second has been published. It covers one more.
@@ -148,7 +151,7 @@ func (s *Store) Collect(now time.Time, maxAge time.Duration, except ...string) [
 		if len(app.PoolSamples) != 0 {
 			a.resumePools = false
 		}
-		if app.HTTPBoundary || app.Interval != nil || len(app.PoolSamples) > 0 {
+		if app.HTTPBoundary || app.Interval != nil || app.ActiveRequests != nil || len(app.PoolSamples) > 0 {
 			out = append(out, app)
 		}
 	}
@@ -185,12 +188,15 @@ func (s *Store) Ingest(
 		return result, fmt.Errorf("unexpected Java resource")
 	}
 	var http httpExport
+	var active activeExport
 	var pools poolExport
 	for _, scope := range req.ResourceMetrics[0].GetScopeMetrics() {
 		for _, metric := range scope.GetMetrics() {
 			switch metric.GetName() {
 			case metricHTTPSummary:
 				http.add(scope, metric, now)
+			case metricActive:
+				active.add(scope, metric, now)
 			case metricPoolConnections, metricPoolLimit, metricPoolPending:
 				pools.add(scope, metric, now)
 			case metricPresence:
@@ -207,8 +213,9 @@ func (s *Store) Ingest(
 	// invalidate a complete interval in a preceding export.
 	app.enqueue(frame{
 		growth: app.http.update(http, &result),
+		active: app.active.update(active, &result),
 		pools:  app.pools.update(pools, &result),
-		stamp:  pools.stamp,
+		stamp:  max(active.stamp, pools.stamp),
 	})
 	if result.Rejected != 0 {
 		return result, fmt.Errorf("rejected %d unsupported or inconsistent Java data points", result.Rejected)

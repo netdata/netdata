@@ -21,5 +21,7 @@ otel.instrumentation.common.default-enabled=false
 otel.instrumentation.opentelemetry-api.enabled=false
 otel.instrumentation.servlet.enabled=true
 otel.instrumentation.tomcat.enabled=true
+# For the requests in progress. HttpViews.java drops the other metrics that it adds.
+otel.instrumentation.http.server.emit-experimental-telemetry=true
 otel.instrumentation.hikaricp.enabled=false
 otel.instrumentation.netdata-hikari.enabled=true

@@ -2,7 +2,7 @@ version: v1
 context_namespace: java
 groups:
   - family: HTTP requests
-    metrics: [http_requests]
+    metrics: [http_requests, active_requests]
     chart_defaults:
       priority: 70000
       instances:
@@ -14,19 +14,31 @@ groups:
         dimensions:
           - selector: http_requests
             name: requests
+      - title: HTTP requests in progress
+        context: http_active_requests
+        units: requests
+        dimensions:
+          - selector: active_requests
+            name: in progress
   - family: HTTP errors
-    metrics: [http_server_errors, unclassified_responses]
+    metrics: [http_server_errors, http_client_errors, unclassified_responses]
     chart_defaults:
       priority: 70010
       instances:
         by_labels: [jvm]
     charts:
-      - title: HTTP server error responses
+      - title: HTTP server errors (5xx)
         context: http_server_errors
         units: responses/s
         dimensions:
           - selector: http_server_errors
             name: 5xx
+      - title: Refused HTTP requests (4xx)
+        context: http_client_errors
+        units: responses/s
+        dimensions:
+          - selector: http_client_errors
+            name: 4xx
       - title: HTTP responses without a status code
         context: http_unclassified_responses
         units: responses/s

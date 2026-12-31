@@ -24,7 +24,7 @@ modules:
     overview:
       data_collection:
         metrics_description: |
-          Monitor HTTP latency, server errors and database connection pool pressure in Java applications.
+          Monitor HTTP latency, errors, requests in progress and database connection pool pressure in Java applications.
           Compare slow server requests with the number of callers waiting for a connection in the same JVM.
         method_description: |
           Netdata creates one job for each Java application of the host. A job covers all running copies and
@@ -695,8 +695,15 @@ modules:
           range. Above 10 seconds it shows 10, or the average when this is higher. Over a longer time, the charts show
           the average of the values of each second. Netdata omits durations when it cannot establish that the whole
           request was observed.
-        - **Errors:** a second with a response that has no status code has no value for `5xx`. The chart of these
-          responses appears after the first one and is one second late.
+        - **Requests in progress** have started and not ended. When they hang, this chart stays high while the chart of
+          the completed requests falls to 0. A request whose client has given up counts until the application is done
+          with it. Requests that were running when Netdata loaded the agent are missing. JVMs that got the agent from an
+          earlier build have no such chart until they restart.
+        - **Refused requests** are responses with a status from 400 to 499, such as 401 for a missing login and 404
+          for a wrong address. A few of them are normal. A sudden rise after a release often means that the application
+          refuses requests by mistake. They are not server errors.
+        - **Errors:** a second with a response that has no status code has no value for `4xx` and `5xx`. The chart of
+          these responses appears after the first one and is one second late.
         - **Pools:** HikariCP reads active and idle connections at different times, so their sum can briefly exceed
           `limit`.
       availability: []
@@ -741,12 +748,24 @@ modules:
               chart_type: line
               dimensions:
                 - name: requests
+            - name: java.http_active_requests
+              description: HTTP requests in progress
+              unit: requests
+              chart_type: line
+              dimensions:
+                - name: in progress
             - name: java.http_server_errors
-              description: HTTP server error responses
+              description: HTTP server errors (5xx)
               unit: responses/s
               chart_type: line
               dimensions:
                 - name: 5xx
+            - name: java.http_client_errors
+              description: Refused HTTP requests (4xx)
+              unit: responses/s
+              chart_type: line
+              dimensions:
+                - name: 4xx
             - name: java.http_unclassified_responses
               description: HTTP responses without a status code
               unit: responses/s

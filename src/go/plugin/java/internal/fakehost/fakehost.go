@@ -186,6 +186,9 @@ func StampExport(export *collectorv1.ExportMetricsServiceRequest, now time.Time)
 			for _, p := range m.GetGauge().GetDataPoints() {
 				p.TimeUnixNano = uint64(now.UnixNano())
 			}
+			for _, p := range m.GetSum().GetDataPoints() {
+				p.TimeUnixNano = uint64(now.UnixNano())
+			}
 			for _, p := range m.GetHistogram().GetDataPoints() {
 				p.TimeUnixNano = uint64(now.UnixNano())
 			}

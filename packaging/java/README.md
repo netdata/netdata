@@ -94,5 +94,6 @@ classes="$bundle/launcher:$bundle/install/attach:$bundle/extension-build/classes
 "$jdk/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
+"$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.HttpViewsTest
 "$jdk/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest
 ```

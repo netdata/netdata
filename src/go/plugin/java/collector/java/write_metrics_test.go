@@ -4,6 +4,7 @@ package java
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,25 @@ func (ct *chartTest) firstResponses(attributes []*commonv1.KeyValue, responses u
 	h.DataPoints = append(h.DataPoints, first)
 }
 
+// setActive reports the requests in progress, as the current version of the agent does.
+func (ct *chartTest) setActive(requests int64) {
+	const name = "netdata.http.active"
+	scope := ct.scopes()[0]
+	scope.Metrics = slices.DeleteFunc(scope.Metrics, func(m *metricsv1.Metric) bool { return m.Name == name })
+	scope.Metrics = append(scope.Metrics, &metricsv1.Metric{
+		Name: name,
+		Unit: "{requests}",
+		Data: &metricsv1.Metric_Sum{
+			Sum: &metricsv1.Sum{
+				AggregationTemporality: metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+				DataPoints: []*metricsv1.NumberDataPoint{{
+					Value: &metricsv1.NumberDataPoint_AsInt{AsInt: requests},
+				}},
+			},
+		},
+	})
+}
+
 // end stops the monitoring of a JVM. The next cycle learns about it.
 func (ct *chartTest) end(instance string) {
 	ct.ingress.Remove(instance)
@@ -216,6 +236,7 @@ func assertOneFailure(t *testing.T, got values) {
 	t.Helper()
 	assert.Equal(t, 1., got["java.http_requests"]["requests"])
 	assert.Equal(t, 1., got["java.http_server_errors"]["5xx"])
+	assert.Equal(t, 0., got["java.http_client_errors"]["4xx"])
 	assert.InDelta(t, 20.5, got["java.http_latency"]["average"], 1e-9)
 	assert.InDelta(t, 20.5, got["java.http_latency"]["95th percentile"], 1e-9)
 	assert.Contains(t, got["java.http_request_duration"], "0.025")
@@ -260,6 +281,7 @@ func TestIntervalCharts(t *testing.T) {
 	idle := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 0.}, idle["java.http_requests"], "a measured zero")
 	assert.Equal(t, map[string]any{"5xx": 0.}, idle["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"4xx": 0.}, idle["java.http_client_errors"])
 	assertGap(t, idle["java.http_latency"], "no request has no duration")
 
 	// Silence alone lets the Agent interpolate the missing seconds on recovery.
@@ -327,6 +349,7 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	assert.Equal(t, map[string]any{"requests": 3.}, got["java.http_requests"])
 	for context, status := range map[string]string{
 		"java.http_server_errors": "5xx",
+		"java.http_client_errors": "4xx",
 	} {
 		assert.Equal(t, map[string]any{status: nil}, got[context], "an unknown status is not a measured zero")
 	}
@@ -339,10 +362,47 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	assert.Equal(t, map[string]any{"unclassified": nil}, ct.tick()[context], "nothing arrived in the previous second")
 }
 
+func TestRefusedRequests(t *testing.T) {
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.refused(3)
+	ct.failed()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 4.}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"4xx": 3.}, got["java.http_client_errors"])
+	assert.Equal(t, map[string]any{"5xx": 1.}, got["java.http_server_errors"], "not a server error")
+}
+
+func TestRequestsInProgress(t *testing.T) {
+	const context = "java.http_active_requests"
+	ct := newChartTest(t)
+	ct.setActive(80)
+	assertGap(t, ct.send(testInstance)[context], "the chart can continue an earlier one")
+	assert.Equal(t, map[string]any{"in progress": 80.}, ct.send(testInstance)[context])
+	ct.setActive(0)
+	assert.Equal(t, map[string]any{"in progress": 0.}, ct.send(testInstance)[context])
+	assertGap(t, ct.tick()[context], "no export tells their number")
+
+	// The first requests can hang before any response exists.
+	ct = newChartTest(t)
+	ct.setActive(80)
+	scope := ct.scopes()[0]
+	scope.Metrics = scope.Metrics[1:]
+	ct.export.ResourceMetrics[0].ScopeMetrics = ct.scopes()[:1]
+	ct.send(testInstance)
+	assert.Equal(t, values{context: {"in progress": 80.}}, ct.send(testInstance))
+
+	ct = newChartTest(t)
+	for range 3 {
+		assert.NotContains(t, ct.send(testInstance), context, "an earlier version of the agent doesn't report them")
+	}
+}
+
 // An application without enough CPU exports late. The charts show the average rate since the
 // last export and not all requests at once.
 func TestLateExport(t *testing.T) {
 	ct := newChartTest(t)
+	ct.setActive(7)
 	ct.send(testInstance)
 	ct.send(testInstance)
 	for range 9 {
@@ -355,6 +415,8 @@ func TestLateExport(t *testing.T) {
 	got := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 2.5}, got["java.http_requests"])
 	assert.Equal(t, map[string]any{"5xx": .5}, got["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"4xx": 2.}, got["java.http_client_errors"])
+	assert.Equal(t, map[string]any{"in progress": 7.}, got["java.http_active_requests"])
 	assert.InDelta(t, (5*20.5+20*1)/25, got["java.http_latency"]["average"], 1e-9)
 	duration := got["java.http_request_duration"]
 	assert.Equal(t, .5, duration["0.025"])

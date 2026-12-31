@@ -13,6 +13,7 @@ type collectorMetrics struct {
 	meter        metrix.SnapshotMeter
 	http         metrix.SnapshotMeasureSetGauge
 	unclassified metrix.SnapshotMeasureSetGauge
+	active       metrix.SnapshotMeasureSetGauge
 	latency      metrix.SnapshotMeasureSetGauge
 	duration     metrix.SnapshotMeasureSetGauge
 	pool         metrix.SnapshotMeasureSetGauge
@@ -32,8 +33,9 @@ func newCollectorMetrics(store metrix.CollectorStore) *collectorMetrics {
 	ranges = append(ranges, "inf")
 	return &collectorMetrics{
 		meter:          meter,
-		http:           meter.MeasureSetGauge("http", withFloatFields("requests", "server_errors")),
+		http:           meter.MeasureSetGauge("http", withFloatFields("requests", "client_errors", "server_errors")),
 		unclassified:   meter.MeasureSetGauge("unclassified", withFloatFields("responses")),
+		active:         meter.MeasureSetGauge("active", withFields("requests")),
 		latency:        meter.MeasureSetGauge("latency", withFloatFields("average", "p95")),
 		duration:       meter.MeasureSetGauge("duration", withFloatFields(ranges...), metrix.WithUnit("requests/s")),
 		durationFields: len(ranges),

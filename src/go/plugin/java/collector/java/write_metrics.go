@@ -23,6 +23,7 @@ const poolRetirementExports = int(host.SourceMaxAge / time.Second)
 type observedJVM struct {
 	labels    metrix.LabelSet
 	http      bool
+	active    bool
 	durations bool
 	// unclassified is set after the first response without a status code. This chart is
 	// one second late, so the gap before its first value hides no response.
@@ -57,7 +58,10 @@ func (m *collectorMetrics) contexts() map[string][]string {
 func (seen *observedJVM) contexts() []string {
 	var contexts []string
 	if seen.http {
-		contexts = append(contexts, "java.http_requests", "java.http_server_errors")
+		contexts = append(contexts, "java.http_requests", "java.http_server_errors", "java.http_client_errors")
+	}
+	if seen.active {
+		contexts = append(contexts, "java.http_active_requests")
 	}
 	if seen.unclassified {
 		contexts = append(contexts, "java.http_unclassified_responses")
@@ -88,6 +92,7 @@ func (m *collectorMetrics) writeCycle(exports []host.Export) {
 	for instance, seen := range m.observed {
 		app := exported[instance]
 		m.writeHTTP(seen, app)
+		m.writeActive(seen, app.ActiveRequests)
 		m.writePools(seen, app)
 	}
 }
@@ -152,6 +157,21 @@ func (m *collectorMetrics) writeHTTP(seen *observedJVM, app ingest.Application) 
 	}
 }
 
+// writeActive creates no chart for a JVM with an earlier version of the agent, which doesn't
+// report these requests.
+func (m *collectorMetrics) writeActive(seen *observedJVM, active *int64) {
+	requests := math.NaN()
+	if active != nil && seen.active {
+		requests = float64(*active)
+	}
+	seen.active = seen.active || active != nil
+	if seen.active {
+		m.active.ObserveFields(map[string]metrix.SampleValue{
+			"requests": requests,
+		}, seen.labels)
+	}
+}
+
 func (m *collectorMetrics) writeUnclassified(seen *observedJVM, interval *ingest.Interval) {
 	responses := math.NaN()
 	if interval != nil {
@@ -200,15 +220,17 @@ func (m *collectorMetrics) writePools(seen *observedJVM, app ingest.Application)
 // observeRequests writes a gap when there is no interval. An unknown status is not a
 // measured zero, so it leaves a gap in the errors.
 func (m *collectorMetrics) observeRequests(labels metrix.LabelSet, interval *ingest.Interval) {
-	requests, serverErrors := math.NaN(), math.NaN()
+	requests, clientErrors, serverErrors := math.NaN(), math.NaN(), math.NaN()
 	if interval != nil {
 		requests = perSecond(interval.Requests, interval)
 		if interval.Unclassified == 0 {
+			clientErrors = perSecond(interval.ClientErrors, interval)
 			serverErrors = perSecond(interval.ServerErrors, interval)
 		}
 	}
 	m.http.ObserveFields(map[string]metrix.SampleValue{
 		"requests":      requests,
+		"client_errors": clientErrors,
 		"server_errors": serverErrors,
 	}, labels)
 }

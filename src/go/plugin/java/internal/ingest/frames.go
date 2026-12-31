@@ -20,12 +20,15 @@ const (
 // together even when two exports arrive between collector ticks.
 type frame struct {
 	growth *httpGrowth
+	active *int64
 	pools  []Pool
 	// stamp is the time of the gauges.
 	stamp uint64
 }
 
-func (f frame) empty() bool { return f.growth == nil && len(f.pools) == 0 }
+func (f frame) hasGauges() bool { return f.active != nil || len(f.pools) > 0 }
+
+func (f frame) empty() bool { return f.growth == nil && !f.hasGauges() }
 
 // ready reports whether a chart can show the frame now. Growth over a small part of a
 // second is no rate, and growth that is too old belongs to a second that has passed.
@@ -39,8 +42,8 @@ func (f frame) ready(now time.Time, limit time.Duration) bool {
 // join adds the next frame. No count gets lost, and the gauges are those of the later export.
 func (f frame) join(next frame) frame {
 	next.growth = f.growth.join(next.growth)
-	if len(next.pools) == 0 {
-		next.pools, next.stamp = f.pools, f.stamp
+	if !next.hasGauges() {
+		next.active, next.pools, next.stamp = f.active, f.pools, f.stamp
 	}
 	return next
 }
@@ -109,6 +112,6 @@ func (a *appState) collectFrame(app *Application, now time.Time, maxAge time.Dur
 // setGauges takes the gauges of the frame unless they are too old.
 func (app *Application) setGauges(f frame, now time.Time, limit time.Duration) {
 	if current(f.stamp, now, limit) {
-		app.PoolSamples = f.pools
+		app.ActiveRequests, app.PoolSamples = f.active, f.pools
 	}
 }

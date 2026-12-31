@@ -107,4 +107,5 @@ jobs:
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" NetdataAttachTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.start.LauncherTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.ProcessIdentityTest
+          "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.javaagent.HttpViewsTest
           "${jdk[0]}/bin/java" -cp "$bundle/checks:$classes" org.netdata.hikari.PoolObserverTest
