@@ -171,6 +171,12 @@ func TestRejectHTTPWithoutAffectingPools(t *testing.T) {
 		"reversed": func(o observation) {
 			o.point.StartTimeUnixNano = o.point.TimeUnixNano + 1
 		},
+		"new stream without start": func(o observation) {
+			first := proto.CloneOf(o.point)
+			first.Attributes[0].Value.Value = &commonv1.AnyValue_IntValue{IntValue: 500}
+			first.StartTimeUnixNano = 0
+			o.hist.DataPoints = append(o.hist.DataPoints, first)
+		},
 		"future": func(o observation) {
 			o.point.TimeUnixNano++
 		},
