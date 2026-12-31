@@ -199,10 +199,10 @@ the Attach client.
   application is accepted only for a load into the running JVM. `EnvironmentFile=` takes precedence over `Environment=`
   in a systemd service, so the launch option would replace these options without a message.
 - **Order of the options.** Java applies `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, the command line and `_JAVA_OPTIONS`
-  in this order, and the last value of an option wins. The checks of the memory and of class data archives need the
-  value that wins. The launcher gets it from the JVM. The Attach client
-  [splits the variables](../../../collectors/java.plugin/NetdataAttach.java) like the JVM does and refuses values that
-  the JVM would refuse.
+  in this order, and the last value of an option wins. The check of the memory needs the value that wins. The launcher
+  gets it from the JVM. The Attach client [splits the variables](../../../collectors/java.plugin/NetdataAttach.java)
+  like the JVM does and refuses values that the JVM would refuse. The other checks refuse an option wherever it is, also
+  when a later one cancels it. Netdata then only monitors less, and the reason names the option and its variable.
 
 `java.plugin` applies the [rule for options](internal/jvm/launch.go) to the command line before the helper runs. The
 tests of both implementations read [the same cases](../../../collectors/java.plugin/tests/options.txt).
