@@ -67,8 +67,9 @@ modules:
         auto_detection:
           description: |
             Netdata finds new JVMs within a few seconds. An application that runs as `java -jar <file>`
-            gets its job when it has been running for a minute, and keeps it for 10 minutes after its last JVM has
-            ended. The job has `load: never`, so Netdata loads nothing and shows no charts.
+            gets its job when it has been running for a minute, or at once if it runs with the agent. It keeps the
+            job for 10 minutes after its last JVM has ended. The job has `load: never`, so Netdata loads nothing and
+            shows no charts.
 
             Netdata looks at an application more closely only after you change `load` in its job or in the service
             discovery, or when you use **Test** in the form of its job. The
@@ -132,24 +133,22 @@ modules:
               the reported JVM vendor and Java major version. Patch updates can differ from the
               builds tested.
 
-              Use one complete row from this table. The JAR must contain a single version of each
-              listed library, including the embedded Tomcat server.
+              The versions of all four libraries must fit one row of this table. The table has the lowest
+              versions. Netdata also accepts later patch releases of the same lines, such as Spring Boot 3.5.9 with
+              Tomcat 10.1.50, but no other lines, milestones or release candidates. The JAR must contain a single version of each library, including the embedded Tomcat server.
 
               | Spring Boot | Spring MVC | Tomcat | HikariCP |
               | --- | --- | --- | --- |
               | 3.2.11 | 6.1.14 | 10.1.31 | 5.0.1 |
-              | 3.2.12 | 6.1.15 | 10.1.33 | 5.0.1 |
               | 3.3.12 | 6.1.20 | 10.1.41 | 5.1.0 |
-              | 3.3.13 | 6.1.21 | 10.1.42 | 5.1.0 |
               | 3.4.11 | 6.2.12 | 10.1.48 | 5.1.0 |
-              | 3.4.12 | 6.2.14 | 10.1.49 | 5.1.0 |
               | 3.5.7 | 6.2.12 | 10.1.48 | 6.3.3 |
-              | 3.5.8 | 6.2.14 | 10.1.49 | 6.3.3 |
               | 4.0.1 | 7.0.2 | 11.0.15 | 7.0.2 |
-              | 4.0.2 | 7.0.3 | 11.0.15 | 7.0.2 |
+              | 4.1.4 | 7.0.12 | 11.0.30 | 7.0.2 |
+              | 4.2.1 | 7.1.1 | 11.0.30 | 7.1.0 |
 
-              On Java 25, the Spring Boot 3.2 and 3.3 versions above ran applications compiled for
-              Java 17 and 21. Their Maven plugins could not package Java 25 bytecode in testing.
+              With Java 25, compile applications with Spring Boot 3.2 and 3.3 for Java 17 or 21. Their Maven plugins
+              could not package Java 25 bytecode in testing.
 
               Netdata observes pools in the main Spring Boot application class loader. Pools in child
               class loaders are outside this scope.
@@ -160,6 +159,10 @@ modules:
               that begin with `-X` or `-D`, `--add-opens`, `--add-exports`, `--add-reads`, `--add-modules`,
               `--enable-native-access`, `--enable-preview`, `-verbose`, and those that turn assertions on or off.
               For any other option, the table shows its name.
+
+              The same options are accepted in the variables `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`. With
+              `load: runtime`, that is also true for `JDK_JAVA_OPTIONS`. With `load: startup`, the launch option of
+              Netdata would replace this variable, so move its options to the command of the application first.
           - title: Build Netdata from source with Java monitoring
             description: |
               Java application monitoring is experimental and available for development builds
@@ -197,8 +200,9 @@ modules:
 
             Edit its job in Dynamic Configuration and set `load` to `runtime` to try it, or to `startup` to keep it.
             Before you save, **Test** tells whether Netdata can monitor the application this way. It loads nothing. With
-            `runtime`, it can only estimate the memory, so Netdata can still refuse the load. The edit stays when the
-            application gets a new version, ends or starts again.
+            `runtime`, it can only estimate the memory, so Netdata can still refuse the load. With `never`, it only tells
+            whether the application is running. The edit stays when the application gets a new version, ends or starts
+            again.
 
             **Monitor all applications, with exceptions**
 
@@ -258,7 +262,7 @@ modules:
                 | `startup` | Checks the application and shows a command. Collects from every JVM that started with the agent. | Run the command, then restart the application |
                 | `runtime` | Loads the agent into running JVMs at least ten seconds old, one at a time, also after each restart | Nothing |
 
-                With both values, an application gets the agent only with the exact library versions in the table
+                With both values, an application gets the agent only with library versions that fit the table
                 above. With `runtime`, Netdata never loads the agent into the same JVM twice, also when a load remains
                 unconfirmed. It tries a refused JVM once more after the job or Netdata restarts.
 
@@ -266,8 +270,9 @@ modules:
 
                 1. Set `load` to `startup`. This loads nothing.
                 2. Open **Java applications** in Live. When the status is **Launch option missing**, the **Details**
-                   column shows a command. Otherwise it tells what to change first. JVMs that got the agent through
-                   `load: runtime` have to restart once before Netdata can check them.
+                   column shows a command. Otherwise it tells what to change first. An application that got the agent
+                   through `load: runtime` stays at **Collecting**. The **Details** column then tells that the
+                   monitoring ends with the next restart, and shows the same command.
                 3. Copy the command from the table and run it. For `shop.service`, it is:
 
                    ```bash
@@ -276,7 +281,8 @@ modules:
 
                    It only creates the file `netdata-java.conf` for this service and lets systemd read it.
                 4. Restart the application, for example with `sudo systemctl restart shop.service`. The table shows the
-                   new JVM within a few seconds. Until then, the status is **Restart required**.
+                   new JVM within a few seconds. Until then, the status is **Restart required**. An application that
+                   is already collecting can wait for its next restart.
 
                 The file sets `JDK_JAVA_OPTIONS`, which every `java` command of the service reads. A small launcher of
                 Netdata then decides in each JVM. Unsupported applications and other Java tools of the service run
@@ -333,8 +339,8 @@ modules:
 
                 1. Set `load` to `never` in the service discovery `jvm` and in all jobs that you have edited or added.
                 2. Remove the launch option from services and start scripts, as described above.
-                3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the JVMs that still have the
-                   agent, and restart these applications. Adjust the installation prefix if necessary.
+                3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the applications that still
+                   have the agent, and restart them. Adjust the installation prefix if necessary.
 
                 An update of Netdata needs none of these steps. When you remove Netdata, applications with the launch
                 option in one of the forms above also start afterwards, without the agent.
@@ -431,6 +437,19 @@ modules:
               with the launch option. The **Details** column gives the reason and tells what to do.
               Saved UI settings take precedence over file edits.
               Allow time for the first requests and two consecutive exports.
+          - error: "monitoring has ended, because the application has restarted without the agent"
+            when: The Netdata log contains this warning.
+            cause: |
+              An application of a job with `load: startup` or `load: runtime` had the agent, and its next JVM runs
+              without it. For example, Netdata had loaded the agent only into the running JVM, somebody has removed the
+              launch option, or an update brought a library that Netdata does not support.
+            fix: |
+              Find the application in **Java applications** in Live. The **Details** column tells what to do. On hosts
+              with systemd-journald, this command shows the warnings:
+
+              ```bash
+              sudo journalctl --namespace=netdata --grep="monitoring has ended"
+              ```
           - error: "Error opening zip file or JAR manifest missing : `/usr/share/netdata/java/netdata-java-start.jar`"
             when: An application with the launch option of Netdata does not start.
             cause: |

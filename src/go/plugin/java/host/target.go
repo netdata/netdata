@@ -106,7 +106,9 @@ var (
 func detailNever(app jvm.Application) string {
 	return fmt.Sprintf("The job %s loads no agent and accepts no data (load: never). "+
 		"To monitor the application, change load in this job: runtime loads the agent now, to try it. "+
-		"startup loads it with each start of the application, to keep it.", app.JobName())
+		"startup loads it with each start of the application, to keep it. "+
+		"To do this for all applications at once, change load in the service discovery jvm instead. "+
+		"Both are in Space Settings > Configurations.", app.JobName())
 }
 
 // detailCrowded explains missing data when the receiver has refused connections.
