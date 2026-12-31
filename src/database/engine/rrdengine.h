@@ -195,6 +195,11 @@ struct page_details *page_details_get(void);
 #define pdc_page_status_set(pd, flag)   __atomic_or_fetch(&((pd)->status), flag, __ATOMIC_RELEASE)
 #define pdc_page_status_clear(pd, flag) __atomic_and_fetch(&((pd)->status), ~(flag), __ATOMIC_RELEASE)
 
+// The query thread takes pd->page without waiting for PDC_PAGE_READY, so the pointer itself has to publish the
+// contents of the page. Use these while extent workers and the query thread can both access the pd.
+#define pdc_page_get(pd)                __atomic_load_n(&((pd)->page), __ATOMIC_ACQUIRE)
+#define pdc_page_set(pd, pgc_page)      __atomic_store_n(&((pd)->page), pgc_page, __ATOMIC_RELEASE)
+
 struct jv2_extents_info {
     uint32_t index;
     uint32_t block;

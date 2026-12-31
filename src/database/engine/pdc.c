@@ -387,7 +387,7 @@ static ALWAYS_INLINE void epdl_mark_all_not_loaded_pages_as_failed(EPDL *epdl, P
         while ((PValue = PDCJudyLFirstThenNext(*pd_by_start_time_s_JudyL, &start_time_index, &start_time_first))) {
             struct page_details *pd = *PValue;
 
-            if(!pd->page && !pdc_page_status_check(pd, PDC_PAGE_FAILED|PDC_PAGE_READY)) {
+            if(!pdc_page_get(pd) && !pdc_page_status_check(pd, PDC_PAGE_FAILED|PDC_PAGE_READY)) {
                 pdc_page_status_set(pd, PDC_PAGE_FAILED | tags);
                 pages_matched++;
             }
@@ -444,7 +444,7 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
     PDCJudyLFreeArray(&pdc->page_list_JudyL, PJE0);
 
     __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
-    __atomic_sub_fetch(&pdc->ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&pdc->ctx->atomic.inflight_queries, 1, __ATOMIC_RELEASE);
     pdc_release(pdc);
 
     if(unroutable)
@@ -988,7 +988,7 @@ static ALWAYS_INLINE struct page_details *epdl_get_pd_load_link_list_from_metric
                 struct page_details *pd = *pd_pptr;
                 internal_fatal(metric_id != pd->metric_id, "DBENGINE: metric ids do not match");
 
-                if(likely(!pd->page)) {
+                if(likely(!pdc_page_get(pd))) {
                     if (unlikely(__atomic_load_n(&ep->pdc->workers_should_stop, __ATOMIC_RELAXED)))
                         pdc_page_status_set(pd, PDC_PAGE_FAILED | PDC_PAGE_CANCELLED);
                     else
@@ -1344,7 +1344,7 @@ static bool epdl_populate_pages_from_extent_data(
         // and collects one pd per EPDL, each with its own pdc.
         //
         // The consumer does not wait for us: pg_cache_lookup_next() reads pd->page directly
-        // (pagecache.c, "page = pd->page" before any completion check) and only falls back to
+        // (pagecache.c, "page = pdc_page_get(pd)" before any completion check) and only falls back to
         // completion_wait_for_a_job() when it is still NULL. Having taken it, it sets
         // PDC_PAGE_RELEASED to take ownership of our reference (pdc_destroy() then skips it),
         // and releases it from rrdeng_load_page_next() when it moves to the next page.
@@ -1374,7 +1374,7 @@ static bool epdl_populate_pages_from_extent_data(
 
         PDC_PAGE_STATUS status = PDC_PAGE_READY | tags | (pgd_is_empty(pgd) ? PDC_PAGE_EMPTY : 0);
         for(struct page_details *pd = pd_list; pd ; pd = pd->load.next) {
-            pd->page = page;
+            pdc_page_set(pd, page);
             pdc_page_status_set(pd, status);
         }
 

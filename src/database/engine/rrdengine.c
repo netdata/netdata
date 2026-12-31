@@ -1197,7 +1197,7 @@ static void *extent_write_tp_worker(
     extent_flush_to_open(ctx, xt_io_descr, ret < 0);
 
 done:
-    __atomic_sub_fetch(&ctx->atomic.extents_currently_being_flushed, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&ctx->atomic.extents_currently_being_flushed, 1, __ATOMIC_RELEASE);
     completion_mark_complete(completion);
     worker_is_idle();
     return NULL;
@@ -2058,8 +2058,8 @@ static void *ctx_shutdown_tp_worker(struct rrdengine_instance *ctx __maybe_unuse
     worker_is_busy(UV_EVENT_DBENGINE_SHUTDOWN);
 
     bool logged = false;
-    while(__atomic_load_n(&ctx->atomic.extents_currently_being_flushed, __ATOMIC_RELAXED) ||
-            __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED)) {
+    while(__atomic_load_n(&ctx->atomic.extents_currently_being_flushed, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_ACQUIRE)) {
         if(!logged) {
             logged = true;
             netdata_log_info("DBENGINE: waiting for %zu inflight queries to finish to shutdown tier %d...",
