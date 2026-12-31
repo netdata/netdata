@@ -233,7 +233,7 @@ func (c *interruptedContext) Err() error {
 	return c.Context.Err()
 }
 
-func TestLoadedPIDs(t *testing.T) {
+func TestLoadedJVMs(t *testing.T) {
 	f, _ := newHost(t)
 	unmarked := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
 	f.Proc.Add(unmarked)
@@ -244,14 +244,29 @@ func TestLoadedPIDs(t *testing.T) {
 	exited := fakeproc.JVM(fakeproc.PID+3, fakehost.Account, fakehost.JAR)
 	f.Mark(exited.ID)
 
-	pids, err := loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)
-	require.NoError(t, err)
-	require.Equal(t, []int{unmarked.PID, unconfirmed.PID}, pids)
+	unrecognized := fakeproc.JVM(fakeproc.PID+4, fakehost.Account, fakehost.JAR)
+	f.Proc.Add(unrecognized)
+	f.Mark(unrecognized.ID)
+	f.Proc.WriteOf(unrecognized.PID, "comm", "renamed\n")
+	outside := fakeproc.JVM(fakeproc.PID+5, fakehost.Account, "orders.jar")
+	f.Proc.AddAccount(fakehost.Account, "shop")
+	f.Proc.Add(outside)
+	f.Proc.WriteOf(outside.PID, "cgroup", "0::/user.slice/user-1.slice/session-1.scope\n")
+	f.Load(outside.ID)
 
-	_, err = loadedPIDs(t.Context(), f.Proc.Dir, f.Proc.Dir+"/uptime")
+	loaded, err := loadedJVMs(t.Context(), f.Proc.Dir, f.Markers)
+	require.NoError(t, err)
+	require.Equal(t, []LoadedJVM{
+		{PID: unmarked.PID, Application: "checkout", Owner: "checkout.service"},
+		{PID: unconfirmed.PID, Application: "checkout", Owner: "checkout.service"},
+		{PID: unrecognized.PID, Application: "java"},
+		{PID: outside.PID, Application: "orders", Owner: "shop"},
+	}, loaded)
+
+	_, err = loadedJVMs(t.Context(), f.Proc.Dir, f.Proc.Dir+"/uptime")
 	require.ErrorContains(t, err, "cannot read the Java load history")
 	f.Proc.Remove(1)
-	_, err = loadedPIDs(t.Context(), f.Proc.Dir, f.Markers)
+	_, err = loadedJVMs(t.Context(), f.Proc.Dir, f.Markers)
 	require.ErrorIs(t, err, jvm.ErrHidden)
 }
 

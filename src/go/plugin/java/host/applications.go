@@ -17,6 +17,10 @@ import (
 // unnamedApplication is shown for a JVM whose JAR is not known.
 const unnamedApplication = "java"
 
+func applicationName(p jvm.Process) string { return cmp.Or(p.Application.Name, unnamedApplication) }
+
+func ownerName(p jvm.Process) string { return cmp.Or(p.Unit, p.Application.Account) }
+
 // Applications describes every JVM of the host, whether or not a job monitors it.
 func (h *Host) Applications() ([]javafunc.Application, error) {
 	if h.failed() {
@@ -45,8 +49,8 @@ func (h *Host) Applications() ([]javafunc.Application, error) {
 			a.detail = detailCrowded
 		}
 		row := javafunc.Application{
-			Name:   cmp.Or(t.Application.Name, unnamedApplication),
-			Owner:  cmp.Or(t.Unit, t.Application.Account),
+			Name:   applicationName(t.Process),
+			Owner:  ownerName(t.Process),
 			PID:    t.PID,
 			Status: a.status,
 			Detail: a.detail,

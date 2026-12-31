@@ -5,12 +5,30 @@ package main
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestStatusNamesTheApplications(t *testing.T) {
+	var out strings.Builder
+	require.NoError(t, writeStatus(&out, nil))
+	require.Equal(t, "No running Java application has the agent of Netdata.\n", out.String())
+
+	out.Reset()
+	require.NoError(t, writeStatus(&out, []host.LoadedJVM{
+		{PID: 812, Application: "orders", Owner: "orders@eu.service"},
+		{PID: 1204567, Application: "java"},
+	}))
+	require.Equal(t, ""+
+		"PID      APPLICATION  OWNER\n"+
+		"812      orders       orders@eu.service\n"+
+		"1204567  java         unknown\n", out.String())
+}
 
 func TestInformationalOptions(t *testing.T) {
 	if option := os.Getenv("JAVA_TEST_OPTION"); option != "" {

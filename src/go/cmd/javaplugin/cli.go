@@ -3,8 +3,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"text/tabwriter"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/host"
 )
@@ -16,8 +20,9 @@ A job accepts no data and loads no agent until you change that in the Netdata UI
 in java/java.conf or, for all applications, in java/sd/jvm.conf.
 
 java.plugin [OPTION]
-      --status    List running JVMs that need a restart to unload monitoring.
-                  Remove the launch option of Netdata before, if they have it.
+      --status    List the running applications that have the agent of Netdata.
+                  It stays until they restart. If they have the launch option
+                  of Netdata, remove it before.
   -v, --version   Show the Netdata version
   -h, --help      Show this help`
 
@@ -50,10 +55,22 @@ func parseCommand(args []string) command {
 }
 
 func printStatus() error {
-	pids, err := host.LoadedPIDs(context.Background())
+	loaded, err := host.LoadedJVMs(context.Background())
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Running JVMs that need a restart to unload monitoring: %v\n", pids)
-	return nil
+	return writeStatus(os.Stdout, loaded)
+}
+
+func writeStatus(w io.Writer, loaded []host.LoadedJVM) error {
+	if len(loaded) == 0 {
+		_, err := fmt.Fprintln(w, "No running Java application has the agent of Netdata.")
+		return err
+	}
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "PID\tAPPLICATION\tOWNER")
+	for _, p := range loaded {
+		fmt.Fprintf(table, "%d\t%s\t%s\n", p.PID, p.Application, cmp.Or(p.Owner, "unknown"))
+	}
+	return table.Flush()
 }

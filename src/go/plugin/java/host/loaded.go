@@ -3,6 +3,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -11,13 +12,21 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 )
 
-// LoadedPIDs lists the running JVMs that have or may have loaded the agent. It
-// needs neither a job nor the receiver.
-func LoadedPIDs(ctx context.Context) ([]int, error) {
-	return loadedPIDs(ctx, procfs.Root, marker.Dir)
+// LoadedJVM is a running JVM that has or may have the agent.
+type LoadedJVM struct {
+	PID int
+	// Application and Owner are the ones of the Function.
+	Application string
+	Owner       string
 }
 
-func loadedPIDs(ctx context.Context, procDir, markerDir string) ([]int, error) {
+// LoadedJVMs lists the running JVMs that need a restart to unload the agent. It needs
+// neither a job nor the receiver.
+func LoadedJVMs(ctx context.Context) ([]LoadedJVM, error) {
+	return loadedJVMs(ctx, procfs.Root, marker.Dir)
+}
+
+func loadedJVMs(ctx context.Context, procDir, markerDir string) ([]LoadedJVM, error) {
 	listed, err := jvm.List(ctx, procDir)
 	if err != nil {
 		return nil, err
@@ -26,15 +35,27 @@ func loadedPIDs(ctx context.Context, procDir, markerDir string) ([]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	var pids []int
-	for _, id := range marked {
-		pids = append(pids, id.PID)
-	}
+	var loaded []LoadedJVM
 	for _, p := range listed {
-		if !slices.Contains(marked, p.ID) && jvm.ReadAgent(procDir, p.PID).Running {
-			pids = append(pids, p.PID)
+		i := slices.Index(marked, p.ID)
+		if i >= 0 {
+			marked = slices.Delete(marked, i, i+1)
+		} else if !jvm.ReadAgent(procDir, p.PID).Running {
+			continue
 		}
+		loaded = append(loaded, LoadedJVM{
+			PID:         p.PID,
+			Application: applicationName(p),
+			Owner:       ownerName(p),
+		})
 	}
-	slices.Sort(pids)
-	return pids, nil
+	// The others are not recognized as JVMs any more.
+	for _, id := range marked {
+		loaded = append(loaded, LoadedJVM{
+			PID:         id.PID,
+			Application: unnamedApplication,
+		})
+	}
+	slices.SortFunc(loaded, func(a, b LoadedJVM) int { return cmp.Compare(a.PID, b.PID) })
+	return loaded, nil
 }
