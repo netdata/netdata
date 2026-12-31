@@ -83,6 +83,12 @@ func TestLaunchInstructions(t *testing.T) {
 			want: []string{"started without it", "\nsudo systemctl daemon-reload && sudo systemctl restart orders@8081.service\n", javaOption},
 			not:  []string{adds},
 		},
+		"option without effect on a loaded process": {
+			process: instance, loaded: true, option: lostOption,
+			want: []string{"Monitoring ends with the next restart", "started without it", "\nsudo systemctl daemon-reload\n",
+				"need not restart now", javaOption},
+			not: []string{adds, "systemctl restart", "and restart it:"},
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

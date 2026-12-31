@@ -39,7 +39,7 @@ type assessment struct {
 	// something.
 	outlook string
 	// ends is set when the next start would not have the agent, whatever the user does
-	// about the launch option.
+	// about the launch option, or when Netdata could not find that out.
 	ends bool
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
@@ -199,6 +199,9 @@ func (h *Host) assessRestart(a *assessment, t *target, reg *Registration, busy b
 		a.outlook = next.detail
 	case protocol.Unknown:
 		a.outlook, a.ends = detailLastRun+next.detail, true
+		if t.option == laterOption && !h.shared[t.Unit] {
+			a.outlook = detailUnverifiedOption + next.detail
+		}
 	default:
 		a.outlook = detailLastRun + "The application cannot have the launch option as it is. " + next.detail
 		a.ends = true

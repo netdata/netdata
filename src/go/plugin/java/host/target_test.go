@@ -543,6 +543,21 @@ func TestLoadedJVMNeedsTheOptionForItsNextStart(t *testing.T) {
 			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",
 		},
 		"unknown": {outcome: protocol.Unknown, checks: 1, detail: detailLastRun + "detail of the helper"},
+		"unknown in spite of the option": {
+			outcome: protocol.Unknown, change: optionAdded(time.Second), checks: 1, detail: detailUnverifiedOption + "detail of the helper",
+		},
+		"unknown, and other programs use the option": {
+			outcome: protocol.Unknown,
+			change: func(t *testing.T, f *fakehost.Host, h *Host) {
+				optionAdded(time.Second)(t, f, h)
+				f.Proc.Add(neighbor)
+				f.Proc.WriteOf(other, "cgroup", "0::/system.slice/checkout.service\n")
+			},
+			checks: 1, detail: detailLastRun + "detail of the helper",
+		},
+		"unknown, and the option had no effect": {
+			outcome: protocol.Unknown, change: optionAdded(time.Hour), checks: 1, detail: detailLastRun + "detail of the helper",
+		},
 		"refused in spite of the option": {
 			outcome: protocol.Blocked, change: optionAdded(time.Second), checks: 1,
 			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",

@@ -19,6 +19,11 @@ var validUnit = regexp.MustCompile(`^[A-Za-z0-9:_.\\@][A-Za-z0-9:_.\\@-]{0,240}\
 const detailLastRun = "Monitoring ends with the next restart of the application, " +
 	"because Netdata has loaded the agent only into the running process. "
 
+// detailUnverifiedOption is for such a JVM when the user has added the launch option
+// since, but the helper has given no answer.
+const detailUnverifiedOption = "The service has the launch option now, but Netdata does not know whether the next start " +
+	"loads the agent. "
+
 // launchInstructions tells how to add the launch option. Netdata never does that
 // itself. An option for the unit reaches every java command of it, so a unit that also
 // runs other applications gets none. A loaded JVM is monitored already and needs the
@@ -38,8 +43,14 @@ func launchInstructions(p jvm.Process, shared, loaded bool, option option) strin
 		return paragraphs(fmt.Sprintf("The service %s has the launch option, but this process started before. "+
 			"Restart it to load the agent:", p.Unit), restartCommand(p))
 	case option == lostOption:
-		return paragraphs(fmt.Sprintf("The service %s has the launch option, but this process started without it. "+
-			"Let systemd read the option again, and restart the process:", p.Unit),
+		lost := fmt.Sprintf("The service %s has the launch option, but this process started without it. "+
+			"Let systemd read the option again", p.Unit)
+		if loaded {
+			return paragraphs(detailLastRun+lost+":", "sudo systemctl daemon-reload",
+				"The next start then loads the agent. But if sudo or su starts the application, the option does not "+
+					"reach it. "+commandInstructions(true))
+		}
+		return paragraphs(lost+", and restart the process:",
 			"sudo systemctl daemon-reload && "+restartCommand(p),
 			"If this text stays, the option does not reach the application, for example because sudo or su starts it. "+
 				commandInstructions(false))
