@@ -679,17 +679,22 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Missing observations leave gaps. HTTP rates need two comparable snapshots about one second apart.
-        When two exports arrive between collections, the second interval can appear one second later.
-        Each chart begins with a second without a value, also after a restart of the application.
+        Each chart shows only what the application has reported. It begins with a second without a value, also after a
+        restart of the application.
 
+        - **Gaps:** an application normally reports every second. Without enough CPU time it reports late, and the
+          seconds in between stay empty. The next report also has the requests of these seconds. The charts then show
+          the average since the last report, for example 12 requests/s for 120 requests in 10 seconds. So the rates are
+          right, but the sum of a chart over such a time is too low. After a minute without a report, the counting
+          starts again. A frozen application reports nothing.
         - **Restarts:** the charts of a service continue after a restart, because the label `jvm` stays the same. When
           several JVMs of one application run in a service at the same time, or outside a service, each new JVM gets
           charts of its own. When Netdata restarts, a JVM that has shared its service can start new charts, too.
         - **Duration** covers the time inside the server. A second without requests has no duration. The average is
           exact. The 95th percentile is an estimate from the ranges of the heatmap, so it can be off by the width of a
-          range, and above 10 seconds it can stay at 10. Over a longer time, the charts show the average of the values
-          of each second. Netdata omits durations when it cannot establish that the whole request was observed.
+          range. Above 10 seconds it can stay at 10. Over a longer time, the charts show
+          the average of the values of each second. Netdata omits durations when it cannot establish that the whole
+          request was observed.
         - **Errors:** a second with a response that has no status code has no value for `5xx`. The chart of these
           responses appears after the first one and is one second late.
         - **Pools:** HikariCP reads active and idle connections at different times, so their sum can briefly exceed

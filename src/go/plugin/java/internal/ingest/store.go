@@ -16,11 +16,15 @@ import (
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 )
 
-// exportWindow is how long an export stays current, and the longest distance
-// between two comparable ones. The SDK exports every second. Round elapsed time
-// to the nearest tick. A delayed export cannot be placed in a historical slot by
-// a V2 job.
-const exportWindow = 1500 * time.Millisecond
+const (
+	// maxDelay limits how much older than its second in the charts an export can be. A V2 job writes only the
+	// current second, so it cannot add a delayed export to the second that it belongs to.
+	maxDelay = 2500 * time.Millisecond
+
+	// maxDistance limits the time that an average covers. Working applications that lacked CPU were silent for
+	// up to 42 seconds. A minute is also what the alerts look back.
+	maxDistance = time.Minute
+)
 
 // Result counts the data points of one export.
 type Result struct {
@@ -53,10 +57,13 @@ type Application struct {
 }
 
 type appState struct {
-	name    string
-	http    httpState
-	pools   poolState
-	pending [2]frame
+	name  string
+	http  httpState
+	pools poolState
+	// pending has the frames that wait for collection, the oldest first.
+	pending []frame
+	// rest is a frame whose first second has been published. It covers one more.
+	rest *frame
 	// presence is the time of the newest presence measurement.
 	presence uint64
 	// Set until the signal's first sample since the admission.
@@ -120,7 +127,7 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 }
 
 // Collect transfers ownership of at most one new export per JVM. Never
-// replay the last gauge or a previous second's growth to keep a chart alive.
+// replay the last gauge or publish growth twice to keep a chart alive.
 // It leaves the exports of the excepted instances for a later call.
 func (s *Store) Collect(now time.Time, maxAge time.Duration, except ...string) []Application {
 	var out []Application
@@ -155,6 +162,11 @@ func current(stamp uint64, now time.Time, maxAge time.Duration) bool {
 	}
 	elapsed := now.Sub(time.Unix(0, int64(stamp)))
 	return elapsed >= 0 && elapsed < maxAge
+}
+
+// delayed reports whether an export came too late to be shown.
+func delayed(stamp uint64, now time.Time) bool {
+	return stamp != 0 && stamp <= math.MaxInt64 && now.Sub(time.Unix(0, int64(stamp))) >= maxDelay
 }
 
 // Ingest validates complete snapshots independently. A missing HTTP stream
@@ -194,10 +206,10 @@ func (s *Store) Ingest(
 	// A new baseline governs later comparisons. It cannot retroactively
 	// invalidate a complete interval in a preceding export.
 	app.enqueue(frame{
-		interval:  app.http.update(http, &result),
-		pools:     app.pools.update(pools, &result),
-		poolStamp: pools.stamp,
-	}, now)
+		growth: app.http.update(http, &result),
+		pools:  app.pools.update(pools, &result),
+		stamp:  pools.stamp,
+	})
 	if result.Rejected != 0 {
 		return result, fmt.Errorf("rejected %d unsupported or inconsistent Java data points", result.Rejected)
 	}

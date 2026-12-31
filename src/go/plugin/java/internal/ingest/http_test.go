@@ -41,7 +41,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	require.Len(t, rows, 1)
 	got := rows[0].Interval
 	require.NotNil(t, got)
-	assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, got.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 1, ServerErrors: 1}, got.httpTotals)
 	require.NotNil(t, got.Duration)
 	assert.Equal(t, 1.0, got.Duration.Count)
 	assert.Equal(t, .02, got.Duration.Sum)
@@ -72,7 +72,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, Result{Accepted: 3, Rejected: 1}, result)
 	got = s.Collect(now, maxAge)[0].Interval
-	assert.Equal(t, httpTotals{Requests: 2, Errors: 2}, got.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 2, ServerErrors: 2}, got.httpTotals)
 	assert.Nil(t, got.Duration)
 	status := s.Snapshot(now, maxAge)[0].HTTP
 	assert.Contains(t, status, "other HTTP servers are not counted")
@@ -207,50 +207,14 @@ func TestRejectHTTPWithoutAffectingPools(t *testing.T) {
 	}
 }
 
-func TestGapsAndRecovery(t *testing.T) {
-	for name, change := range map[string]struct {
-		delay time.Duration
-		reset bool
-	}{
-		"lost export":     {delay: 2 * time.Second},
-		"gap threshold":   {delay: 1500 * time.Millisecond},
-		"source too fast": {delay: 100 * time.Millisecond},
-		"new epoch":       {delay: time.Second, reset: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			req := httpOnly(t)
-			s := collectingStore(t, req)
-			now := observed.Add(change.delay)
-			at(req, now)
-			p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
-			if change.reset {
-				p.StartTimeUnixNano = uint64(now.Add(-time.Millisecond).UnixNano())
-			}
-			p.Count += 5
-			p.BucketCounts[0] += 5
-			*p.Sum += .01
-			_, err := s.Ingest(fixtureInstance, req, now)
-			require.NoError(t, err)
-			assert.Empty(t, s.Collect(now, maxAge))
-			now = now.Add(time.Second)
-			at(req, now)
-			p.Count++
-			p.BucketCounts[0]++
-			*p.Sum += .002
-			_, err = s.Ingest(fixtureInstance, req, now)
-			require.NoError(t, err)
-			got := s.Collect(now, maxAge)[0].Interval
-			assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, got.httpTotals)
-			assert.Equal(t, 1.0, got.Duration.Count)
-		})
-	}
-}
-
 func TestLateAndDisorderedSamplesCannotReplay(t *testing.T) {
-	for name, offset := range map[string]time.Duration{
-		"prior export":   -time.Second,
-		"clock rollback": time.Second,
-		"late delivery":  -2 * time.Second,
+	for name, test := range map[string]struct {
+		offset time.Duration
+		status string
+	}{
+		"prior export":   {offset: -time.Millisecond, status: "Skipped late data"},
+		"clock rollback": {offset: time.Second, status: "Skipped invalid data"},
+		"late delivery":  {offset: -maxDelay, status: "Skipped late data"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
@@ -258,16 +222,18 @@ func TestLateAndDisorderedSamplesCannotReplay(t *testing.T) {
 			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			require.Len(t, s.Collect(observed, maxAge), 1)
-			at(req, observed.Add(offset))
+			at(req, observed.Add(test.offset))
 			_, err = s.Ingest(fixtureInstance, req, observed)
 			require.Error(t, err)
 			assert.Empty(t, s.Collect(observed, maxAge))
+			status := s.Snapshot(observed, maxAge)[0]
+			assert.Contains(t, status.HTTP, test.status)
+			assert.Equal(t, test.status, status.Pools)
 			now := observed.Add(time.Second)
 			at(req, now)
 			_, err = s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
-			assert.Empty(t, s.Collect(now.Add(2*time.Second), maxAge), "a delayed collection cannot backfill a missed slot")
-			assert.Empty(t, s.Collect(now, maxAge), "rolling back the job clock cannot revive pending samples")
+			assert.Empty(t, s.Collect(now.Add(maxDelay), maxAge), "a delayed collection cannot backfill a missed slot")
 		})
 	}
 }

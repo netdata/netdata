@@ -38,7 +38,7 @@ func TestCollectKeepsJitteredExportsTogether(t *testing.T) {
 	busy := s.Collect(now, maxAge)
 	require.Len(t, busy, 1)
 	require.NotNil(t, busy[0].Interval)
-	assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, busy[0].Interval.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 1, ServerErrors: 1}, busy[0].Interval.httpTotals)
 	require.Len(t, busy[0].PoolSamples, 1)
 	assert.Equal(t, int64(6), busy[0].PoolSamples[0].Waiting)
 	now = now.Add(time.Second)
@@ -53,14 +53,16 @@ func TestCollectKeepsJitteredExportsTogether(t *testing.T) {
 
 func TestCollectDeferredInterval(t *testing.T) {
 	for name, tc := range map[string]struct {
-		httpOnly     bool
-		delay, limit time.Duration
-		wantFrames   int
+		httpOnly bool
+		delay    time.Duration
+		joined   bool
 	}{
-		"behind pool baseline": {delay: 350 * time.Millisecond, limit: maxAge, wantFrames: 2},
-		"behind boundary":      {httpOnly: true, delay: 350 * time.Millisecond, limit: maxAge, wantFrames: 2},
-		"extra tick exhausted": {delay: 1300 * time.Millisecond, limit: maxAge, wantFrames: 0},
-		"caller age limit":     {delay: 350 * time.Millisecond, limit: exportWindow, wantFrames: 1},
+		"behind pool baseline": {delay: 350 * time.Millisecond},
+		"behind boundary":      {httpOnly: true, delay: 350 * time.Millisecond},
+		"too late for its own second": {
+			delay:  1300 * time.Millisecond,
+			joined: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
@@ -87,7 +89,7 @@ func TestCollectDeferredInterval(t *testing.T) {
 			}
 			send(1)
 			tick := observed.Add(1200 * time.Millisecond)
-			rows := s.Collect(tick, tc.limit)
+			rows := s.Collect(tick, maxAge)
 			require.Len(t, rows, 1)
 			require.Nil(t, rows[0].Interval)
 			assert.True(t, rows[0].HTTPBoundary)
@@ -95,28 +97,30 @@ func TestCollectDeferredInterval(t *testing.T) {
 			waiting.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: 0}
 			send(2)
 			tick = tick.Add(time.Second + tc.delay)
-			if tc.wantFrames == 2 {
-				rows = s.Collect(tick, tc.limit)
+			want := Interval{
+				httpTotals: httpTotals{Requests: 1, ServerErrors: 1},
+				Seconds:    2,
+			}
+			if !tc.joined {
+				rows = s.Collect(tick, maxAge)
 				require.Len(t, rows, 1)
 				require.NotNil(t, rows[0].Interval)
-				assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, rows[0].Interval.httpTotals)
+				assert.Equal(t, httpTotals{Requests: 1, ServerErrors: 1}, rows[0].Interval.httpTotals)
 				require.NotNil(t, rows[0].Interval.Duration)
 				assert.Equal(t, float64(1), rows[0].Interval.Duration.Count)
 				require.Len(t, rows[0].PoolSamples, 1)
 				assert.Equal(t, int64(6), rows[0].PoolSamples[0].Waiting)
 				tick = tick.Add(time.Second)
+				want = Interval{Seconds: 1}
 			}
-			if tc.wantFrames == 0 {
-				assert.Empty(t, s.Collect(tick, tc.limit))
-				return
-			}
-			rows = s.Collect(tick, tc.limit)
+			rows = s.Collect(tick, maxAge)
 			require.Len(t, rows, 1)
 			require.NotNil(t, rows[0].Interval)
-			assert.Equal(t, httpTotals{}, rows[0].Interval.httpTotals)
+			assert.Equal(t, want.httpTotals, rows[0].Interval.httpTotals)
+			assert.Equal(t, want.Seconds, rows[0].Interval.Seconds)
 			require.Len(t, rows[0].PoolSamples, 1)
 			assert.Zero(t, rows[0].PoolSamples[0].Waiting)
-			assert.Empty(t, s.Collect(tick.Add(time.Second), tc.limit))
+			assert.Empty(t, s.Collect(tick.Add(time.Second), maxAge))
 		})
 	}
 }
@@ -169,7 +173,7 @@ func TestNewBaselineRetainsCompletedInterval(t *testing.T) {
 	rows := s.Collect(now, maxAge)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Interval)
-	assert.Equal(t, uint64(1), rows[0].Interval.Errors)
+	assert.Equal(t, uint64(1), rows[0].Interval.ServerErrors)
 	assert.Len(t, rows[0].PoolSamples, 1)
 	assert.Empty(t, s.Collect(now, maxAge))
 }
@@ -199,7 +203,7 @@ func TestFirstErrorSurvivesBoundary(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.False(t, rows[0].HTTPBoundary)
 	require.NotNil(t, rows[0].Interval)
-	assert.Equal(t, uint64(1), rows[0].Interval.Errors)
+	assert.Equal(t, uint64(1), rows[0].Interval.ServerErrors)
 	require.Len(t, rows[0].PoolSamples, 1)
 	assert.Empty(t, s.Collect(now.Add(time.Second), maxAge))
 }
@@ -222,12 +226,13 @@ func TestBoundaryDefersBothPendingIntervals(t *testing.T) {
 	require.True(t, rows[0].HTTPBoundary)
 	assert.Nil(t, rows[0].Interval)
 
-	// Both intervals were fresh at the boundary. Only the older one
-	// has exceeded its extra tick when collection resumes.
+	// Both intervals were fresh at the boundary. The older one is too late
+	// when collection resumes, so it is a part of the next one.
 	rows = s.Collect(observed.Add(3550*time.Millisecond), maxAge)
 	require.Len(t, rows, 1)
 	require.NotNil(t, rows[0].Interval)
-	assert.Equal(t, httpTotals{Requests: 2, Errors: 2}, rows[0].Interval.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 3, ServerErrors: 3}, rows[0].Interval.httpTotals)
+	assert.Equal(t, 2., rows[0].Interval.Seconds)
 	assert.Empty(t, s.Collect(observed.Add(4550*time.Millisecond), maxAge))
 }
 
@@ -236,14 +241,14 @@ func TestFrameSignalExpiry(t *testing.T) {
 		httpAge, poolAge   time.Duration
 		wantHTTP, wantPool bool
 	}{
-		"late pool": {httpAge: time.Second, poolAge: exportWindow, wantHTTP: true},
-		"late HTTP": {httpAge: exportWindow, poolAge: time.Second, wantPool: true},
-		"both late": {httpAge: exportWindow, poolAge: exportWindow},
+		"late pool": {httpAge: time.Second, poolAge: maxDelay, wantHTTP: true},
+		"late HTTP": {httpAge: maxDelay, poolAge: time.Second, wantPool: true},
+		"both late": {httpAge: maxDelay, poolAge: maxDelay},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := collectingStore(t, httpOnly(t))
 			req := readFixture(t)
-			now := observed.Add(2 * time.Second)
+			now := observed.Add(3600 * time.Millisecond)
 			at(req, now.Add(-tc.poolAge))
 			for _, p := range req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints {
 				p.TimeUnixNano = uint64(now.Add(-tc.httpAge).UnixNano())
@@ -258,15 +263,15 @@ func TestFrameSignalExpiry(t *testing.T) {
 			} else {
 				assert.Empty(t, rows)
 			}
-			assert.Empty(t, s.Collect(now.Add(-time.Second), maxAge))
+			assert.Empty(t, s.Collect(now.Add(time.Second), maxAge))
 		})
 	}
 }
 
 func TestFrameBacklog(t *testing.T) {
 	for name, cadence := range map[string]time.Duration{
-		"expired head":       time.Second,
-		"three fresh frames": time.Second / 2,
+		"collections have not run": time.Second,
+		"exports come too fast":    time.Second / 2,
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := readFixture(t)
@@ -277,26 +282,24 @@ func TestFrameBacklog(t *testing.T) {
 				at(req, now)
 				p := req.ResourceMetrics[0].ScopeMetrics[1].Metrics[1].GetGauge().DataPoints[0]
 				p.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: int64(i)}
+				responses := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
+				responses.Count++
+				responses.BucketCounts[0]++
+				*responses.Sum += .001
 				_, err := s.Ingest(fixtureInstance, req, now)
 				require.NoError(t, err)
 			}
-			if cadence == time.Second {
+			var requests uint64
+			for _, waiting := range []int64{1, 2} {
 				rows := s.Collect(now, maxAge)
 				require.Len(t, rows, 1)
 				require.NotNil(t, rows[0].Interval)
 				require.Len(t, rows[0].PoolSamples, 1)
-				assert.Equal(t, int64(1), rows[0].PoolSamples[0].Waiting)
+				assert.Equal(t, waiting, rows[0].PoolSamples[0].Waiting)
+				requests += rows[0].Interval.Requests
 				now = now.Add(time.Second)
-			} else {
-				status := s.Snapshot(now, maxAge)[0]
-				assert.Contains(t, status.HTTP, "Skipped delayed data")
-				assert.Contains(t, status.Pools, "Skipped delayed data")
 			}
-			rows := s.Collect(now, maxAge)
-			require.Len(t, rows, 1)
-			require.NotNil(t, rows[0].Interval)
-			require.Len(t, rows[0].PoolSamples, 1)
-			assert.Equal(t, int64(2), rows[0].PoolSamples[0].Waiting)
+			assert.EqualValues(t, 3, requests, "no request gets lost")
 			assert.Empty(t, s.Collect(now, maxAge))
 		})
 	}

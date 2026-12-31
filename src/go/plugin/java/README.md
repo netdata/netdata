@@ -372,6 +372,19 @@ gets a part of its ID, too.
 
 - The Agent draws a line across seconds in which a chart got nothing. So a chart gets an explicit gap for each second
   without data for as long as its JVM is monitored, and it begins with one, because it can continue an earlier chart.
+- An application without enough CPU exports late, and one export can contain the requests of many seconds. The charts
+  then show the average rate over the [time between the two exports](internal/ingest/frames.go), once, in the second in
+  which the export arrives. A job writes only the current second, so the seconds before stay empty. The rate is right,
+  but the sum over such a time is too low.
+  - A distance of up to 1.5 seconds is one second with jitter, and its counts are shown unchanged. One of up to 2.5
+    seconds is two seconds. The second in which the export arrives and the next one show half of the counts each, so a
+    single lost second changes no sum.
+  - An export that arrives 2.5 seconds or more after it was made is too old for the current second. The next one
+    contains its requests. The same applies to one that follows the last one within half a second.
+  - After a minute, the counting starts again. In tests with 5 % of a CPU, working applications were silent for up to 42
+    seconds.
+  - Pools have only the values from the moment of an export. Nobody knows the values between two exports, so there is a
+    gap.
 - HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
   either when they begin together with it. A pool usually loses its first values to the gap.
 - The chart of responses without a status code begins with the first one. It is always one second late, so the gap at

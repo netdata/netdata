@@ -47,6 +47,8 @@ const (
 	// reasonStarting stands for the first data of a series, which has nothing to compare with.
 	reasonStarting     = "Starting"
 	reasonInconsistent = "Skipped inconsistent data"
+	reasonInvalid      = "Skipped invalid data"
+	reasonLate         = "Skipped late data"
 )
 
 // stream identifies one source histogram.
@@ -64,8 +66,9 @@ type cumulative struct {
 }
 
 type httpTotals struct {
-	Requests     uint64
-	Errors       uint64
+	Requests uint64
+	// ServerErrors has the responses with status 5xx.
+	ServerErrors uint64
 	Unclassified uint64
 }
 
@@ -75,16 +78,17 @@ func (t *httpTotals) add(status int64, n uint64) {
 	case status == 0:
 		t.Unclassified += n
 	case status >= 500:
-		t.Errors += n
+		t.ServerErrors += n
 	}
 }
 
-// Interval describes one comparable pair of nominal one-second exports.
+// Interval has what was counted between two exports.
 type Interval struct {
 	httpTotals
 	// Duration is nil when it cannot cover every counted request.
 	Duration *metrix.HistogramPoint
-	stamp    uint64
+	// Seconds is the number of seconds that the counts and durations belong to.
+	Seconds float64
 }
 
 // httpExport is the HTTP part of one export.
@@ -99,6 +103,7 @@ type httpExport struct {
 	// unverifiedRows come from instrumentation other than Tomcat and Servlet.
 	unverifiedRows int
 	invalid        bool
+	late           bool
 }
 
 type httpState struct {
@@ -120,6 +125,10 @@ func (e *httpExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now
 		return
 	}
 	for _, p := range m.GetHistogram().GetDataPoints() {
+		if delayed(p.GetTimeUnixNano(), now) {
+			e.late = true
+			return
+		}
 		if !e.record(p, source == servletScope, now) {
 			e.invalid = true
 			return
@@ -141,7 +150,7 @@ func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
 
 func (e *httpExport) record(p *metricsv1.HistogramDataPoint, servlet bool, now time.Time) bool {
 	status, ok := responseStatus(p.GetAttributes())
-	if !ok || !current(p.GetTimeUnixNano(), now, exportWindow) || !validHistogram(p) {
+	if !ok || !current(p.GetTimeUnixNano(), now, maxDelay) || !validHistogram(p) {
 		return false
 	}
 	k := stream{
@@ -215,7 +224,7 @@ func validHistogram(p *metricsv1.HistogramDataPoint) bool {
 	return remaining == 0 && (p.Count != 0 || p.GetSum() == 0)
 }
 
-func (s *httpState) update(e httpExport, result *Result) *Interval {
+func (s *httpState) update(e httpExport, result *Result) *httpGrowth {
 	result.Rejected += e.unverifiedRows
 	if e.rows == 0 {
 		if e.unverifiedRows != 0 {
@@ -223,9 +232,15 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 		}
 		return nil
 	}
-	if e.invalid || e.stamp <= s.last.stamp {
+	if e.invalid {
 		result.Rejected += e.rows
-		s.reason = "Skipped invalid data"
+		s.reason = reasonInvalid
+		return nil
+	}
+	if e.late || e.stamp <= s.last.stamp {
+		// Its requests are part of the next export, because the baseline stays.
+		result.Rejected += e.rows
+		s.reason = reasonLate
 		return nil
 	}
 	next, reason, ok := e.compare(s.last)
@@ -243,9 +258,9 @@ func (s *httpState) update(e httpExport, result *Result) *Interval {
 	return next
 }
 
-// compare returns what the export added to the previous one. Without an interval,
+// compare returns what the export added to the previous one. Without growth,
 // ok distinguishes a new baseline from an export to reject.
-func (e httpExport) compare(old httpExport) (interval *Interval, reason string, ok bool) {
+func (e httpExport) compare(old httpExport) (growth *httpGrowth, reason string, ok bool) {
 	if old.stamp == 0 {
 		return nil, reasonStarting, true
 	}
@@ -254,7 +269,10 @@ func (e httpExport) compare(old httpExport) (interval *Interval, reason string, 
 			return nil, reasonInconsistent, false
 		}
 	}
-	var growth httpGrowth
+	growth = &httpGrowth{
+		from: old.stamp,
+		to:   e.stamp,
+	}
 	reset := false
 	for k, p := range e.points {
 		prev, exists := old.points[k]
@@ -278,16 +296,21 @@ func (e httpExport) compare(old httpExport) (interval *Interval, reason string, 
 	if math.IsInf(growth.sum, 0) {
 		return nil, reasonInconsistent, false
 	}
-	elapsed := time.Duration(e.stamp - old.stamp)
-	if elapsed >= exportWindow || elapsed < time.Second/2 {
-		return nil, "Skipped a second without regular data", true
+	if growth.distance() >= maxDistance {
+		return nil, "Skipped a long time without data", true
 	}
-	interval, reason = growth.interval(e.stamp)
-	return interval, reason, true
+	reason = "Collecting"
+	if growth.servlet {
+		reason += ", without response times"
+	}
+	return growth, reason, true
 }
 
 // httpGrowth accumulates what every stream added between two exports.
 type httpGrowth struct {
+	// from and to are the times of the exports.
+	from, to uint64
+
 	totals  httpTotals
 	sum     float64
 	buckets [len(bounds) + 1]uint64
@@ -315,20 +338,41 @@ func (g *httpGrowth) add(k stream, p, prev cumulative) (reason string) {
 	return ""
 }
 
-func (g *httpGrowth) interval(stamp uint64) (interval *Interval, reason string) {
-	interval = &Interval{
+func (g *httpGrowth) distance() time.Duration { return time.Duration(g.to - g.from) }
+
+// join returns both parts as one. Without a common export, something between them is
+// unknown, and only the later part remains.
+func (g *httpGrowth) join(next *httpGrowth) *httpGrowth {
+	if next == nil {
+		return g
+	}
+	if g == nil || g.to != next.from || g.distance()+next.distance() >= maxDistance {
+		return next
+	}
+	joined := *next
+	joined.from = g.from
+	joined.totals.Requests += g.totals.Requests
+	joined.totals.ServerErrors += g.totals.ServerErrors
+	joined.totals.Unclassified += g.totals.Unclassified
+	joined.sum += g.sum
+	for i, count := range g.buckets {
+		joined.buckets[i] += count
+	}
+	joined.servlet = joined.servlet || g.servlet
+	return &joined
+}
+
+// interval spreads the growth over a number of seconds.
+func (g *httpGrowth) interval(seconds float64) *Interval {
+	interval := &Interval{
 		httpTotals: g.totals,
-		stamp:      stamp,
+		Seconds:    seconds,
 	}
-	reason = "Collecting"
-	if g.servlet {
-		// A Servlet observation may have missed time before live attach.
-		return interval, reason + ", without response times"
-	}
-	if g.measured {
+	// A Servlet observation may have missed time before live attach.
+	if g.measured && !g.servlet {
 		interval.Duration = g.histogram()
 	}
-	return interval, reason
+	return interval
 }
 
 func (g *httpGrowth) histogram() *metrix.HistogramPoint {
@@ -365,5 +409,5 @@ func (s *httpState) status(now time.Time, maxAge time.Duration) string {
 		unclassified = fmt.Sprintf(", %d without a status code,", t.Unclassified)
 	}
 	return fmt.Sprintf("%s · %d requests, %d server errors%s since %s", status,
-		t.Requests, t.Errors, unclassified, time.Unix(0, int64(s.last.oldestStart)).UTC().Format("2006-01-02 15:04 UTC"))
+		t.Requests, t.ServerErrors, unclassified, time.Unix(0, int64(s.last.oldestStart)).UTC().Format("2006-01-02 15:04 UTC"))
 }

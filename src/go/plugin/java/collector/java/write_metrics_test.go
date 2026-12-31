@@ -168,14 +168,23 @@ func (ct *chartTest) setPool(key, value string) {
 }
 
 // noStatus counts two responses without a status code.
-func (ct *chartTest) noStatus() {
+func (ct *chartTest) noStatus() { ct.firstResponses(nil, 2) }
+
+// refused counts the first responses with status 404.
+func (ct *chartTest) refused(responses uint64) {
+	status := proto.CloneOf(ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0].Attributes[0])
+	status.Value = &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: 404}}
+	ct.firstResponses([]*commonv1.KeyValue{status}, responses)
+}
+
+func (ct *chartTest) firstResponses(attributes []*commonv1.KeyValue, responses uint64) {
 	h := ct.scopes()[0].Metrics[0].GetHistogram()
-	missing := proto.CloneOf(h.DataPoints[0])
-	missing.Attributes = nil
-	missing.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
-	missing.BucketCounts = make([]uint64, len(missing.BucketCounts))
-	missing.Count, missing.BucketCounts[0], missing.Sum = 2, 2, proto.Float64(.002)
-	h.DataPoints = append(h.DataPoints, missing)
+	first := proto.CloneOf(h.DataPoints[0])
+	first.Attributes = attributes
+	first.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
+	first.BucketCounts = make([]uint64, len(first.BucketCounts))
+	first.Count, first.BucketCounts[0], first.Sum = responses, responses, proto.Float64(.001*float64(responses))
+	h.DataPoints = append(h.DataPoints, first)
 }
 
 // end stops the monitoring of a JVM. The next cycle learns about it.
@@ -316,8 +325,11 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	ct.failed()
 	got := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 3.}, got["java.http_requests"])
-	assert.Equal(t, map[string]any{"5xx": nil}, got["java.http_server_errors"],
-		"an unknown status is not a measured zero")
+	for context, status := range map[string]string{
+		"java.http_server_errors": "5xx",
+	} {
+		assert.Equal(t, map[string]any{status: nil}, got[context], "an unknown status is not a measured zero")
+	}
 	assert.Equal(t, map[string]any{"unclassified": nil}, got[context])
 
 	got = ct.send(testInstance)
@@ -325,6 +337,30 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
 	assert.Equal(t, map[string]any{"unclassified": 0.}, ct.tick()[context])
 	assert.Equal(t, map[string]any{"unclassified": nil}, ct.tick()[context], "nothing arrived in the previous second")
+}
+
+// An application without enough CPU exports late. The charts show the average rate since the
+// last export and not all requests at once.
+func TestLateExport(t *testing.T) {
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.send(testInstance)
+	for range 9 {
+		ct.assertGaps(ct.tick())
+	}
+	for range 5 {
+		ct.failed()
+	}
+	ct.refused(20)
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 2.5}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"5xx": .5}, got["java.http_server_errors"])
+	assert.InDelta(t, (5*20.5+20*1)/25, got["java.http_latency"]["average"], 1e-9)
+	duration := got["java.http_request_duration"]
+	assert.Equal(t, .5, duration["0.025"])
+	assert.Equal(t, 2., duration["0.005"])
+	assert.Equal(t, 0., duration["+Inf"])
+	assertOpenPool(t, got)
 }
 
 // A JVM can end in the second in which its last responses wait for their late chart. The

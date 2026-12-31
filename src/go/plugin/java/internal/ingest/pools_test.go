@@ -72,6 +72,18 @@ func addPool(scope, template *metricsv1.ScopeMetrics, n int) {
 	}
 }
 
+func TestLatePoolMetric(t *testing.T) {
+	s := admittedStore()
+	req := readFixture(t)
+	pools := req.ResourceMetrics[0].ScopeMetrics[1]
+	late := proto.Clone(pools.Metrics[2]).(*metricsv1.Metric)
+	late.GetGauge().DataPoints[0].TimeUnixNano -= uint64(maxDelay)
+	pools.Metrics = append(pools.Metrics, late)
+	_, err := s.Ingest(fixtureInstance, req, observed)
+	require.Error(t, err)
+	assert.Equal(t, "Skipped late data", s.Snapshot(observed, maxAge)[0].Pools)
+}
+
 func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {
 	req := readFixture(t)
 	r := req.ResourceMetrics[0]

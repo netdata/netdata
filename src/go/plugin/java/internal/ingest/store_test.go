@@ -4,6 +4,7 @@ package ingest
 
 import (
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func at(req *collectorv1.ExportMetricsServiceRequest, now time.Time) {
 			for _, p := range m.GetHistogram().GetDataPoints() {
 				p.TimeUnixNano = uint64(now.UnixNano())
 			}
-			for _, p := range m.GetGauge().GetDataPoints() {
+			for _, p := range slices.Concat(m.GetGauge().GetDataPoints(), m.GetSum().GetDataPoints()) {
 				p.TimeUnixNano = uint64(now.UnixNano())
 			}
 		}
@@ -112,7 +113,7 @@ func TestPresence(t *testing.T) {
 		}},
 		"no value": {change: func(s *metricsv1.ScopeMetrics) { s.Metrics[0].GetGauge().DataPoints = nil }},
 		"stale": {change: func(s *metricsv1.ScopeMetrics) {
-			s.Metrics[0].GetGauge().DataPoints[0].TimeUnixNano -= uint64(exportWindow)
+			s.Metrics[0].GetGauge().DataPoints[0].TimeUnixNano -= uint64(maxDelay)
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

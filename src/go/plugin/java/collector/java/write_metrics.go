@@ -141,21 +141,21 @@ func (m *collectorMetrics) writeHTTP(seen *observedJVM, app ingest.Application) 
 	m.observeRequests(seen.labels, interval)
 	m.writeUnclassified(seen, interval)
 
-	var duration *metrix.HistogramPoint
-	if interval != nil && seen.durations {
-		duration = interval.Duration
+	known := interval
+	if !seen.durations {
+		known = nil
 	}
 	seen.durations = seen.durations || app.HasDurations
 	if seen.durations {
-		m.observeLatency(seen.labels, duration)
-		m.observeDuration(seen.labels, duration)
+		m.observeLatency(seen.labels, known)
+		m.observeDuration(seen.labels, known)
 	}
 }
 
 func (m *collectorMetrics) writeUnclassified(seen *observedJVM, interval *ingest.Interval) {
 	responses := math.NaN()
 	if interval != nil {
-		responses = float64(interval.Unclassified)
+		responses = perSecond(interval.Unclassified, interval)
 	}
 	if !seen.unclassified {
 		if interval == nil || interval.Unclassified == 0 {
@@ -202,9 +202,9 @@ func (m *collectorMetrics) writePools(seen *observedJVM, app ingest.Application)
 func (m *collectorMetrics) observeRequests(labels metrix.LabelSet, interval *ingest.Interval) {
 	requests, serverErrors := math.NaN(), math.NaN()
 	if interval != nil {
-		requests = float64(interval.Requests)
+		requests = perSecond(interval.Requests, interval)
 		if interval.Unclassified == 0 {
-			serverErrors = float64(interval.Errors)
+			serverErrors = perSecond(interval.ServerErrors, interval)
 		}
 	}
 	m.http.ObserveFields(map[string]metrix.SampleValue{
@@ -213,8 +213,15 @@ func (m *collectorMetrics) observeRequests(labels metrix.LabelSet, interval *ing
 	}, labels)
 }
 
-func (m *collectorMetrics) observeLatency(labels metrix.LabelSet, h *metrix.HistogramPoint) {
-	average, p95 := latency(h)
+func perSecond(count uint64, interval *ingest.Interval) float64 {
+	return float64(count) / interval.Seconds
+}
+
+func (m *collectorMetrics) observeLatency(labels metrix.LabelSet, interval *ingest.Interval) {
+	average, p95 := math.NaN(), math.NaN()
+	if interval != nil {
+		average, p95 = latency(interval.Duration)
+	}
 	m.latency.ObserveFields(map[string]metrix.SampleValue{
 		"average": 1000 * average,
 		"p95":     1000 * p95,
@@ -254,19 +261,20 @@ func percentile95(h *metrix.HistogramPoint) float64 {
 // observeDuration writes a gap when there is no histogram. Snapshot histograms
 // cannot carry missing values. Use the same fixed field order as HttpViews,
 // converting cumulative buckets to disjoint counts.
-func (m *collectorMetrics) observeDuration(labels metrix.LabelSet, h *metrix.HistogramPoint) {
+func (m *collectorMetrics) observeDuration(labels metrix.LabelSet, interval *ingest.Interval) {
 	values := make([]metrix.SampleValue, m.durationFields)
-	if h == nil {
+	if interval == nil || interval.Duration == nil {
 		for i := range values {
 			values[i] = math.NaN()
 		}
 	} else {
+		h := interval.Duration
 		var previous float64
 		for i, b := range h.Buckets {
-			values[i] = b.CumulativeCount - previous
+			values[i] = (b.CumulativeCount - previous) / interval.Seconds
 			previous = b.CumulativeCount
 		}
-		values[len(values)-1] = h.Count - previous
+		values[len(values)-1] = (h.Count - previous) / interval.Seconds
 	}
 	m.duration.ObservePoint(metrix.MeasureSetPoint{
 		Values: values,
