@@ -138,7 +138,8 @@ cleanup:
 }
 
 // Assign a client to a thread
-static WEBSOCKET_THREAD *websocket_thread_assign_client(WS_CLIENT *wsc) {
+// On success, the websocket thread owns the client and may free it at any time: the caller must not use it again.
+static bool websocket_thread_assign_client(WS_CLIENT *wsc) {
     // Get the thread with the minimum load
     // Note: client count is already atomically incremented inside this function
     WEBSOCKET_THREAD *wth = websocket_thread_get_min_load();
@@ -173,7 +174,7 @@ static WEBSOCKET_THREAD *websocket_thread_assign_client(WS_CLIENT *wsc) {
         goto undo;
     }
 
-    return wth;
+    return true;
 
 undo:
     // Roll back the client count increment since assignment failed
@@ -184,7 +185,7 @@ undo:
         wth->clients_current--;
     spinlock_unlock(&wth->clients_spinlock);
 
-    return NULL;
+    return false;
 }
 
 // Cancel all WebSocket threads
@@ -522,27 +523,13 @@ short int websocket_handle_handshake(struct web_client *w) {
     }
 
     // Assign to a thread
-    WEBSOCKET_THREAD *wth = websocket_thread_assign_client(wsc);
-    if (!wth) {
+    if (!websocket_thread_assign_client(wsc)) {
         websocket_error(wsc, "Failed to assign WebSocket client to a thread");
         websocket_client_free(wsc);
         return HTTP_RESP_WEBSOCKET_HANDSHAKE;
     }
 
-    nd_log(NDLS_DAEMON, NDLP_DEBUG,
-           "WebSocket connection established with %s:%s using protocol: %s (client ID: %u, thread: %zu), "
-           "compression: %s (client context takeover: %s, server context takeover: %s, "
-           "client window bits: %d, server window bits: %d), "
-           "max outbound frame size: %zu bytes",
-           wsc->client_ip, wsc->client_port,
-           WEBSOCKET_PROTOCOL_2str(wsc->protocol),
-           wsc->id, wth->id,
-           wsc->compression.enabled ? "enabled" : "disabled",
-           wsc->compression.client_context_takeover ? "enabled" : "disabled",
-           wsc->compression.server_context_takeover ? "enabled" : "disabled",
-           wsc->compression.client_max_window_bits,
-           wsc->compression.server_max_window_bits,
-           wsc->max_outbound_frame_size);
+    // The websocket thread owns wsc now: do not use it below this point.
 
     // Important: This code doesn't actually get sent to the client since we've already
     // taken over the socket. It's just used by the caller to identify what happened.
