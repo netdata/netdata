@@ -692,6 +692,12 @@ filter_recipient_by_criticality() {
 # -----------------------------------------------------------------------------
 # check the configured targets
 
+# succeeds when at least one of the given recipient lists is not empty
+has_recipients() {
+  local IFS=
+  [ -n "${*}" ]
+}
+
 # check email
 if [ "${SEND_EMAIL}" = "AUTO" ]; then
   if command -v curl >/dev/null 2>&1; then
@@ -767,19 +773,19 @@ fi
 { [ -z "${GOTIFY_APP_TOKEN}" ] || [ -z "${GOTIFY_APP_URL}" ]; } && SEND_GOTIFY="NO"
 
 # check ntfy
-[ -z "${DEFAULT_RECIPIENT_NTFY}" ] && SEND_NTFY="NO"
+has_recipients "${DEFAULT_RECIPIENT_NTFY}" "${role_recipients_ntfy[@]}" || SEND_NTFY="NO"
 
 # check msteams
 [ -z "${MSTEAMS_WEBHOOK_URL}" ] && SEND_MSTEAMS="NO"
 
 # check pd
-[ -z "${DEFAULT_RECIPIENT_PD}" ] && SEND_PD="NO"
+has_recipients "${DEFAULT_RECIPIENT_PD}" "${role_recipients_pd[@]}" || SEND_PD="NO"
 
 # check prowl
-[ -z "${DEFAULT_RECIPIENT_PROWL}" ] && SEND_PROWL="NO"
+has_recipients "${DEFAULT_RECIPIENT_PROWL}" "${role_recipients_prowl[@]}" || SEND_PROWL="NO"
 
 # check custom
-[ -z "${DEFAULT_RECIPIENT_CUSTOM}" ] && SEND_CUSTOM="NO"
+has_recipients "${DEFAULT_RECIPIENT_CUSTOM}" "${role_recipients_custom[@]}" || SEND_CUSTOM="NO"
 
 # check ilert
 [ -z "${ILERT_ALERT_SOURCE_URL}" ] && SEND_ILERT="NO"
@@ -936,7 +942,9 @@ for method_name in ${method_names}; do
 
     a="${!role_recipients}"
     [ -z "${a}" ] && a="${!default_recipient_var}"
-    for r in ${a//,/ }; do
+    # the recipients of ntfy are URLs, so a comma may be part of them
+    [ "${method_name}" = "ntfy" ] || a="${a//,/ }"
+    for r in ${a}; do
       [ "${r}" != "disabled" ] && filter_recipient_by_criticality ${method_name} "${r}" && arr_var[${r/|*/}]="1"
     done
   done
@@ -3796,7 +3804,7 @@ SENT_GOTIFY=$?
 
 # -----------------------------------------------------------------------------
 # send messages to ntfy
-send_ntfy "${DEFAULT_RECIPIENT_NTFY}"
+send_ntfy "${to_ntfy}"
 SENT_NTFY=$?
 
 # -----------------------------------------------------------------------------

@@ -40,6 +40,11 @@ kickstart_path_unit_test() {
   /bin/sh "$(dirname "$0")/kickstart-path-sanitizer-test.sh"
 }
 
+alarm_notify_recipients_test() {
+  echo "Running alarm-notify recipients tests"
+  bash "$(dirname "$0")/alarm-notify-recipients-test.sh"
+}
+
 spawn_server_unit_tests() {
   # Shared with the macOS CI job, which builds netdata and then runs only this suite.
   bash "$(dirname "$0")/spawn-server-tests.sh"
@@ -92,6 +97,8 @@ system_info_unit_test || exit 1
 system_info_windows_unit_test || exit 1
 
 kickstart_path_unit_test || exit 1
+
+alarm_notify_recipients_test || exit 1
 
 spawn_server_unit_tests || exit 1
 
