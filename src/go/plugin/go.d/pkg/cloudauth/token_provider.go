@@ -97,7 +97,7 @@ func (p *TokenProvider) Token(ctx context.Context) (string, time.Time, error) {
 		p.refresh = refresh
 		p.mu.Unlock()
 
-		token, err := p.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: p.scopes})
+		token, err := p.fetchToken(ctx, refresh)
 
 		p.mu.Lock()
 		switch {
@@ -123,4 +123,22 @@ func (p *TokenProvider) Token(ctx context.Context) (string, time.Time, error) {
 		p.mu.Unlock()
 		return refresh.token, refresh.expiry, refresh.err
 	}
+}
+
+func (p *TokenProvider) fetchToken(ctx context.Context, refresh *tokenRefresh) (azcore.AccessToken, error) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		// Release waiters and clear the in-flight refresh if GetToken panics.
+		p.mu.Lock()
+		refresh.err = errors.New("token refresh panicked")
+		p.refresh = nil
+		close(refresh.done)
+		p.mu.Unlock()
+	}()
+	token, err := p.cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: p.scopes})
+	completed = true
+	return token, err
 }
