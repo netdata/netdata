@@ -20,9 +20,9 @@ A job accepts no data and loads no agent until you change that in the Netdata UI
 in java/java.conf or, for all applications, in java/sd/jvm.conf.
 
 java.plugin [OPTION]
-      --status    List the running applications that have the agent of Netdata.
-                  It stays until they restart. If they have the launch option
-                  of Netdata, remove it before.
+      --status    List the running applications that have or may have the agent
+                  of Netdata. It stays until they restart. If they have the
+                  launch option of Netdata, remove it before.
   -v, --version   Show the Netdata version
   -h, --help      Show this help`
 
