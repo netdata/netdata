@@ -36,6 +36,27 @@ func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, sta
 	return rows.Err()
 }
 
+// forEachResult runs a batch and calls the function of each result for its rows. The batch can leave out the last ones.
+func forEachResult(ctx context.Context, db Queryer, statement string, scans ...func(*sql.Rows) error) error {
+	rows, err := db.QueryContext(ctx, statement)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for i, scan := range scans {
+		if i > 0 && !rows.NextResultSet() {
+			break
+		}
+		for rows.Next() {
+			if err := scan(rows); err != nil {
+				return err
+			}
+		}
+	}
+	return rows.Err()
+}
+
 // lowerColumnNames returns the names of the columns of a result, in lower case.
 func lowerColumnNames(rows *sql.Rows) (map[string]bool, error) {
 	columns, err := rows.Columns()

@@ -37,21 +37,6 @@ SELECT
 FROM sys.dm_exec_sessions;
 `
 
-// queryActiveSessions returns the waits of every session that runs a request, with an empty wait type
-// for a task that does not wait. The rows of workers come from parallel queries, whose request shows
-// only the wait of the coordinator. They include workers of system sessions, which have no user row.
-const queryActiveSessions = `
-SELECT r.session_id, CAST(1 AS bit) AS is_user, COALESCE(r.wait_type, N'') AS wait_type
-FROM sys.dm_exec_requests AS r
-INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
-WHERE s.is_user_process = 1 AND r.session_id <> @@SPID
-UNION
-SELECT t.session_id, CAST(0 AS bit), CASE WHEN w.state = N'SUSPENDED' THEN w.last_wait_type ELSE N'' END
-FROM sys.dm_os_tasks AS t
-INNER HASH JOIN sys.dm_os_workers AS w ON w.worker_address = t.worker_address
-WHERE t.exec_context_id > 0;
-`
-
 // querySchedulers leaves out the hidden schedulers, which run internal work, and the one that is
 // reserved for the dedicated administrator connection.
 const querySchedulers = "SELECT i.process_user_time_ms, i.process_kernel_time_ms, " + schedulerColumns
@@ -149,25 +134,29 @@ SELECT database_id, name, state, is_read_only
 FROM sys.databases WITH (READPAST);
 `
 
-// queryDatabaseIO reads the counters of the user databases and tempdb since the start of the server.
-// Without the hint, SQL Server can read every row of sys.master_files again for each file, which takes
-// more than a second with 100 databases.
+// queryDatabaseFiles and queryDatabaseIO read the files of the user databases and tempdb, and their counters since the
+// start of the server. They are joined in Go: in SQL, a hash join would need a memory grant, and without the hash join
+// SQL Server can read every row of sys.master_files again for each file, which takes more than a second with 100
+// databases.
+const queryDatabaseFiles = `
+SELECT database_id, file_id, file_guid, type
+FROM sys.master_files
+WHERE database_id > 4 OR database_id = 2; -- user databases and tempdb
+`
+
 const queryDatabaseIO = `
 SELECT
-  io.database_id,
-  DB_NAME(io.database_id) AS database_name,
-  io.sample_ms,
-  io.file_id,
-  f.file_guid,
-  io.file_handle,
-  f.type,
-  io.num_of_reads,
-  io.io_stall_read_ms,
-  io.num_of_writes,
-  io.io_stall_write_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS io
-INNER HASH JOIN sys.master_files AS f ON f.database_id = io.database_id AND f.file_id = io.file_id
-WHERE io.database_id > 4 OR io.database_id = 2; -- user databases and tempdb
+  database_id,
+  DB_NAME(database_id) AS database_name,
+  sample_ms,
+  file_id,
+  file_handle,
+  num_of_reads,
+  io_stall_read_ms,
+  num_of_writes,
+  io_stall_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL)
+WHERE database_id > 4 OR database_id = 2; -- user databases and tempdb
 `
 
 const queryLocksByResource = `
@@ -223,8 +212,7 @@ WHERE ws.[waiting_tasks_count] > 0
     'WAITFOR', 'WAITFOR_TASKSHUTDOWN', 'XE_BUFFERMGR_ALLPROCESSED_EVENT',
     'XE_DISPATCHER_JOIN', 'XE_DISPATCHER_WAIT', 'XE_LIVE_TARGET_TVF',
     'XE_TIMER_EVENT'
-  )
-ORDER BY ws.[wait_time_ms] DESC;
+  );
 `
 
 // Match the name under SQL Server's collation, the database incarnation and the last
@@ -339,8 +327,7 @@ SELECT
   CONVERT(varchar(36), job_id) AS job_id,
   name,
   enabled
-FROM msdb.dbo.sysjobs
-ORDER BY name, job_id;
+FROM msdb.dbo.sysjobs;
 `
 
 // The history queries return the latest finished execution of each job and whether one of its

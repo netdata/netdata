@@ -125,11 +125,10 @@ modules:
               types, get no update, so the Netdata Agent can draw a line across a single missed reading.
               A measured zero remains zero.
             - When SQL Server has no free memory for queries, a query that sorts, groups or uses a hash join waits. Of
-              the collector, these are the queries for blocked processes, active sessions, open transactions, database
-              I/O, waits, SQL Server Agent jobs, current locks, backups, replication and availability groups. Their
-              charts can stay empty until memory is free again, those of backups for up to an hour longer. The others
-              keep updating, such as `mssql.memory_pending_grants`, whose alert reports when queries have waited without
-              a break for 5 minutes. Functions can time out meanwhile.
+              the collector, these are the queries for current locks, backups, the last executions of SQL Server Agent
+              jobs, replication and availability groups. Their charts can stay empty until memory is free again, those of
+              backups for up to an hour longer. The others keep updating, such as `mssql.memory_pending_grants`, whose
+              alert reports when queries have waited without a break for 5 minutes. Functions can time out meanwhile.
             - Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
               or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
               After a timeout, the collector skips this query for one minute and retries on the next poll.

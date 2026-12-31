@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/waitcategory"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -57,7 +60,41 @@ func TestIntegration_ReservedCounterInstances(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.True(t, databases)
-	assert.ElementsMatch(t, []string{"User Errors", "Info Errors", "DB Offline Errors", "Kill Connection Errors"}, errorKinds)
+	assert.ElementsMatch(
+		t,
+		[]string{"User Errors", "Info Errors", "DB Offline Errors", "Kill Connection Errors"},
+		errorKinds,
+	)
+}
+
+// A server that is short of memory for queries lets every query wait that needs a memory grant. The core metrics must
+// not wait with them.
+func TestIntegration_CoreQueriesNeedNoMemoryGrant(t *testing.T) {
+	conn, err := openAdmin(t).Conn(t.Context())
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(t.Context(), "SET SHOWPLAN_XML ON")
+	require.NoError(t, err)
+	grant := regexp.MustCompile(`SerialRequiredMemory="([0-9]+)"`)
+	needsGrant := func(query string) bool {
+		rows, err := conn.QueryContext(t.Context(), query)
+		require.NoError(t, err)
+		defer rows.Close()
+		require.True(t, rows.Next(), query)
+		var plan string
+		require.NoError(t, rows.Scan(&plan))
+		require.Contains(t, plan, "ShowPlanXML")
+		return slices.ContainsFunc(grant.FindAllStringSubmatch(plan, -1), func(m []string) bool { return m[1] != "0" })
+	}
+
+	for _, query := range []string{
+		querySessions, queryDatabaseStatus, queryPerformanceCounters, queryDatabaseSize, queryProcessMemory, queryOSMemory,
+		querySchedulers, queryTempdbSpace, mssqlfunc.QuerySessionActivity, mssqlfunc.QueryOldestTransaction,
+		queryDatabaseFiles, queryDatabaseIO, queryWaitStats, queryJobAccess, queryJobs,
+	} {
+		assert.False(t, needsGrant(query), query)
+	}
+	assert.True(t, needsGrant(queryLocksByResource), "the test does not see memory grants")
 }
 
 func TestIntegration_FullCollection(t *testing.T) {

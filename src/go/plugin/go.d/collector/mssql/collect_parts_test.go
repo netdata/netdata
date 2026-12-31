@@ -81,29 +81,23 @@ func partFixtures() map[string]partFixture {
 			chart:  "tempdb_space",
 			gap:    true,
 		},
-		"blocked processes": {
-			first:  mssqlfunc.QueryBlockedSessions,
-			expect: answer(mssqlfunc.QueryBlockedSessions, blockedRows),
+		"session activity": {
+			first:  mssqlfunc.QuerySessionActivity,
+			expect: func(m sqlmock.Sqlmock) { expectSessionActivity(m, sessionActivityRows().request(51, "")) },
 			chart:  "longest_block_duration",
-			gap:    true,
-		},
-		"active sessions": {
-			first:  queryActiveSessions,
-			expect: answer(queryActiveSessions, activeSessionRows),
-			chart:  "active_sessions",
 			gap:    true,
 		},
 		"oldest transaction": {
 			first:  mssqlfunc.QueryOldestTransaction,
-			expect: answer(mssqlfunc.QueryOldestTransaction, oldestTransactionRows),
+			expect: func(m sqlmock.Sqlmock) { expectOldestTransaction(m, 725) },
 			chart:  "oldest_transaction_age",
 			gap:    true,
 		},
 		"database IO": {
-			first: queryDatabaseIO,
-			expect: answer(queryDatabaseIO, func() *sqlmock.Rows {
-				return appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12)
-			}),
+			first: queryDatabaseFiles,
+			expect: func(m sqlmock.Sqlmock) {
+				expectDatabaseIO(m, appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12))
+			},
 			chart: "database_io_stall_AppDB",
 		},
 		"wait stats": {
@@ -236,7 +230,12 @@ func TestCollector_FailedPart(t *testing.T) {
 								assert.NotContains(t, charts[p.chart], "= \n", name)
 							case p.gap:
 								require.Contains(t, charts, p.chart, name)
-								assert.Equal(t, strings.Count(charts[p.chart], "SET "), strings.Count(charts[p.chart], "= \n"), name)
+								assert.Equal(
+									t,
+									strings.Count(charts[p.chart], "SET "),
+									strings.Count(charts[p.chart], "= \n"),
+									name,
+								)
 							default:
 								assert.NotContains(t, charts, p.chart, name)
 							}
@@ -249,7 +248,12 @@ func TestCollector_FailedPart(t *testing.T) {
 					if test.connLost {
 						cycle(names[:i], failed.name)
 						skipped := strings.Join(names[i+1:], ", ")
-						assert.Equal(t, skipped != "", strings.Contains(log.String(), "not read: "+skipped), log.String())
+						assert.Equal(
+							t,
+							skipped != "",
+							strings.Contains(log.String(), "not read: "+skipped),
+							log.String(),
+						)
 					}
 					for range 2 {
 						cycle(names, failed.name)
@@ -309,31 +313,51 @@ func TestCollector_DatabasesOfAnotherServer(t *testing.T) {
 // Half of a result must not look like a complete one.
 func TestCollector_InterruptedResults(t *testing.T) {
 	interrupted := errors.New("connection reset")
-	tests := map[string]struct {
-		query string
-		rows  *sqlmock.Rows
-	}{
-		"database status": {queryDatabaseStatus, databaseStatusRows().AddRow(5, "AppDB", 0, false).AddRow(6, "Other", 0, false)},
-		"database size": {queryDatabaseSize, sqlmock.NewRows([]string{"database", "size"}).
-			AddRow("AppDB", 9000).AddRow("Other", 1)},
-		"database IO": {queryDatabaseIO, appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12)},
-		"wait stats": {queryWaitStats, sqlmock.NewRows([]string{"type", "total", "resource", "signal", "max", "tasks"}).
-			AddRow("PAGEIOLATCH_SH", 700, 600, 100, 14, 500).AddRow("LCK_M_X", 1, 1, 1, 1, 1)},
-		"availability groups": {queryAGHealth, agHealthRows().AddRow("TestAG", 2, 1, -1).AddRow("Other", 2, 1, -1)},
+	// Every result loses the connection at its second row.
+	tests := map[string]func(sqlmock.Sqlmock){
+		"database status": func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().
+				AddRow(5, "AppDB", 0, false).AddRow(6, "Other", 0, false).RowError(1, interrupted))
+		},
+		"database size": func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(queryDatabaseSize).WillReturnRows(sqlmock.NewRows([]string{"database", "size"}).
+				AddRow("AppDB", 9000).AddRow("Other", 1).RowError(1, interrupted))
+		},
+		"database IO": func(m sqlmock.Sqlmock) {
+			rows := appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12)
+			rows.io.RowError(1, interrupted)
+			expectDatabaseIO(m, rows)
+		},
+		"session activity": func(m sqlmock.Sqlmock) {
+			rows := sessionActivityRows().blocked(51, 52, 1000, "LCK_M_S").worker(51, 0, "").worker(51, 0, "")
+			rows.workers.RowError(1, interrupted)
+			expectSessionActivity(m, rows)
+		},
+		"wait stats": func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(queryWaitStats).WillReturnRows(
+				sqlmock.NewRows([]string{"type", "total", "resource", "signal", "max", "tasks"}).
+					AddRow("PAGEIOLATCH_SH", 700, 600, 100, 14, 500).
+					AddRow("LCK_M_X", 1, 1, 1, 1, 1).RowError(1, interrupted))
+		},
+		"availability groups": func(m sqlmock.Sqlmock) {
+			m.ExpectQuery(queryAGHealth).WillReturnRows(agHealthRows().
+				AddRow("TestAG", 2, 1, -1).AddRow("Other", 2, 1, -1).RowError(1, interrupted))
+		},
 	}
-	for name, test := range tests {
+	for name, interrupt := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, m := mockCollector(t)
 			onlyParts(t, c, name)
 			c.userDatabases = map[string]bool{"Known": true}
 			c.serverStart = serverStart
 			expectSessions(m, agReplica)
-			m.ExpectQuery(test.query).WillReturnRows(test.rows.RowError(1, interrupted))
+			interrupt(m)
 
 			require.NoError(t, collectCycle(t, c, t.Context()))
 
 			for _, metric := range []string{
 				"database_state", "database_data_file_size", "database_io_stall_read", "wait_total_ms", "ag_sync_health_status",
+				"blocked", "active_sessions",
 			} {
 				_, ok := c.MetricStore().Read().MetricMeta(metric)
 				assert.False(t, ok, metric)

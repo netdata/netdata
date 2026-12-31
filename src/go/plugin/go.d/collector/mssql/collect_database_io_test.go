@@ -18,12 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func expectIOCycle(m sqlmock.Sqlmock, rows *sqlmock.Rows) { expectIOCycleOn(m, rows, standalone) }
+func expectIOCycle(m sqlmock.Sqlmock, rows *ioRows) { expectIOCycleOn(m, rows, standalone) }
 
-func expectIOCycleOn(m sqlmock.Sqlmock, rows *sqlmock.Rows, server sqlServer) {
+func expectIOCycleOn(m sqlmock.Sqlmock, rows *ioRows, server sqlServer) {
 	expectInstance(m, server)
 	expectDatabases(m)
-	m.ExpectQuery(queryDatabaseIO).WillReturnRows(rows)
+	expectDatabaseIO(m, rows)
 	expectWaits(m)
 	expectOptional(m)
 	expectJobInventory(m).WillReturnRows(jobRows())
@@ -32,15 +32,18 @@ func expectIOCycleOn(m sqlmock.Sqlmock, rows *sqlmock.Rows, server sqlServer) {
 }
 
 func TestCollector_DatabaseIOIntervals(t *testing.T) {
-	file := func(id int, guid, handle string, reads, stall int) *sqlmock.Rows {
+	file := func(id int, guid, handle string, reads, stall int64) *ioRows {
 		return databaseIORows().AddRow(id, "AppDB", 11000, 1, guid, handle, 0, reads, stall, 0, 0)
 	}
+	newer := file(5, "a", "h", 104, 1050)
+	newer.io.AddRow(5, "AppDB", 11000, 2, "k", 999, 9999, 0, 0)
 	for name, test := range map[string]struct {
-		second        *sqlmock.Rows
+		second        *ioRows
 		rate, latency float64
 		gap, idle     bool
 	}{
 		"some reads":        {second: file(5, "a", "h", 104, 1050), rate: 0.4, latency: 12.5},
+		"file not listed":   {second: newer, rate: 0.4, latency: 12.5},
 		"fast reads":        {second: file(5, "a", "h", 110, 1000), rate: 1},
 		"idle":              {second: file(5, "a", "h", 100, 1000), idle: true},
 		"database replaced": {second: file(6, "a", "h", 101, 10000), gap: true},
@@ -92,7 +95,7 @@ func TestCollector_DatabaseIOAfterFailures(t *testing.T) {
 	for name, fail := range map[string]func(sqlmock.Sqlmock){
 		"query": func(m sqlmock.Sqlmock) {
 			expectSessions(m, standalone)
-			m.ExpectQuery(queryDatabaseIO).WillReturnError(denied)
+			m.ExpectQuery(queryDatabaseFiles).WillReturnError(denied)
 		},
 		"cycle": func(m sqlmock.Sqlmock) { m.ExpectQuery(querySessions).WillReturnError(denied) },
 	} {
@@ -100,9 +103,9 @@ func TestCollector_DatabaseIOAfterFailures(t *testing.T) {
 			t.Run(name+" "+strconv.Itoa(failures), func(t *testing.T) {
 				c, m := mockCollector(t)
 				onlyParts(t, c, "database IO")
-				read := func(ms, reads, stallMS int64) {
+				read := func(ms int, reads, stallMS int64) {
 					expectSessions(m, standalone)
-					m.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(ms, reads, stallMS, 0, 0, 0, 0, 0, 0))
+					expectDatabaseIO(m, appIORows(ms, reads, stallMS, 0, 0, 0, 0, 0, 0))
 					require.NoError(t, collectCycle(t, c, t.Context()))
 				}
 				read(1000, 100, 1000)
@@ -110,7 +113,7 @@ func TestCollector_DatabaseIOAfterFailures(t *testing.T) {
 					fail(m)
 					_ = collectCycle(t, c, t.Context())
 				}
-				sampleMS := 11000 + int64(failures)*10000
+				sampleMS := 11000 + failures*10000
 				read(sampleMS, 160, 1300)
 				rate, latency := dataRead(t, c)
 				if failures < 3 {
@@ -137,7 +140,7 @@ func TestCollector_DatabaseIOGaps(t *testing.T) {
 		if i == 4 {
 			server.started = server.started.Add(time.Minute)
 		}
-		expectIOCycleOn(m, appIORows(1000+int64(i)*10000, reads, 10*reads, 0, 0, 0, 0, 0, 0), server)
+		expectIOCycleOn(m, appIORows(1000+i*10000, reads, 10*reads, 0, 0, 0, 0, 0, 0), server)
 		plan := collecttest.CollectPlan(t, c, engine)
 		seen := false
 		for _, action := range plan.Actions {
@@ -158,8 +161,8 @@ func TestCollector_DatabaseIOGaps(t *testing.T) {
 
 func TestCollector_DatabaseIOFileChanges(t *testing.T) {
 	c, m := mockCollector(t)
-	for i := range 4 {
-		ms := 1000 + i*10000
+	for i := range int64(4) {
+		ms := int(1000 + i*10000)
 		files := databaseIORows().AddRow(5, "AppDB", ms, 1, "a", "h", 0, 100+i*250, 1000+i*2500, 0, 0)
 		if i < 3 {
 			files.AddRow(5, "AppDB", ms, 2, "b", "k", 0, 100+i*50, 1000+i*500, 0, 0)

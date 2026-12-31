@@ -61,7 +61,7 @@ func TestCollector_Collect(t *testing.T) {
 		"tasks_waiting":      {6, 11, 4},
 		"worker_threads":     {95, 100.0 * 95 / 576},
 		"tempdb_space":       {8192, 16384, 24576, 32768, 40960},
-		"blocked":            {4},
+		"blocked":            {2},
 		"longest_block":      {62.5},
 		"oldest_transaction": {725},
 		"process_memory":     {352, 440, 80},
@@ -236,12 +236,10 @@ func TestCollector_ConnectionClosedBetweenCycles(t *testing.T) {
 
 func TestCollector_AgesAreNotNegative(t *testing.T) {
 	c, m := mockCollector(t)
-	m.ExpectQuery(mssqlfunc.QueryBlockedSessions).
-		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(1, -3))
-	m.ExpectQuery(mssqlfunc.QueryOldestTransaction).
-		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(-1))
+	expectSessionActivity(m, sessionActivityRows().blocked(51, 52, -3, "LCK_M_S"))
+	expectOldestTransaction(m, -1)
 
-	require.NoError(t, runParts(t, c, "blocked processes", "oldest transaction"))
+	require.NoError(t, runParts(t, c, "session activity", "oldest transaction"))
 
 	for _, name := range []string{"longest_block", "oldest_transaction"} {
 		point, ok := c.MetricStore().Read(metrix.ReadRaw()).MeasureSet(name, nil)
