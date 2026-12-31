@@ -668,33 +668,37 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                 }
 
                 worker_is_busy(WORKER_HEALTH_JOB_ALARM_LOG_ENTRY);
-                int delay;
+                int delay = 0;
 
-                // apply trigger hysteresis
+                // apply trigger hysteresis only for transitions entering or leaving
+                // a raised state (skip internal/startup transitions such as
+                // UNINITIALIZED -> CLEAR/UNDEFINED and UNDEFINED -> CLEAR)
+                if (status >= RRDCALC_STATUS_CLEAR &&
+                    (status > RRDCALC_STATUS_CLEAR || rc->status > RRDCALC_STATUS_CLEAR)) {
+                    if (now > rc->delay_up_to_timestamp) {
+                        rc->delay_up_current = rc->config.delay_up_duration;
+                        rc->delay_down_current = rc->config.delay_down_duration;
+                        rc->delay_last = 0;
+                        rc->delay_up_to_timestamp = 0;
+                    } else {
+                        rc->delay_up_current = health_delay_apply_multiplier(
+                            rc->delay_up_current, rc->config.delay_multiplier, rc->config.delay_max_duration);
+                        rc->delay_down_current = health_delay_apply_multiplier(
+                            rc->delay_down_current, rc->config.delay_multiplier, rc->config.delay_max_duration);
+                    }
 
-                if (now > rc->delay_up_to_timestamp) {
-                    rc->delay_up_current = rc->config.delay_up_duration;
-                    rc->delay_down_current = rc->config.delay_down_duration;
-                    rc->delay_last = 0;
-                    rc->delay_up_to_timestamp = 0;
-                } else {
-                    rc->delay_up_current = health_delay_apply_multiplier(
-                        rc->delay_up_current, rc->config.delay_multiplier, rc->config.delay_max_duration);
-                    rc->delay_down_current = health_delay_apply_multiplier(
-                        rc->delay_down_current, rc->config.delay_multiplier, rc->config.delay_max_duration);
+                    if (status > rc->status)
+                        delay = rc->delay_up_current;
+                    else
+                        delay = rc->delay_down_current;
+
+                    // COMMENTED: because we do need to send raising alarms
+                    // if (now + delay < rc->delay_up_to_timestamp)
+                    //      delay = (int)(rc->delay_up_to_timestamp - now);
+
+                    rc->delay_last = delay;
+                    rc->delay_up_to_timestamp = nd_time_t_add_saturating(now, delay);
                 }
-
-                if (status > rc->status)
-                    delay = rc->delay_up_current;
-                else
-                    delay = rc->delay_down_current;
-
-                // COMMENTED: because we do need to send raising alarms
-                // if (now + delay < rc->delay_up_to_timestamp)
-                //      delay = (int)(rc->delay_up_to_timestamp - now);
-
-                rc->delay_last = delay;
-                rc->delay_up_to_timestamp = nd_time_t_add_saturating(now, delay);
 
                 transition_ae = health_create_alarm_entry(
                     host,
@@ -705,7 +709,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                     rc->value,
                     rc->status,
                     status,
-                    rc->delay_last,
+                    delay,
                     (
                         ((rc->config.alert_action_options & ALERT_ACTION_OPTION_NO_CLEAR_NOTIFICATION) ? HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION : 0) |
                         ((rc->run_flags & RRDCALC_FLAG_SILENCED) ? HEALTH_ENTRY_FLAG_SILENCED : 0) |
