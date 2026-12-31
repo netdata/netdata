@@ -328,9 +328,10 @@ processes or loading agents. The chart of JVMs by monitoring state and the Funct
 
 The [log](host/report.go) has one line for each JVM of a job that got the agent or cannot have it. It tells whether
 Netdata has loaded the agent or the application already had it. Nobody looks at the table after a restart, so a warning
-tells when a JVM without the agent follows one that had it, and a line tells when the job of such a JVM changes to
-`load: never`. A job gets at most 20 lines and 20 warnings in an hour. On hosts with systemd-journald, the log of
-Netdata is in a namespace of its own:
+tells when a JVM without the agent follows one that had it. When other instances still have the agent, that must be
+within 10 minutes, because a later one is new. A line also tells when the job of such a JVM changes to `load: never`. A
+job gets at most 20 lines and 20 warnings in an hour. On hosts with systemd-journald, the log of Netdata is in a
+namespace of its own:
 
 ```bash
 sudo journalctl --namespace=netdata --grep="monitoring has ended"

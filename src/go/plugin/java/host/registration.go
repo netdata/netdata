@@ -62,12 +62,21 @@ type Registration struct {
 	charts map[string][]string
 	// reported has the last status of each JVM that is in the log.
 	reported map[procfs.ID]string
-	// lost has the start times of the JVMs with the agent that have exited and have no
-	// successor yet.
-	lost []uint64
+	// lost has the JVMs with the agent that have exited and have no successor yet.
+	lost []lostJVM
 	// ended names the JVMs whose admission has ended since the last Collect.
 	ended []string
 }
+
+type lostJVM struct {
+	start uint64
+	// noticed is when the list has missed it first.
+	noticed time.Time
+}
+
+// replacementTime is how long a restart of one instance can take while others run. After
+// that, the instance was removed. It is the time that the discovery waits, too.
+const replacementTime = 10 * time.Minute
 
 func newRegistration(h *Host, app jvm.Application, load Load) *Registration {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -99,7 +108,8 @@ func (h *Host) Register(app jvm.Application, load Load) (*Registration, error) {
 	reg := newRegistration(h, app, load)
 	h.mu.Lock()
 	taken := h.registrations[app] != nil
-	ends := !taken && !load.collects() && h.monitored[app]
+	ends := !taken && !load.collects() && h.monitored[app] &&
+		slices.ContainsFunc(h.replicas[app], func(t *target) bool { return t.agent.Running })
 	if !taken {
 		h.registrations[app] = reg
 		delete(h.failures, app)
@@ -252,10 +262,19 @@ func (reg *Registration) Withdraw() {
 	}
 }
 
+// forgetRemoved drops the instances that nobody has replaced. When no other one has the
+// agent, the application is just not running, however long. The caller holds mu.
+func (reg *Registration) forgetRemoved(now time.Time) {
+	if !slices.Contains(slices.Collect(maps.Values(reg.reported)), protocol.Attached) {
+		return
+	}
+	reg.lost = slices.DeleteFunc(reg.lost, func(lost lostJVM) bool { return now.Sub(lost.noticed) > replacementTime })
+}
+
 // succeeds reports whether a JVM continues for one that had the agent and has exited.
 // It returns true once for each of those. The caller holds mu.
 func (reg *Registration) succeeds(start uint64) bool {
-	i := slices.IndexFunc(reg.lost, func(lost uint64) bool { return lost < start })
+	i := slices.IndexFunc(reg.lost, func(lost lostJVM) bool { return lost.start < start })
 	if i < 0 {
 		return false
 	}

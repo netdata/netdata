@@ -342,6 +342,54 @@ func TestLogOfOneInstanceWithoutTheAgent(t *testing.T) {
 	require.Equal(t, 1, log.count("process 8388610: monitoring has ended"), "%s", log)
 }
 
+// An instance can be gone for good. A new one that comes much later is no restart of it.
+func TestLogAfterTheRemovalOfAnInstance(t *testing.T) {
+	const ended = "monitoring has ended"
+	for name, test := range map[string]struct {
+		// both is set when no instance with the agent is left.
+		both bool
+		// later is when the next instance starts.
+		later time.Duration
+		want  int
+	}{
+		"replaced":                 {later: time.Minute, want: 1},
+		"another one much later":   {later: replacementTime + time.Minute},
+		"started again much later": {both: true, later: replacementTime + time.Minute, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			now := time.Now()
+			h.sys.Now = func() time.Time { return now }
+			second := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+			f.Proc.Add(second)
+			f.Proc.StartAgent(f.JVM.PID)
+			f.Proc.StartAgent(second.PID)
+			enroll(h, checkout, LoadStartup)
+			h.refresh(t.Context())
+			f.Proc.Remove(second.PID)
+			if test.both {
+				f.Proc.Remove(f.JVM.PID)
+			}
+			h.refresh(t.Context())
+			now = now.Add(test.later)
+			h.refresh(t.Context())
+
+			next := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.JAR)
+			next.StartTime++
+			f.Proc.Add(next)
+			f.Proc.StartThread(next.PID, "netdata-stack")
+			f.Proc.SetAge(time.Second)
+			h.refresh(t.Context()) // It is too young for the log.
+			now = now.Add(time.Minute)
+			f.Proc.SetAge(time.Minute)
+			h.refresh(t.Context())
+			require.Equal(t, test.want, log.count(ended), "%s", log)
+			require.Equal(t, 1, log.count(protocol.RefusalDetail("STACK")), "%s", log)
+		})
+	}
+}
+
 func runChecks(t *testing.T, h *Host) {
 	t.Helper()
 	for next := h.dispatch(); next != nil; next = h.dispatch() {
@@ -401,6 +449,14 @@ func TestLogOfAJobThatChangesToNever(t *testing.T) {
 	require.Equal(t, 1, log.count(ended), "%s", log)
 	reg = change(reg, LoadNever)
 	require.Equal(t, 1, log.count(ended), "%s", log)
+
+	reg = change(reg, LoadStartup)
+	reg.Withdraw()
+	f.Proc.Remove(f.JVM.PID)
+	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR))
+	h.refresh(t.Context())
+	reg = change(nil, LoadNever)
+	require.Equal(t, 1, log.count(ended), "no process has the agent any more: %s", log)
 	reg.Withdraw()
 }
 

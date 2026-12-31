@@ -117,15 +117,20 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 		targets = append(targets, t)
 	}
 	labelJVMs(targets, known)
+	now := h.sys.Now()
 	for _, reg := range h.registrations {
 		// After a failed list, the targets still contain JVMs that have exited.
 		maps.DeleteFunc(reg.reported, func(id procfs.ID, status string) bool {
 			exited := h.targets[id] == nil
 			if exited && status == protocol.Attached {
-				reg.lost = append(reg.lost, id.StartTime)
+				reg.lost = append(reg.lost, lostJVM{
+					start:   id.StartTime,
+					noticed: now,
+				})
 			}
 			return exited
 		})
+		reg.forgetRemoved(now)
 	}
 	h.listErr = nil
 	h.full = len(marked) >= maxProducers
