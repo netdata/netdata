@@ -2440,27 +2440,31 @@ static void cleanup_test_walker_thread(void *arg __maybe_unused) {
     dictionary_walkthrough_read(localhost->rrdcalc_root_index, cleanup_test_walker_cb, NULL);
 }
 
-// needs at least one alert on localhost
+static void cleanup_test_walker_stop(ND_THREAD *thread) {
+    __atomic_store_n(&cleanup_test_walker.release, true, __ATOMIC_RELEASE);
+    if(thread)
+        nd_thread_join(thread);
+}
+
+// needs at least one alert on localhost; returns NULL when the walk did not start
 static ND_THREAD *cleanup_test_walker_start(void) {
     memset(&cleanup_test_walker, 0, sizeof(cleanup_test_walker));
 
     ND_THREAD *thread = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, cleanup_test_walker_thread, NULL);
     usec_t started = now_monotonic_usec();
-    while(thread && !__atomic_load_n(&cleanup_test_walker.inside, __ATOMIC_ACQUIRE) &&
-          now_monotonic_usec() - started < 5 * USEC_PER_SEC)
+    while(thread && !__atomic_load_n(&cleanup_test_walker.inside, __ATOMIC_ACQUIRE)) {
+        if(now_monotonic_usec() - started > 5 * USEC_PER_SEC) {
+            cleanup_test_walker_stop(thread);
+            return NULL;
+        }
         sleep_usec(USEC_PER_MS);
+    }
 
     return thread;
 }
 
 static bool cleanup_test_walker_timed_out(void) {
     return __atomic_load_n(&cleanup_test_walker.timed_out, __ATOMIC_ACQUIRE);
-}
-
-static void cleanup_test_walker_stop(ND_THREAD *thread) {
-    __atomic_store_n(&cleanup_test_walker.release, true, __ATOMIC_RELEASE);
-    if(thread)
-        nd_thread_join(thread);
 }
 
 // The name index shares the charts of the id index: a held name item lets the cleanup free the chart, because it does
@@ -2546,6 +2550,28 @@ static int cleanup_test_committed_chart_refuses_alerts(void) {
     return failed;
 }
 
+// a chart the cleanup left for later is still complete and can be collected again
+static int cleanup_test_chart_is_intact(const char *id) {
+    int failed = 0;
+
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(localhost->rrdset_root_index, id);
+    cleanup_test_check(item != NULL);
+    if(!item)
+        return failed;
+
+    RRDSET *st = dictionary_acquired_item_value(item);
+    cleanup_test_check(!rrdset_flag_check(st, RRDSET_FLAG_DELETE_COMMITTED));
+    cleanup_test_check(dictionary_get(st->rrddim_root_index, "d1") != NULL);
+
+    bool unlocked = spinlock_trylock(&st->destroy_lock);
+    cleanup_test_check(unlocked);
+    if(unlocked)
+        spinlock_unlock(&st->destroy_lock);
+
+    dictionary_acquired_item_release(localhost->rrdset_root_index, item);
+    return failed;
+}
+
 // the cleanup does not wait for a walk of the alerts: it leaves the charts as they are and frees them later
 static int cleanup_test_sweep_does_not_wait_for_alerts(void) {
     int failed = 0;
@@ -2560,26 +2586,17 @@ static int cleanup_test_sweep_does_not_wait_for_alerts(void) {
 
     ND_THREAD *walker = cleanup_test_walker_start();
     cleanup_test_check(walker != NULL);
-    cleanup_test_sweep();
-    bool waited = cleanup_test_walker_timed_out();
-    cleanup_test_check(!waited);
+    if(walker) {
+        cleanup_test_sweep();
+        cleanup_test_check(!cleanup_test_walker_timed_out());
 
-    if(!waited) {
-        RRDSET *charts[] = { st, no_alerts };
-        for(size_t i = 0; i < _countof(charts); i++) {
-            cleanup_test_check(cleanup_test_chart_exists(rrdset_id(charts[i])));
-            cleanup_test_check(!rrdset_flag_check(charts[i], RRDSET_FLAG_DELETE_COMMITTED));
-
-            bool unlocked = spinlock_trylock(&charts[i]->destroy_lock);
-            cleanup_test_check(unlocked);
-            if(unlocked)
-                spinlock_unlock(&charts[i]->destroy_lock);
-        }
+        failed += cleanup_test_chart_is_intact(CLEANUP_TEST_CHART);
+        failed += cleanup_test_chart_is_intact(CLEANUP_TEST_NAME ".c2");
         cleanup_test_check(cleanup_test_alert_chart() == st);
         cleanup_test_check(rrdhost_flag_check(localhost, RRDHOST_FLAG_PENDING_OBSOLETE_CHARTS));
+        cleanup_test_walker_stop(walker);
     }
 
-    cleanup_test_walker_stop(walker);
     cleanup_test_sweep();
     cleanup_test_check(!cleanup_test_chart_exists(CLEANUP_TEST_CHART));
     cleanup_test_check(!cleanup_test_chart_exists(CLEANUP_TEST_NAME ".c2"));
@@ -2603,10 +2620,12 @@ static int cleanup_test_destruction_does_not_wait_for_alerts(void) {
     health_prototype_alerts_for_rrdset_incrementally(st);
 
     ND_THREAD *walker = cleanup_test_walker_start();
-    cleanup_test_check(__atomic_load_n(&cleanup_test_walker.inside, __ATOMIC_ACQUIRE));
+    cleanup_test_check(walker != NULL);
     cleanup_test_allow_destruction(held);
-    cleanup_test_check(!cleanup_test_walker_timed_out());
-    cleanup_test_walker_stop(walker);
+    if(walker) {
+        cleanup_test_check(!cleanup_test_walker_timed_out());
+        cleanup_test_walker_stop(walker);
+    }
 
     rrdset_free(st);
     cleanup_test_collect_garbage();

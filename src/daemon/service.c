@@ -158,20 +158,35 @@ static inline size_t svc_rrdhost_cleanup_charts_marked_obsolete(RRDHOST *host) {
             full_candidates++;
 
             if(!is_replicating && svc_rrdset_lock_for_deletion(st, now)) {
+                // The alerts of the chart must go before its id can be reused, or a chart re-created with the same id
+                // finds the alert keys taken and gets no alerts. That needs the host's alert dictionary, which the
+                // health thread holds while it queries the database. Do not wait for it with destroy_lock held: a
+                // collector that needs this chart would wait too. Leave the chart for the next sweep instead.
+                // The index is NULL on archived hosts; it cannot be destroyed while this sweep has the rrd read lock.
+                DICTIONARY *alerts = host->rrdcalc_root_index;
+
+                // Check it before archiving the dimensions, so that a chart left for the next sweep keeps them: a child
+                // that collects the chart again without defining it would not find them and would have to reconnect.
+                // Not held while archiving: that can be slow and the health thread would wait.
+                if(alerts) {
+                    if(!dictionary_write_trylock(alerts)) {
+                        full_alerts_busy++;
+                        spinlock_unlock(&st->destroy_lock);
+                        continue;
+                    }
+                    dictionary_write_unlock(alerts);
+                }
+
                 archived_items += svc_rrdset_archive_obsolete_dimensions(st, /* chart_obsolete = */ true);
 
                 // A dimension that could not be archived (still referenced, not idle long enough, or its
                 // destroy_lock busy) keeps the chart too, and is otherwise invisible: count it.
                 bool dims_pending = rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE_DIMENSIONS);
-                if(dims_pending)
+                if(dims_pending) {
                     full_dims_pending++;
+                    alerts = NULL; // the chart stays, no need to lock them
+                }
 
-                // The alerts of the chart must go before its id can be reused, or a chart re-created with the same id
-                // finds the alert keys taken and gets no alerts. That needs the host's alert dictionary, which the
-                // health thread holds while it queries the database. Do not wait for it with destroy_lock held: a
-                // collector that needs this chart would wait too. Leave the chart for the next sweep instead.
-                // The index is NULL on archived hosts; it cannot change while we hold the rrd read lock.
-                DICTIONARY *alerts = dims_pending ? NULL : host->rrdcalc_root_index;
                 bool alerts_busy = alerts && !dictionary_write_trylock(alerts);
                 if(alerts_busy) {
                     full_alerts_busy++;
