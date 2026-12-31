@@ -115,10 +115,12 @@ func TestRefusalsNameTheirCause(t *testing.T) {
 		"MANAGER - JDK_JAVA_OPTIONS":                       "security manager, set in JDK_JAVA_OPTIONS, ",
 		"FLAG --limit-modules":                             "Java option --limit-modules. ",
 		"ATTACH -XX:+DisableAttachMechanism _JAVA_OPTIONS": "-XX:+DisableAttachMechanism, set in _JAVA_OPTIONS, ",
-		"ARCHIVE -Xshare:dump":                             "Java option -Xshare:dump, which ",
-		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS":           "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
-		"OTHER a;secret JAVA_TOOL_OPTIONS":                 "another agent, set in JAVA_TOOL_OPTIONS. ",
-		"OTHER a.jar secret":                               "another agent, a.jar. ",
+		"CLASSES -XX:MaxMetaspaceSize JAVA_TOOL_OPTIONS":   "Java option -XX:MaxMetaspaceSize, set in JAVA_TOOL_OPTIONS. ",
+		"CLASSES":                                "Java option (-XX:MaxMetaspaceSize or -XX:CompressedClassSpaceSize). ",
+		"ARCHIVE -Xshare:dump":                   "Java option -Xshare:dump, which ",
+		"ARCHIVE -Xshare:dump JAVA_TOOL_OPTIONS": "Java option -Xshare:dump, set in JAVA_TOOL_OPTIONS, ",
+		"OTHER a;secret JAVA_TOOL_OPTIONS":       "another agent, set in JAVA_TOOL_OPTIONS. ",
+		"OTHER a.jar secret":                     "another agent, a.jar. ",
 	} {
 		detail := protocol.RefusalDetail(answer)
 		assert.Contains(t, detail, want, answer)

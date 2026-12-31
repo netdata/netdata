@@ -45,6 +45,8 @@ public final class Eligibility {
     private static final String OTEL = "OTEL";
     /** A security manager, which the agent does not support. */
     private static final String MANAGER = "MANAGER";
+    /** A limit for the memory of classes. The agent brings classes, and the application ends when none is left. */
+    private static final String CLASSES = "CLASSES";
     /** An option that Netdata does not know. */
     private static final String FLAG = "FLAG";
 
@@ -87,6 +89,9 @@ public final class Eligibility {
     /** They are harmless, too, but the value can be the next word. */
     private static final List<String> HARMLESS_WITH_VALUE = Arrays.asList(
             "--add-exports", "--add-modules", "--add-opens", "--add-reads", "--enable-native-access");
+
+    private static final List<String> CLASS_LIMITS =
+            Arrays.asList("-XX:MaxMetaspaceSize", "-XX:CompressedClassSpaceSize");
 
     private Eligibility() {}
 
@@ -170,6 +175,8 @@ public final class Eligibility {
             boolean debugger = name.equals("jdwp") || name.equals("libjdwp.so");
             return about(debugger ? DEBUG : OTHER, debugger ? "" : name, variable);
         }
+        String limit = before(option, "=");
+        if (CLASS_LIMITS.contains(limit)) return about(CLASSES, limit, variable);
         String name = optionName(option);
         if (option.startsWith("-X") || HARMLESS_OPTIONS.contains(name) || HARMLESS_WITH_VALUE.contains(name)) return null;
         return about(FLAG, option.startsWith("-") ? name : "", variable);

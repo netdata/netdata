@@ -22,6 +22,7 @@ ok | --add-modules=ALL-SYSTEM
 ok | --enable-native-access=ALL-UNNAMED
 ok | -Xmx1g
 ok | -XX:+UseZGC
+ok | -XX:MetaspaceSize=96m
 ok | -Dserver.port=8080
 ok | -Dflag
 ok | -Dhotel.name=x
@@ -48,6 +49,9 @@ MANAGER - | -Djava.security.manager
 MANAGER - | -Djava.security.manager=
 MANAGER - | -Djava.security.manager=allow
 MANAGER - | -Djava.security.manager=org.example.Secret
+
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=96m
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=16m
 
 FLAG -cp | -cp
 FLAG -splash | -splash:secret

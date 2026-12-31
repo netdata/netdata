@@ -22,6 +22,7 @@ const (
 	RefusedDebugger   = "debug"
 	RefusedTelemetry  = "otel"
 	RefusedManager    = "manager"
+	RefusedClasses    = "classes"
 	RefusedOption     = "flag"
 	refusedJDK        = "jdk"
 	refusedInstrument = "instrument"
@@ -111,6 +112,15 @@ var configurations = map[string]struct{ named, unnamed string }{
 		unnamed: "The application has a security manager%s, which the agent does not support. " +
 			"Remove the setting java.security.manager and restart the application.",
 	},
+	RefusedClasses: {
+		named: "The application limits the memory for its classes with the Java option %s%s. " +
+			"The agent needs some of it, too, so the application could run out of it and end. " +
+			"Remove the option and restart the application.",
+		unnamed: "The application limits the memory for its classes with a Java option " +
+			"(-XX:MaxMetaspaceSize or -XX:CompressedClassSpaceSize)%s. " +
+			"The agent needs some of it, too, so the application could run out of it and end. " +
+			"Remove the option and restart the application.",
+	},
 	RefusedOption: {
 		named: "The agent is not loaded into a JVM with the Java option %s%s. " +
 			"If the application does not need the option, remove it and restart the application.",
@@ -165,6 +175,7 @@ var launcherRefusals = map[string]struct{}{
 	RefusedDebugger:  {},
 	RefusedTelemetry: {},
 	RefusedManager:   {},
+	RefusedClasses:   {},
 	RefusedOption:    {},
 	refusedOptions:   {},
 	refusedJDK:       {},

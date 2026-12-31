@@ -223,6 +223,10 @@ finds these causes in the running JVMs and then shows no command:
   policy of their own have. It also accepts the profile or domain that the helper itself runs in, because the helper
   reads the files as the application user. Users who have allowed access can add the option without the check.
 - The Java runtime has no module `java.instrument`.
+- The options `-XX:MaxMetaspaceSize` and `-XX:CompressedClassSpaceSize` limit the memory for classes. In testing, the
+  agent needed about 24 MiB of it, however large the application was. When nothing is left, no class can be loaded, and
+  with `-XX:+ExitOnOutOfMemoryError` the JVM ends. Only the application knows how much it needs itself, so every such
+  limit is refused, by the launcher and before a load, too.
 - The JVM writes a class data archive, for example with `-XX:ArchiveClassesAtExit`. Java refuses to write one with an
   agent and doesn't start. After a load into the running JVM, the changed classes end up in the archive. Java 25 also
   doesn't start when `-XX:AOTMode=on` requires a cache that was written without the agent. So the helper refuses such
@@ -265,6 +269,8 @@ least 160 MiB for the agent. This is more than the launcher asks for only when t
 - The table tells how much memory is missing, or which value cannot be read. The number is enough for each limit that
   is too small, and has a reserve of 16 MiB. When the maximum heap follows from the limit, the number includes the
   larger heap.
+- The agent keeps about 10 MiB in the heap. Nothing checks this. An application that needs nearly all of its `-Xmx`
+  without the agent needs a higher one.
 - JVMs that start at the same moment below one limit see the same free memory. The check cannot add them up.
 
 When the launcher cannot read a value, the application runs without the agent. The check finds three reasons for that:

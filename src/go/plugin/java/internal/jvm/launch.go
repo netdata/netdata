@@ -94,6 +94,9 @@ func optionRefusal(option string) string {
 			return agentRefusal(prefix, agent)
 		}
 	}
+	if limit, _, _ := strings.Cut(option, "="); slices.Contains(classLimits, limit) {
+		return protocol.ConfigurationDetail(protocol.RefusedClasses, limit, "")
+	}
 	name := optionName(option)
 	switch {
 	case strings.HasPrefix(option, "-X"), slices.Contains(harmlessOptions, name):
@@ -128,6 +131,10 @@ func agentRefusal(prefix, agent string) string {
 	}
 	return protocol.ConfigurationDetail(protocol.RefusedAgent, name, "")
 }
+
+// classLimits leave too little memory for the classes of the agent. The application would
+// end when it is used up, and nobody knows how much it needs itself.
+var classLimits = []string{"-XX:MaxMetaspaceSize", "-XX:CompressedClassSpaceSize"}
 
 // harmlessOptions change neither the program that runs nor what the agent needs.
 var harmlessOptions = []string{

@@ -100,7 +100,8 @@ modules:
             The host needs the same free memory, but Netdata counts at most 256 MiB of the heap there. The **Java
             applications** table tells how much memory is missing. The check reserves no memory. An application that
             needs much memory outside the heap itself, for example for direct buffers or thousands of threads, needs a
-            higher limit.
+            higher limit. The agent also keeps about 10 MiB in the heap, so an application that uses nearly all of its
+            maximum heap needs a higher `-Xmx`.
         performance_impact:
           description: |
             Loading the agent into a running JVM can stall requests for a second or longer. On a busy host, other
@@ -135,7 +136,8 @@ modules:
 
               The versions of all four libraries must fit one row of this table. The table has the lowest
               versions. Netdata also accepts later patch releases of the same lines, such as Spring Boot 3.5.9 with
-              Tomcat 10.1.50, but no other lines, milestones or release candidates. The JAR must contain a single version of each library, including the embedded Tomcat server.
+              Tomcat 10.1.50, but no other lines, milestones or release candidates. The JAR must contain a single
+              version of each library, including the embedded Tomcat server.
 
               | Spring Boot | Spring MVC | Tomcat | HikariCP |
               | --- | --- | --- | --- |
@@ -159,6 +161,8 @@ modules:
               that begin with `-X` or `-D`, `--add-opens`, `--add-exports`, `--add-reads`, `--add-modules`,
               `--enable-native-access`, `--enable-preview`, `-verbose`, and those that turn assertions on or off.
               For any other option, the table shows its name.
+              `-XX:MaxMetaspaceSize` and `-XX:CompressedClassSpaceSize` are not supported either. They limit the memory
+              for classes, and the application could end when the classes of the agent use it up.
 
               The same options are accepted in the variables `JAVA_TOOL_OPTIONS` and `_JAVA_OPTIONS`. With
               `load: runtime`, that is also true for `JDK_JAVA_OPTIONS`. With `load: startup`, the launch option of

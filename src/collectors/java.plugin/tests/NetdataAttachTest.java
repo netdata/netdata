@@ -194,6 +194,8 @@ public final class NetdataAttachTest {
                     requireAnswer(value.getValue() + key,
                             refuse(key + "=" + value.getKey() + "\0", launcher, question, "-Dserver.port=1"));
                 }
+                requireAnswer("CLASSES -XX:MaxMetaspaceSize " + key,
+                        refuse(key + "=-XX:MaxMetaspaceSize=1g\0", launcher, question));
                 // One value of two can be hidden behind the other.
                 requireAnswer("FLAG - " + key, refuse(key + "=-Dx=y\0" + key + "=-Dx=y\0", launcher, question));
             }
