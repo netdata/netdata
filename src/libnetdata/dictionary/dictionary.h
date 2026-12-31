@@ -331,6 +331,8 @@ int dictionary_sorted_walkthrough_rw(DICTIONARY *dict, char rw, dict_walkthrough
 #define DICTIONARY_LOCK_REENTRANT 'z'
 
 void dictionary_write_lock(DICTIONARY *dict);
+// returns false, without waiting, when another thread holds the lock for reading or writing
+bool dictionary_write_trylock(DICTIONARY *dict) WARNUNUSED;
 void dictionary_write_unlock(DICTIONARY *dict);
 
 typedef DICTFE_CONST struct dictionary_foreach {

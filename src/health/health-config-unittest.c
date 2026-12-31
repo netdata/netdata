@@ -2356,6 +2356,327 @@ static int test_alarm_id_lookup_does_not_block_alert_walkers(int *passed) {
     return failed;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// the obsolete charts cleanup and the alerts of the charts it frees
+
+void run_maintenace(void);
+
+#define CLEANUP_TEST_NAME "unittest_chart_cleanup"
+#define CLEANUP_TEST_CHART CLEANUP_TEST_NAME ".c1"
+
+#define cleanup_test_check(condition) do {                                          \
+        if(!(condition)) {                                                          \
+            fprintf(stderr, "FAILED [%s:%d]: %s\n", __FUNCTION__, __LINE__, #condition); \
+            failed++;                                                               \
+        }                                                                           \
+    } while(0)
+
+static RRDSET *cleanup_test_chart(const char *id) {
+    RRDSET *st = rrdset_create_localhost(CLEANUP_TEST_NAME, id, NULL, "family", "unittest.chart_cleanup", "title",
+                                         "units", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "d1", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    rrddim_set_by_pointer(st, rd, 1);
+    rrdset_done(st);
+    return st;
+}
+
+static const DICTIONARY_ITEM *cleanup_test_alert_acquire(void) {
+    // the key format of rrdcalc_key()
+    return dictionary_get_and_acquire_item(localhost->rrdcalc_root_index, CLEANUP_TEST_NAME ",on[" CLEANUP_TEST_CHART "]");
+}
+
+// the chart the indexed alert belongs to, or NULL when there is no alert
+static RRDSET *cleanup_test_alert_chart(void) {
+    const DICTIONARY_ITEM *item = cleanup_test_alert_acquire();
+    if(!item)
+        return NULL;
+
+    RRDSET *st = ((RRDCALC *)dictionary_acquired_item_value(item))->rrdset;
+    dictionary_acquired_item_release(localhost->rrdcalc_root_index, item);
+    return st;
+}
+
+static bool cleanup_test_chart_exists(const char *id) {
+    return dictionary_get(localhost->rrdset_root_index, id) != NULL;
+}
+
+static void cleanup_test_collect_garbage(void) {
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+}
+
+// sweep without waiting for the charts to stay idle
+static void cleanup_test_sweep(void) {
+    time_t saved = rrdset_free_obsolete_time_s;
+    rrdset_free_obsolete_time_s = -10;
+    run_maintenace();
+    rrdset_free_obsolete_time_s = saved;
+}
+
+// a thread that walks the alerts of the host, as the health thread does, until it is released
+static struct {
+    bool inside;
+    bool release;
+    bool timed_out;
+} cleanup_test_walker;
+
+static int cleanup_test_walker_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value __maybe_unused,
+                                  void *data __maybe_unused) {
+    __atomic_store_n(&cleanup_test_walker.inside, true, __ATOMIC_RELEASE);
+
+    // the limit only bounds a main thread that waits for this walk
+    usec_t started = now_monotonic_usec();
+    while(!__atomic_load_n(&cleanup_test_walker.release, __ATOMIC_ACQUIRE)) {
+        if(now_monotonic_usec() - started > 5 * USEC_PER_SEC) {
+            __atomic_store_n(&cleanup_test_walker.timed_out, true, __ATOMIC_RELEASE);
+            break;
+        }
+        sleep_usec(USEC_PER_MS);
+    }
+    return -1;
+}
+
+static void cleanup_test_walker_thread(void *arg __maybe_unused) {
+    dictionary_walkthrough_read(localhost->rrdcalc_root_index, cleanup_test_walker_cb, NULL);
+}
+
+// needs at least one alert on localhost
+static ND_THREAD *cleanup_test_walker_start(void) {
+    memset(&cleanup_test_walker, 0, sizeof(cleanup_test_walker));
+
+    ND_THREAD *thread = nd_thread_create("HLTEST_WALK", NETDATA_THREAD_OPTION_DONT_LOG, cleanup_test_walker_thread, NULL);
+    usec_t started = now_monotonic_usec();
+    while(thread && !__atomic_load_n(&cleanup_test_walker.inside, __ATOMIC_ACQUIRE) &&
+          now_monotonic_usec() - started < 5 * USEC_PER_SEC)
+        sleep_usec(USEC_PER_MS);
+
+    return thread;
+}
+
+static bool cleanup_test_walker_timed_out(void) {
+    return __atomic_load_n(&cleanup_test_walker.timed_out, __ATOMIC_ACQUIRE);
+}
+
+static void cleanup_test_walker_stop(ND_THREAD *thread) {
+    __atomic_store_n(&cleanup_test_walker.release, true, __ATOMIC_RELEASE);
+    if(thread)
+        nd_thread_join(thread);
+}
+
+// The name index shares the charts of the id index: a held name item lets the cleanup free the chart, because it does
+// not count as a reference to its id, and keeps the chart from being destroyed until it is released.
+static const DICTIONARY_ITEM *cleanup_test_delay_destruction(RRDSET *st) {
+    return dictionary_get_and_acquire_item(localhost->rrdset_root_index_name, rrdset_name(st));
+}
+
+static void cleanup_test_allow_destruction(const DICTIONARY_ITEM *item) {
+    if(item)
+        dictionary_acquired_item_release(localhost->rrdset_root_index_name, item);
+    cleanup_test_collect_garbage();
+}
+
+// a chart re-created with the same id gets its alerts while the old chart is not destroyed yet, and keeps them after
+static int cleanup_test_recreated_chart_keeps_its_alerts(void) {
+    int failed = 0;
+
+    RRDSET *old = cleanup_test_chart("c1");
+    health_prototype_alerts_for_rrdset_incrementally(old);
+    cleanup_test_check(cleanup_test_alert_chart() == old);
+
+    const DICTIONARY_ITEM *held = cleanup_test_delay_destruction(old);
+    rrdset_is_obsolete___safe_from_collector_thread(old);
+    cleanup_test_sweep();
+    cleanup_test_check(held && !cleanup_test_chart_exists(CLEANUP_TEST_CHART));
+
+    RRDSET *st = cleanup_test_chart("c1");
+    cleanup_test_check(st != old);
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    cleanup_test_allow_destruction(held);
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    rrdset_free(st);
+    cleanup_test_collect_garbage();
+    cleanup_test_check(!cleanup_test_alert_chart());
+    return failed;
+}
+
+// deleting an alert that is already deleted leaves alone the alert that took its key
+static int cleanup_test_stale_alert_delete(void) {
+    int failed = 0;
+
+    RRDSET *st = cleanup_test_chart("c1");
+    health_prototype_alerts_for_rrdset_incrementally(st);
+
+    const DICTIONARY_ITEM *stale = cleanup_test_alert_acquire();
+    cleanup_test_check(stale != NULL);
+
+    rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
+    cleanup_test_check(!cleanup_test_alert_chart());
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    if(stale) {
+        rrdcalc_unlink_and_delete(localhost, dictionary_acquired_item_value(stale), false);
+        dictionary_acquired_item_release(localhost->rrdcalc_root_index, stale);
+    }
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    rrdset_free(st);
+    cleanup_test_collect_garbage();
+    return failed;
+}
+
+// a chart the cleanup is freeing accepts no new alerts
+static int cleanup_test_committed_chart_refuses_alerts(void) {
+    int failed = 0;
+
+    RRDSET *st = cleanup_test_chart("c1");
+    rrdset_flag_set(st, RRDSET_FLAG_DELETE_COMMITTED);
+    size_t transitions = __atomic_load_n(&localhost->health_transitions, __ATOMIC_RELAXED);
+
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    cleanup_test_check(!cleanup_test_alert_chart());
+    cleanup_test_check(!st->alerts.base);
+    cleanup_test_check(__atomic_load_n(&localhost->health_transitions, __ATOMIC_RELAXED) == transitions);
+
+    rrdset_free(st);
+    cleanup_test_collect_garbage();
+    return failed;
+}
+
+// the cleanup does not wait for a walk of the alerts: it leaves the charts as they are and frees them later
+static int cleanup_test_sweep_does_not_wait_for_alerts(void) {
+    int failed = 0;
+
+    RRDSET *st = cleanup_test_chart("c1");
+    RRDSET *no_alerts = cleanup_test_chart("c2");
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    rrdset_is_obsolete___safe_from_collector_thread(st);
+    rrdset_is_obsolete___safe_from_collector_thread(no_alerts);
+
+    ND_THREAD *walker = cleanup_test_walker_start();
+    cleanup_test_check(walker != NULL);
+    cleanup_test_sweep();
+    bool waited = cleanup_test_walker_timed_out();
+    cleanup_test_check(!waited);
+
+    if(!waited) {
+        RRDSET *charts[] = { st, no_alerts };
+        for(size_t i = 0; i < _countof(charts); i++) {
+            cleanup_test_check(cleanup_test_chart_exists(rrdset_id(charts[i])));
+            cleanup_test_check(!rrdset_flag_check(charts[i], RRDSET_FLAG_DELETE_COMMITTED));
+
+            bool unlocked = spinlock_trylock(&charts[i]->destroy_lock);
+            cleanup_test_check(unlocked);
+            if(unlocked)
+                spinlock_unlock(&charts[i]->destroy_lock);
+        }
+        cleanup_test_check(cleanup_test_alert_chart() == st);
+        cleanup_test_check(rrdhost_flag_check(localhost, RRDHOST_FLAG_PENDING_OBSOLETE_CHARTS));
+    }
+
+    cleanup_test_walker_stop(walker);
+    cleanup_test_sweep();
+    cleanup_test_check(!cleanup_test_chart_exists(CLEANUP_TEST_CHART));
+    cleanup_test_check(!cleanup_test_chart_exists(CLEANUP_TEST_NAME ".c2"));
+    cleanup_test_check(!cleanup_test_alert_chart());
+    return failed;
+}
+
+// destroying a chart the cleanup freed does not wait for a walk of the alerts, even under the chart index lock
+static int cleanup_test_destruction_does_not_wait_for_alerts(void) {
+    int failed = 0;
+
+    RRDSET *old = cleanup_test_chart("c1");
+    health_prototype_alerts_for_rrdset_incrementally(old);
+    const DICTIONARY_ITEM *held = cleanup_test_delay_destruction(old);
+    rrdset_is_obsolete___safe_from_collector_thread(old);
+    cleanup_test_sweep();
+    cleanup_test_check(held && !cleanup_test_chart_exists(CLEANUP_TEST_CHART));
+
+    // the walker needs an alert to stop at
+    RRDSET *st = cleanup_test_chart("c1");
+    health_prototype_alerts_for_rrdset_incrementally(st);
+
+    ND_THREAD *walker = cleanup_test_walker_start();
+    cleanup_test_check(__atomic_load_n(&cleanup_test_walker.inside, __ATOMIC_ACQUIRE));
+    cleanup_test_allow_destruction(held);
+    cleanup_test_check(!cleanup_test_walker_timed_out());
+    cleanup_test_walker_stop(walker);
+
+    rrdset_free(st);
+    cleanup_test_collect_garbage();
+    return failed;
+}
+
+// a chart freed without the cleanup still deletes its alerts, with one transition each
+static int cleanup_test_direct_free_deletes_alerts(void) {
+    int failed = 0;
+
+    RRDSET *st = cleanup_test_chart("c1");
+    health_prototype_alerts_for_rrdset_incrementally(st);
+    cleanup_test_check(cleanup_test_alert_chart() == st);
+
+    size_t transitions = __atomic_load_n(&localhost->health_transitions, __ATOMIC_RELAXED);
+    rrdset_free(st);
+    cleanup_test_collect_garbage();
+    cleanup_test_check(!cleanup_test_alert_chart());
+    cleanup_test_check(__atomic_load_n(&localhost->health_transitions, __ATOMIC_RELAXED) == transitions + 1);
+    return failed;
+}
+
+static int test_chart_cleanup_alerts(int *passed) {
+    static int (*const tests[])(void) = {
+        cleanup_test_recreated_chart_keeps_its_alerts,
+        cleanup_test_stale_alert_delete,
+        cleanup_test_committed_chart_refuses_alerts,
+        cleanup_test_sweep_does_not_wait_for_alerts,
+        cleanup_test_destruction_does_not_wait_for_alerts,
+        cleanup_test_direct_free_deletes_alerts,
+    };
+
+    if(!localhost) {
+        fprintf(stderr, "FAILED [chart cleanup]: no localhost\n");
+        return 1;
+    }
+
+    health_plugin_init();
+
+    CLEAN_BUFFER *payload = buffer_create(0, NULL);
+    CLEAN_BUFFER *result = buffer_create(0, NULL);
+
+    unittest_alarms_json_payload(payload, CLEANUP_TEST_CHART);
+    int code = dyncfg_health_cb(NULL, "health:alert:prototype", DYNCFG_CMD_ADD, CLEANUP_TEST_NAME,
+                                payload, NULL, NULL, result, HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != DYNCFG_RESP_ACCEPTED) {
+        fprintf(stderr, "FAILED [chart cleanup]: DYNCFG ADD code=%d response='%s'\n", code, buffer_tostring(result));
+        return 1;
+    }
+
+    int failed = 0;
+    for(size_t i = 0; i < _countof(tests); i++) {
+        int errors = tests[i]();
+        if(errors)
+            failed += errors;
+        else
+            (*passed)++;
+    }
+
+    buffer_flush(result);
+    code = dyncfg_health_cb(NULL, "health:alert:prototype:" CLEANUP_TEST_NAME, DYNCFG_CMD_REMOVE, NULL, NULL, NULL,
+                            NULL, result, HTTP_ACCESS_NONE, "unittest", NULL);
+    if(code != HTTP_RESP_OK) {
+        fprintf(stderr, "FAILED [chart cleanup]: DYNCFG REMOVE code=%d response='%s'\n", code, buffer_tostring(result));
+        failed++;
+    }
+
+    return failed;
+}
+
 // the silencers list is also the silencers file: what is saved must load back unchanged
 static int test_silencers_json_round_trip(int *passed) {
     static const char *selectors[][2] = {
@@ -2490,6 +2811,7 @@ int health_config_unittest(void) {
     failed += test_dyncfg_long_condition_is_not_truncated(&passed);
     failed += test_alarms_json_escapes_alert_text(&passed);
     failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
+    failed += test_chart_cleanup_alerts(&passed);
     failed += test_silencers_json_round_trip(&passed);
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);

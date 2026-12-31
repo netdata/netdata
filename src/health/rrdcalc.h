@@ -242,6 +242,7 @@ static inline int rrdcalc_isrepeating(RRDCALC *rc) {
 }
 
 void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st);
+void rrdcalc_delete_all_alerts_of_unreachable_rrdset(RRDSET *st);
 void rrdcalc_delete_all(RRDHOST *host);
 
 void rrdcalc_rrdhost_index_init(RRDHOST *host);
