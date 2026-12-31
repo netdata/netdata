@@ -304,16 +304,21 @@ func TestFrameSignalExpiry(t *testing.T) {
 }
 
 func TestFrameBacklog(t *testing.T) {
-	for name, cadence := range map[string]time.Duration{
-		"collections have not run": time.Second,
-		"exports come too fast":    time.Second / 2,
+	for name, test := range map[string]struct {
+		cadence time.Duration
+		// waiting has the gauges that are left. Each export has its number, beginning with 0.
+		waiting []int64
+	}{
+		"collections have not run": {cadence: time.Second, waiting: []int64{1, 2, 3}},
+		"exports come too fast":    {cadence: time.Second / 2, waiting: []int64{1, 2}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := readFixture(t)
 			s := collectingStore(t, req)
 			now := observed
-			for i := range 3 {
-				now = observed.Add(time.Duration(i+1) * cadence)
+			exports := len(test.waiting) + 1
+			for i := range exports {
+				now = observed.Add(time.Duration(i+1) * test.cadence)
 				at(req, now)
 				p := req.ResourceMetrics[0].ScopeMetrics[1].Metrics[1].GetGauge().DataPoints[0]
 				p.Value = &metricsv1.NumberDataPoint_AsInt{AsInt: int64(i)}
@@ -324,17 +329,18 @@ func TestFrameBacklog(t *testing.T) {
 				_, err := s.Ingest(fixtureInstance, req, now)
 				require.NoError(t, err)
 			}
+			assert.Len(t, s.apps[fixtureInstance].pending, len(test.waiting))
 			var requests uint64
-			for _, waiting := range []int64{1, 2} {
+			for _, waiting := range test.waiting {
 				rows := s.Collect(now, maxAge)
 				require.Len(t, rows, 1)
 				require.NotNil(t, rows[0].Interval)
 				require.Len(t, rows[0].PoolSamples, 1)
 				assert.Equal(t, waiting, rows[0].PoolSamples[0].Waiting)
 				requests += rows[0].Interval.Requests
-				now = now.Add(time.Second)
+				now = now.Add(100 * time.Millisecond)
 			}
-			assert.EqualValues(t, 3, requests, "no request gets lost")
+			assert.EqualValues(t, exports, requests, "no request gets lost")
 			assert.Empty(t, s.Collect(now, maxAge))
 		})
 	}

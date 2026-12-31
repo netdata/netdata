@@ -269,6 +269,40 @@ func TestMissedCollections(t *testing.T) {
 		require.NoError(t, f.deliver(delivery{made: 100 * s, arrived: 100 * s, requests: 250}))
 		assert.Equal(t, 4., f.collect(t, 100*s).requests)
 	})
+	t.Run("a late one while an export waits", func(t *testing.T) {
+		f := newJVMFeed(t)
+		send := func(second time.Duration, requests uint64) {
+			t.Helper()
+			require.NoError(t, f.deliver(delivery{made: second * s, arrived: second * s, requests: requests}))
+		}
+		send(1, 1)
+		send(2, 3)
+		assert.Equal(t, 1., f.collect(t, 2400*time.Millisecond).requests)
+		send(3, 6)
+		send(4, 10)
+		assert.Equal(t, 2., f.collect(t, 4010*time.Millisecond).requests, "late by more than half a second")
+		assert.Equal(t, 3., f.collect(t, 4400*time.Millisecond).requests)
+		send(5, 15)
+		assert.Equal(t, 4., f.collect(t, 5400*time.Millisecond).requests)
+	})
+	t.Run("a late one while two seconds wait", func(t *testing.T) {
+		f := newJVMFeed(t)
+		require.NoError(t, f.deliver(delivery{made: 2 * s, arrived: 2 * s, requests: 20}))
+		require.NoError(t, f.deliver(delivery{made: 3 * s, arrived: 3 * s, requests: 27}))
+		for i, want := range []float64{10, 10, 7} {
+			assert.Equal(t, want, f.collect(t, 3010*time.Millisecond+time.Duration(i)*s).requests, i)
+		}
+	})
+	t.Run("all waiting exports are too old", func(t *testing.T) {
+		f := newJVMFeed(t)
+		for i := range time.Duration(3) {
+			made := (i + 1) * s
+			require.NoError(t, f.deliver(delivery{made: made, arrived: made, requests: uint64(i)}))
+		}
+		assert.True(t, math.IsNaN(f.collect(t, 6*s).requests))
+		require.NoError(t, f.deliver(delivery{made: 7 * s, arrived: 7 * s, requests: 70}))
+		assert.InDelta(t, 10, f.collect(t, 7*s).requests, 1e-9)
+	})
 	t.Run("a restart in between", func(t *testing.T) {
 		f := newJVMFeed(t)
 		for _, d := range []delivery{

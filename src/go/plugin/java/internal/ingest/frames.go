@@ -5,9 +5,9 @@ package ingest
 import "time"
 
 const (
-	// maxPending is enough for two exports that arrive between two collections. More than that means that
-	// collections have not run.
-	maxPending = 2
+	// maxPending is enough for two exports that arrive between two collections while another one waits. An
+	// older one would be too old for the charts. More than that means that collections have not run.
+	maxPending = 3
 
 	// The JVM exports every second, but not exactly. Growth over a distance between these two is that of one second.
 	minSecond = 500 * time.Millisecond
@@ -64,14 +64,19 @@ func (a *appState) enqueue(f frame) {
 		return
 	}
 	n := len(a.pending)
-	switch {
-	case n > 0 && a.pending[n-1].growth.completes(f.growth):
+	if n > 0 && a.pending[n-1].growth.completes(f.growth) {
 		a.pending[n-1] = a.pending[n-1].join(f)
-	case n == maxPending:
-		a.pending = []frame{a.pending[0].join(a.pending[1]), f}
-	default:
-		a.pending = append(a.pending, f)
+		return
 	}
+	if n == maxPending {
+		a.joinOldest()
+	}
+	a.pending = append(a.pending, f)
+}
+
+func (a *appState) joinOldest() {
+	a.pending[1] = a.pending[0].join(a.pending[1])
+	a.pending = a.pending[1:]
 }
 
 // collectFrame moves the oldest publishable frame into app.
@@ -86,7 +91,7 @@ func (a *appState) collectFrame(app *Application, now time.Time, maxAge time.Dur
 		}
 	}
 	for len(a.pending) > 1 && !a.pending[0].ready(now, limit) {
-		a.pending = []frame{a.pending[0].join(a.pending[1])}
+		a.joinOldest()
 	}
 	if len(a.pending) == 0 {
 		return
@@ -106,7 +111,7 @@ func (a *appState) collectFrame(app *Application, now time.Time, maxAge time.Dur
 	case f.growth == nil:
 	case f.growth.distance() < maxSecond:
 		app.Interval = f.growth.interval(1)
-	case f.growth.distance() < maxTwoSeconds && len(a.pending) == 0 && f.ready(now.Add(time.Second), limit):
+	case f.growth.distance() < maxTwoSeconds && f.ready(now.Add(time.Second), limit):
 		// The first of the two seconds has passed without data. This one and the next stand for them, so
 		// nothing is missing. The gauges belong to the end.
 		app.Interval = f.growth.interval(2)
