@@ -1859,6 +1859,8 @@ attempt, then retires the run as above and waits for the workers that still run:
 - **One budget, not two.** The host spends a single 10-second budget on both the `Terminate` acknowledgement and the
   wait for the run loop; it never starts a second 10-second wait.
 - **Report, don't block.** A normal stop logs no errors. Physical work that does not stop is reported after
+- **Events before the end.** The authority drains only after it has recorded the events of its attempts. The plugin
+  exits next, so a later event would be missing from the log.
   `ShutdownGrace`, see [the attempt state machine](#the-attempt-state-machine), and is waited for only until the budget
   expires. Only actual process exit can reclaim a permanently blocked goroutine.
 - **Fence cleanup output last.** After the authority drains or the budget expires, the process terminally fences
