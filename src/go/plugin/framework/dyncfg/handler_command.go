@@ -11,8 +11,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
 )
 
-// Prepare performs rejection-capable work against an immutable entry snapshot.
-// Apply must run on the component's serialized state owner.
+// Prepare performs rejection-capable work that the exposed entry calls for now.
+// The component can replace the entry before Apply, for example when it loads a
+// file or a pipeline reports its status. Apply adopts the command into the entry
+// that it finds, so it must run on the component's serialized state owner.
 func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 	if fn.Context() != nil && fn.Context().Err() != nil {
 		return nil, context.Cause(fn.Context())
@@ -26,25 +28,15 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 	reject := func(code int, message string) (PreparedCommand, error) {
 		return &preparedHandlerCommand{
 			apply: func() (AppliedCommand, error) {
-				result := handlerCommandResult(fn, code, message)
-				if expected != nil {
-					current, _ := h.exposed.LookupByKey(key)
-					if current == expected {
-						result.Notifications = []Notification{h.statusNotification(expected.Cfg, expected.Status)}
-					}
-				}
-				return result, nil
+				current, _ := h.exposed.LookupByKey(key)
+				return h.rejectedResult(fn, current, code, message), nil
 			},
 		}, nil
 	}
 	if command == CommandAdd {
-		var code int
-		var msg string
-		key, name, code, msg = h.addRejection(fn)
-		if code != 0 {
-			return reject(code, msg)
+		if code, message := h.addRejection(fn); code != 0 {
+			return reject(code, message)
 		}
-		expected, _ = h.exposed.LookupByKey(key)
 	} else {
 		if !ok {
 			return reject(400, "invalid config ID format.")
@@ -54,7 +46,7 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 		}
 	}
 	var next C
-	var activation PreparedActivation
+	var activation PreparedActivation[C]
 	switch command {
 	case CommandAdd, CommandUpdate:
 		if err := fn.ValidateHasPayload(); err != nil {
@@ -83,50 +75,22 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 				fmt.Sprintf("configuration cannot be represented in the plugins.d CONFIG protocol: %v", err),
 			)
 		}
-		if command == CommandUpdate {
-			if expected.Status == StatusAccepted && !expected.Enabled {
-				return reject(403, "updating is not allowed in 'accepted' state.")
-			}
-			identical := expected.Status == StatusRunning && expected.Cfg.SourceType() == "dyncfg" &&
-				expected.Cfg.Hash() == next.Hash()
-			if !identical && expected.Status != StatusDisabled {
-				activation, err = h.cb.PrepareUpdate(fn, expected.Cfg, next)
-				if err != nil {
-					return reject(callbackErrorCode(err, 422), err.Error())
-				}
-				if activation == nil {
-					return nil, errors.New("dyncfg: update preparation returned no activation")
-				}
-			}
-		}
-	case CommandEnable:
-		switch expected.Status {
-		case StatusAccepted, StatusDisabled, StatusFailed, StatusRunning:
-		default:
-			return reject(405, fmt.Sprintf("enabling is not allowed in '%s' state.", expected.Status))
-		}
-	case CommandDisable:
-	case CommandRemove:
-		if expected.Cfg.SourceType() != "dyncfg" {
-			return reject(
-				405,
-				fmt.Sprintf(
-					"removing configurations of source type '%s' is not supported, only 'dyncfg' configurations can be removed.",
-					expected.Cfg.SourceType(),
-				),
-			)
-		}
-		if h.cb.ConfigType(expected.Cfg) != ConfigTypeJob {
-			return reject(
-				405,
-				fmt.Sprintf(
-					"removing configurations of type '%s' is not supported, only 'job' configurations can be removed.",
-					h.cb.ConfigType(expected.Cfg),
-				),
-			)
-		}
+	case CommandEnable, CommandDisable, CommandRemove:
 	default:
 		return reject(501, fmt.Sprintf("Command '%s' is not implemented.", command))
+	}
+	if code, message := h.checkPolicy(command, expected); code != 0 {
+		return reject(code, message)
+	}
+	if command == CommandUpdate && expected.Status != StatusDisabled && !alreadyAdopted(expected, next) {
+		var err error
+		activation, err = h.cb.PrepareUpdate(fn, next)
+		if err != nil {
+			return reject(callbackErrorCode(err, 422), err.Error())
+		}
+		if activation == nil {
+			return nil, errors.New("dyncfg: update preparation returned no activation")
+		}
 	}
 	dispose := func() {
 		if activation != nil {
@@ -136,20 +100,20 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 	}
 	return &preparedHandlerCommand{dispose: dispose, apply: func() (AppliedCommand, error) {
 		current, _ := h.exposed.LookupByKey(key)
-		if current != expected {
-			return handlerCommandResult(fn, 409, "configuration changed during preparation; retry the command."), nil
+		if code, message := h.checkPolicy(command, current); code != 0 {
+			return h.rejectedResult(fn, current, code, message), nil
 		}
 		if command == CommandEnable || command == CommandDisable {
 			h.SyncDecision(fn)
 		}
 		switch command {
 		case CommandAdd:
-			if expected != nil {
-				h.cb.Stop(expected.Cfg)
+			if current != nil {
+				h.cb.Stop(current.Cfg)
 				// Replay may replace a waiting file config with a different origin key.
-				h.waitGate.replace(expected.Cfg, next)
-				if expected.Cfg.SourceType() == "dyncfg" {
-					h.seen.Remove(expected.Cfg)
+				h.waitGate.replace(current.Cfg, next)
+				if current.Cfg.SourceType() == "dyncfg" {
+					h.seen.Remove(current.Cfg)
 				}
 			}
 			h.seen.Add(next)
@@ -163,65 +127,72 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 			}
 			return result, nil
 		case CommandEnable:
-			if expected.Status == StatusRunning {
-				return h.statusResult(fn, expected.Cfg, StatusRunning, 200), nil
+			if current.Status == StatusRunning {
+				return h.statusResult(fn, current.Cfg, StatusRunning, 200), nil
 			}
-			if expected.Status == StatusAccepted && expected.Enabled {
-				return h.statusResult(fn, expected.Cfg, StatusAccepted, 202), nil
+			if current.Status == StatusAccepted && current.Enabled {
+				return h.statusResult(fn, current.Cfg, StatusAccepted, 202), nil
 			}
-			published, err := h.cb.Enable(expected.Cfg)
+			published, err := h.cb.Enable(current.Cfg)
 			if err != nil {
 				return AppliedCommand{}, err
 			}
 			entry := &Entry[C]{
-				Cfg:     expected.Cfg,
+				Cfg:     current.Cfg,
 				Status:  StatusAccepted,
 				Enabled: true,
 			}
 			h.exposed.Add(entry)
-			h.cb.OnStatusChange(entry, expected.Status, fn)
+			h.cb.OnStatusChange(entry, current.Status, fn)
 			result := h.statusResult(fn, entry.Cfg, entry.Status, 202)
 			result.Published = published
 			return result, nil
 		case CommandDisable:
-			if expected.Status != StatusDisabled {
-				h.cb.Stop(expected.Cfg)
+			if current.Status != StatusDisabled {
+				h.cb.Stop(current.Cfg)
 			}
 			entry := &Entry[C]{
-				Cfg:    expected.Cfg,
+				Cfg:    current.Cfg,
 				Status: StatusDisabled,
 			}
 			h.exposed.Add(entry)
-			if expected.Status != StatusDisabled {
-				h.cb.OnStatusChange(entry, expected.Status, fn)
+			if current.Status != StatusDisabled {
+				h.cb.OnStatusChange(entry, current.Status, fn)
 			}
 			return h.statusResult(fn, entry.Cfg, entry.Status, 200), nil
 		case CommandRemove:
-			h.cb.Stop(expected.Cfg)
-			h.waitGate.clearIfMatch(h.waitGate.keyFor(expected.Cfg))
-			h.seen.Remove(expected.Cfg)
-			h.exposed.Remove(expected.Cfg)
+			h.cb.Stop(current.Cfg)
+			h.waitGate.clearIfMatch(h.waitGate.keyFor(current.Cfg))
+			h.seen.Remove(current.Cfg)
+			h.exposed.Remove(current.Cfg)
 			result := handlerCommandResult(fn, 200, "")
-			result.Notifications = []Notification{{Kind: NotificationDelete, ID: h.cb.ConfigID(expected.Cfg)}}
+			result.Notifications = []Notification{{Kind: NotificationDelete, ID: h.cb.ConfigID(current.Cfg)}}
 			return result, nil
 		case CommandUpdate:
-			if expected.Status == StatusRunning && expected.Cfg.SourceType() == "dyncfg" &&
-				expected.Cfg.Hash() == next.Hash() {
-				return h.statusResult(fn, expected.Cfg, StatusRunning, 200), nil
+			if alreadyAdopted(current, next) {
+				code := 200
+				if current.Status == StatusAccepted {
+					code = 202
+				}
+				return h.statusResult(fn, current.Cfg, current.Status, code), nil
 			}
 			var published func()
 			status, code := StatusDisabled, 200
-			if expected.Status != StatusDisabled {
+			if current.Status != StatusDisabled {
+				if activation == nil {
+					return h.rejectedResult(
+						fn, current, 409, "configuration changed during preparation; retry the command."), nil
+				}
 				var err error
-				published, err = activation.Accept()
+				published, err = activation.Accept(current.Cfg)
 				if err != nil {
 					return AppliedCommand{}, err
 				}
 				activation = nil // Successful acceptance transfers ownership to the component.
 				status, code = StatusAccepted, 202
 			}
-			if expected.Cfg.SourceType() == "dyncfg" {
-				h.seen.Remove(expected.Cfg)
+			if current.Cfg.SourceType() == "dyncfg" {
+				h.seen.Remove(current.Cfg)
 			}
 			h.seen.Add(next)
 			entry := &Entry[C]{
@@ -230,10 +201,10 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 				Enabled: status != StatusDisabled,
 			}
 			h.exposed.Add(entry)
-			h.cb.OnStatusChange(entry, expected.Status, fn)
+			h.cb.OnStatusChange(entry, current.Status, fn)
 			result := h.statusResult(fn, next, status, code)
 			result.Published = published
-			if expected.Cfg.SourceType() != "dyncfg" {
+			if current.Cfg.SourceType() != "dyncfg" {
 				result.Notifications = append(
 					[]Notification{{Kind: NotificationCreate, Config: h.configCreateOpts(next, status)}},
 					result.Notifications...)
@@ -242,6 +213,57 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 		}
 		return AppliedCommand{}, errors.New("dyncfg: invalid prepared command")
 	}}, nil
+}
+
+// checkPolicy tells why the entry does not allow the command. The code is 0 when it does.
+func (h *Handler[C]) checkPolicy(command Command, entry *Entry[C]) (code int, message string) {
+	if entry == nil {
+		if command == CommandAdd {
+			return 0, ""
+		}
+		return 404, "config not found."
+	}
+	switch command {
+	case CommandUpdate:
+		if entry.Status == StatusAccepted && !entry.Enabled {
+			return 403, "updating is not allowed in 'accepted' state."
+		}
+	case CommandEnable:
+		switch entry.Status {
+		case StatusAccepted, StatusDisabled, StatusFailed, StatusRunning:
+		default:
+			return 405, fmt.Sprintf("enabling is not allowed in '%s' state.", entry.Status)
+		}
+	case CommandRemove:
+		if entry.Cfg.SourceType() != "dyncfg" {
+			return 405, fmt.Sprintf(
+				"removing configurations of source type '%s' is not supported, only 'dyncfg' configurations can be removed.",
+				entry.Cfg.SourceType(),
+			)
+		}
+		if h.cb.ConfigType(entry.Cfg) != ConfigTypeJob {
+			return 405, fmt.Sprintf(
+				"removing configurations of type '%s' is not supported, only 'job' configurations can be removed.",
+				h.cb.ConfigType(entry.Cfg),
+			)
+		}
+	}
+	return 0, ""
+}
+
+// alreadyAdopted reports whether the entry already runs with this content, or is about to.
+func alreadyAdopted[C Config](entry *Entry[C], next C) bool {
+	return (entry.Status == StatusRunning || entry.Status == StatusAccepted && entry.Enabled) &&
+		entry.Cfg.SourceType() == "dyncfg" && entry.Cfg.Hash() == next.Hash()
+}
+
+// rejectedResult leaves the entry as it is and reports its status.
+func (h *Handler[C]) rejectedResult(fn Function, entry *Entry[C], code int, message string) AppliedCommand {
+	result := handlerCommandResult(fn, code, message)
+	if entry != nil {
+		result.Notifications = []Notification{h.statusNotification(entry.Cfg, entry.Status)}
+	}
+	return result
 }
 
 func handlerCommandResult(fn Function, code int, message string) AppliedCommand {

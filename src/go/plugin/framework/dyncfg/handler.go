@@ -30,8 +30,9 @@ type Callbacks[C Config] interface {
 
 	// PrepareUpdate validates an enabled replacement while preserving the incumbent.
 	// It honors fn.Context() and owns cleanup on error; success transfers the
-	// returned activation to the handler for acceptance or disposal.
-	PrepareUpdate(fn Function, oldCfg, newCfg C) (PreparedActivation, error)
+	// returned activation to the handler for acceptance or disposal. The incumbent
+	// can still change, so only Accept receives it.
+	PrepareUpdate(fn Function, cfg C) (PreparedActivation[C], error)
 
 	// Stop logically revokes work without waiting for physical cleanup.
 	// Safe to call for non-running configs (all ops are no-ops).
@@ -337,19 +338,19 @@ func callbackErrorCode(err error, fallback int) int {
 }
 
 // addRejection runs CmdAdd's deterministic pre-validation gates.
-func (h *Handler[C]) addRejection(fn Function) (key, name string, code int, msg string) {
+func (h *Handler[C]) addRejection(fn Function) (code int, msg string) {
 	if err := fn.ValidateArgs(3); err != nil {
-		return "", "", 400, fmt.Sprintf("%v", err)
+		return 400, fmt.Sprintf("%v", err)
 	}
-	key, name, ok := h.cb.ExtractKey(fn)
+	_, name, ok := h.cb.ExtractKey(fn)
 	if !ok {
-		return "", "", 400, "invalid config ID format."
+		return 400, "invalid config ID format."
 	}
 	if err := fn.ValidateHasPayload(); err != nil {
-		return "", "", 400, fmt.Sprintf("%v", err)
+		return 400, fmt.Sprintf("%v", err)
 	}
 	if err := h.cb.ValidateConfigName(name); err != nil {
-		return "", "", 400, fmt.Sprintf("invalid config name '%s': %v.", name, err)
+		return 400, fmt.Sprintf("invalid config name '%s': %v.", name, err)
 	}
-	return key, name, 0, ""
+	return 0, ""
 }

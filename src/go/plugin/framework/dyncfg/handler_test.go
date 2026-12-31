@@ -32,21 +32,17 @@ type mockCallbacks struct {
 	parseAndValidateFn func(fn Function, name string) (testConfig, error)
 	startFn            func(cfg testConfig) error
 	enableFn           func(cfg testConfig) (func(), error)
-	prepareUpdateFn    func(fn Function, oldCfg, newCfg testConfig) (PreparedActivation, error)
-	updateFn           func(oldCfg, newCfg testConfig) error
+	prepareUpdateFn    func(fn Function, cfg testConfig) (PreparedActivation[testConfig], error)
+	updateFn           func(cfg testConfig) error
 	stopFn             func(cfg testConfig)
 	onStatusChangeFn   func(entry *Entry[testConfig], oldStatus Status, fn Function)
 	configIDFn         func(cfg testConfig) string
 	configTypeFn       func(cfg testConfig) ConfigType
 
 	startCalls  []testConfig
-	updateCalls []updateCall
+	updateCalls []testConfig
 	stopCalls   []testConfig
 	statusCalls []statusChangeCall
-}
-
-type updateCall struct {
-	oldCfg, newCfg testConfig
 }
 
 type statusChangeCall struct {
@@ -92,13 +88,13 @@ func (m *mockCallbacks) Enable(cfg testConfig) (func(), error) {
 	}
 	return nil, nil
 }
-func (m *mockCallbacks) PrepareUpdate(fn Function, oldCfg, newCfg testConfig) (PreparedActivation, error) {
-	m.updateCalls = append(m.updateCalls, updateCall{oldCfg, newCfg})
+func (m *mockCallbacks) PrepareUpdate(fn Function, cfg testConfig) (PreparedActivation[testConfig], error) {
+	m.updateCalls = append(m.updateCalls, cfg)
 	if m.prepareUpdateFn != nil {
-		return m.prepareUpdateFn(fn, oldCfg, newCfg)
+		return m.prepareUpdateFn(fn, cfg)
 	}
 	if m.updateFn != nil {
-		if err := m.updateFn(oldCfg, newCfg); err != nil {
+		if err := m.updateFn(cfg); err != nil {
 			return nil, err
 		}
 	}
@@ -106,13 +102,13 @@ func (m *mockCallbacks) PrepareUpdate(fn Function, oldCfg, newCfg testConfig) (P
 }
 
 type mockPreparedActivation struct {
-	accept  func() (func(), error)
+	accept  func(incumbent testConfig) (func(), error)
 	dispose func()
 }
 
-func (p *mockPreparedActivation) Accept() (func(), error) {
+func (p *mockPreparedActivation) Accept(incumbent testConfig) (func(), error) {
 	if p.accept != nil {
-		return p.accept()
+		return p.accept(incumbent)
 	}
 	return nil, nil
 }
@@ -1107,7 +1103,7 @@ func TestCmdUpdate_ParseError(t *testing.T) {
 
 func TestCmdUpdate_NonConversion_PreflightFails(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error { return errors.New("update failed") }
+	cb.updateFn = func(testConfig) error { return errors.New("update failed") }
 	h := newTestHandler(cb)
 
 	oldCfg := testConfig{
@@ -1140,7 +1136,7 @@ func TestCmdUpdate_NonConversion_PreflightFails(t *testing.T) {
 
 func TestCmdUpdate_NonConversion_PreflightPreservesCaches(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error {
+	cb.updateFn = func(testConfig) error {
 		return errors.New("update preflight failed")
 	}
 	h := newTestHandler(cb)
@@ -1183,7 +1179,7 @@ func TestCmdUpdate_NonConversion_PreflightPreservesCaches(t *testing.T) {
 
 func TestCmdUpdate_NonConversion_PreflightRejectionUsesCallbackCode(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error {
+	cb.updateFn = func(testConfig) error {
 		return &codedErr{
 			err:  errors.New("materialization busy"),
 			code: 503,
@@ -1223,7 +1219,7 @@ func TestCmdUpdate_NonConversion_PreflightRejectionUsesCallbackCode(t *testing.T
 
 func TestCmdUpdate_Conversion_PreflightFails(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error { return errors.New("start failed") }
+	cb.updateFn = func(testConfig) error { return errors.New("start failed") }
 	h := newTestHandler(cb)
 
 	oldCfg := testConfig{
@@ -1320,7 +1316,7 @@ func TestCmdUpdate_Conversion_Disabled(t *testing.T) {
 
 func TestCmdUpdate_NonConversion_PreflightFails_CodedError(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error {
+	cb.updateFn = func(testConfig) error {
 		return &codedErr{
 			err:  errors.New("bind failed"),
 			code: 422,
@@ -1360,7 +1356,7 @@ func TestCmdUpdate_NonConversion_PreflightFails_CodedError(t *testing.T) {
 
 func TestCmdUpdate_Conversion_PreflightFails_CodedError(t *testing.T) {
 	cb := &mockCallbacks{}
-	cb.updateFn = func(_, _ testConfig) error {
+	cb.updateFn = func(testConfig) error {
 		return &codedErr{
 			err:  errors.New("bind failed"),
 			code: 422,
