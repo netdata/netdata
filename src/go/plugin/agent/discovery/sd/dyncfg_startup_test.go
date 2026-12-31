@@ -3,6 +3,7 @@
 package sd
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -91,6 +92,32 @@ func TestServiceDiscoveryKeepsSavedConfigAtStartup(t *testing.T) {
 			assert.Equal(t, 202, applied.Result.Code)
 			requireSaved(t, d)
 			assert.Empty(t, building, "the same settings must not be built twice")
+		},
+		"the saved job fails to start while the same settings come again": func(t *testing.T, d *ServiceDiscovery, _ chan confFile) {
+			release := make(chan error, 1)
+			d.newPipeline = func(cfg pipeline.Config) (sdPipeline, error) {
+				if err := <-release; err != nil {
+					return nil, err
+				}
+				return newWaitTestPipeline(cfg)
+			}
+			require.Equal(t, 202, applyTestCommand(t, d, command(t, d, "add")).Result.Code)
+			require.Equal(t, 202, applyTestCommand(t, d, command(t, d, "enable")).Result.Code)
+			update, err := d.prepareDyncfgCommand(command(t, d, "update"))
+			require.NoError(t, err)
+			release <- errors.New("not reachable yet")
+			require.Eventually(t, func() bool {
+				entry, ok := d.exposed.LookupByKey(key)
+				return ok && entry.Status == dyncfg.StatusFailed
+			}, time.Second, time.Millisecond)
+
+			applied, err := update.Apply(t.Context())
+			require.NoError(t, err)
+			applied.Published()
+			close(release)
+
+			assert.Equal(t, 202, applied.Result.Code)
+			requireSaved(t, d)
 		},
 	}
 

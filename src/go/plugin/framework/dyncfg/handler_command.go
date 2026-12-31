@@ -127,26 +127,7 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 			}
 			return result, nil
 		case CommandEnable:
-			if current.Status == StatusRunning {
-				return h.statusResult(fn, current.Cfg, StatusRunning, 200), nil
-			}
-			if current.Status == StatusAccepted && current.Enabled {
-				return h.statusResult(fn, current.Cfg, StatusAccepted, 202), nil
-			}
-			published, err := h.cb.Enable(current.Cfg)
-			if err != nil {
-				return AppliedCommand{}, err
-			}
-			entry := &Entry[C]{
-				Cfg:     current.Cfg,
-				Status:  StatusAccepted,
-				Enabled: true,
-			}
-			h.exposed.Add(entry)
-			h.cb.OnStatusChange(entry, current.Status, fn)
-			result := h.statusResult(fn, entry.Cfg, entry.Status, 202)
-			result.Published = published
-			return result, nil
+			return h.applyEnable(fn, current)
 		case CommandDisable:
 			if current.Status != StatusDisabled {
 				h.cb.Stop(current.Cfg)
@@ -169,12 +150,10 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 			result.Notifications = []Notification{{Kind: NotificationDelete, ID: h.cb.ConfigID(current.Cfg)}}
 			return result, nil
 		case CommandUpdate:
-			if alreadyAdopted(current, next) {
-				code := 200
-				if current.Status == StatusAccepted {
-					code = 202
-				}
-				return h.statusResult(fn, current.Cfg, current.Status, code), nil
+			// A job with this content may have failed since Prepare. It starts again, as with ENABLE.
+			failedSince := activation == nil && current.Status == StatusFailed && sameContent(current, next)
+			if alreadyAdopted(current, next) || failedSince {
+				return h.applyEnable(fn, current)
 			}
 			var published func()
 			status, code := StatusDisabled, 200
@@ -215,6 +194,30 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 	}}, nil
 }
 
+// applyEnable starts the entry unless it already runs or is about to.
+func (h *Handler[C]) applyEnable(fn Function, current *Entry[C]) (AppliedCommand, error) {
+	if current.Status == StatusRunning {
+		return h.statusResult(fn, current.Cfg, StatusRunning, 200), nil
+	}
+	if current.Status == StatusAccepted && current.Enabled {
+		return h.statusResult(fn, current.Cfg, StatusAccepted, 202), nil
+	}
+	published, err := h.cb.Enable(current.Cfg)
+	if err != nil {
+		return AppliedCommand{}, err
+	}
+	entry := &Entry[C]{
+		Cfg:     current.Cfg,
+		Status:  StatusAccepted,
+		Enabled: true,
+	}
+	h.exposed.Add(entry)
+	h.cb.OnStatusChange(entry, current.Status, fn)
+	result := h.statusResult(fn, entry.Cfg, entry.Status, 202)
+	result.Published = published
+	return result, nil
+}
+
 // checkPolicy tells why the entry does not allow the command. The code is 0 when it does.
 func (h *Handler[C]) checkPolicy(command Command, entry *Entry[C]) (code int, message string) {
 	if entry == nil {
@@ -253,8 +256,12 @@ func (h *Handler[C]) checkPolicy(command Command, entry *Entry[C]) (code int, me
 
 // alreadyAdopted reports whether the entry already runs with this content, or is about to.
 func alreadyAdopted[C Config](entry *Entry[C], next C) bool {
-	return (entry.Status == StatusRunning || entry.Status == StatusAccepted && entry.Enabled) &&
-		entry.Cfg.SourceType() == "dyncfg" && entry.Cfg.Hash() == next.Hash()
+	return (entry.Status == StatusRunning || entry.Status == StatusAccepted && entry.Enabled) && sameContent(entry, next)
+}
+
+// sameContent ignores who saved the configuration. A file with this content still needs the conversion to DynCfg.
+func sameContent[C Config](entry *Entry[C], next C) bool {
+	return entry.Cfg.SourceType() == "dyncfg" && entry.Cfg.Hash() == next.Hash()
 }
 
 // rejectedResult leaves the entry as it is and reports its status.

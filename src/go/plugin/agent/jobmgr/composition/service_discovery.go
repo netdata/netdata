@@ -163,7 +163,7 @@ func (sdb *serviceDiscoveryBinding) prepare(
 }
 
 // Preparation owns its candidate and result without the global SD claim. The
-// kernel reacquires that claim before Apply checks the exact predecessor.
+// kernel reacquires that claim before Apply adopts the command.
 func (sdb *serviceDiscoveryBinding) prepareUnclaimed(
 	ctx context.Context,
 	input functionadapter.HandlerInput,

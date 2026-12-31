@@ -49,8 +49,11 @@ The component may replace the exposed entry between the two phases: it loads fil
 time, in particular while the plugin starts and the Agent sends the saved configurations. The Agent sends each command
 once, so such a change must not refuse a command that is still valid. ADD replaces whatever is exposed by then. UPDATE
 passes the current configuration to `Accept`, and drops its candidate when the configuration is disabled by then or
-already has this content. Only an UPDATE that needs an activation and has prepared none returns 409, for example when
-a disabled configuration was enabled meanwhile. The caller must keep the commands for one configuration in order.
+already has this content. UPDATE prepares no candidate for content that is being started. If that start has failed by
+then, the configuration starts again, as with ENABLE.
+
+The caller must keep the commands for one configuration in order. An UPDATE that needs a candidate and has prepared
+none returns 409. This guards against a second command between the two phases.
 
 The caller must apply or dispose a prepared command exactly once. Canceled Apply,
 unused candidates and explicit Dispose release unaccepted preflight resources.
