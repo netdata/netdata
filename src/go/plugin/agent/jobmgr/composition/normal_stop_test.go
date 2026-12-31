@@ -64,17 +64,26 @@ func TestProcessNormalStopLogsNoErrors(t *testing.T) {
 
 				stop(t, p.controls, p.input)
 
+				// The plugin exits here, so every event has to be recorded by now.
 				require.NoError(t, <-p.done)
-				synctest.Wait()
-				released := 0
+				contained, released := map[string]int{}, map[string]int{}
 				for _, event := range p.diagnostics.snapshot()[events:] {
 					require.Equalf(t, jobmgr.DiagnosticInfo, event.Level, "%+v", event)
-					if event.Name == "job manager contained attempt released" {
-						released++
+					switch event.Name {
+					case "job manager attempt contained":
+						contained[event.Resource]++
+					case "job manager contained attempt released":
+						released[event.Resource]++
 					}
 				}
-				// The pipeline holds two attempts: one for its name and one for its file.
-				require.Equal(t, 3+2, released)
+				require.Equal(t, contained, released)
+				// The pipeline holds two attempts, one for its name and one for its file. Stopping the first
+				// also ends the second, which is contained only if the stop reaches it before it is gone.
+				pipeline := released["service discovery pipeline"]
+				require.Contains(t, []int{1, 2}, pipeline)
+				require.Equal(t, map[string]int{
+					"module_job0": 1, "module_job1": 1, "module_job2": 1, "service discovery pipeline": pipeline,
+				}, released)
 				require.NotContains(t, p.output.From(output), "status failed")
 			})
 		})
