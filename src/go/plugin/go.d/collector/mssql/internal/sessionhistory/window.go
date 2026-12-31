@@ -44,16 +44,14 @@ type expectedHeads struct {
 
 // Unsampled describes an interval with missing samples or blockers.
 type Unsampled struct {
-	From, To     time.Time
-	Text         string
+	From, To time.Time
+	Text     string
+	// MissingHeads is set for the time of samples that lack blockers. It can lie in a gap, when reports lost them.
 	MissingHeads bool
 	// Reported is set by SampledTime when SQL Server reported lock waits for this time.
-	Reported  bool
-	gapPrefix string
+	Reported bool
+	gap      *Gap
 }
-
-// Sampled reports whether the interval has samples. Then only blockers are missing.
-func (u *Unsampled) Sampled() bool { return u.MissingHeads && u.gapPrefix == "" }
 
 type span struct{ from, to time.Time }
 
@@ -112,10 +110,10 @@ func (s *Stream) Window(ctx context.Context, from, to time.Time) (*Window, error
 	for _, gap := range gaps {
 		covered = append(covered, span{gap.From, gap.To})
 		part := Unsampled{
-			From:      later(gap.From, from),
-			To:        earlier(gap.To, to),
-			Text:      gap.Summary(),
-			gapPrefix: gap.SampleIDPrefix(),
+			From: later(gap.From, from),
+			To:   earlier(gap.To, to),
+			Text: gap.Summary(),
+			gap:  &gap,
 		}
 		if part.To.Sub(part.From) >= least {
 			w.Unsampled = append(w.Unsampled, part)
@@ -190,11 +188,13 @@ func (w *Window) readSamples(
 	}
 	for _, gap := range expected {
 		if found[gap] < gap.Samples {
-			gap.Result, gap.Reason = GapIncomplete, "some are no longer stored"
+			gap.Result, gap.Reason = GapIncomplete, reportsDeleted
 		}
 	}
 	return samples, endCoverageStart, sampledAfter, nil
 }
+
+const reportsDeleted = "some are no longer stored"
 
 func reportPrefix(id string) string {
 	return id[:strings.LastIndexByte(id, '-')+1]
@@ -250,8 +250,8 @@ func (w *Window) CheckHeads(
 func (w *Window) addLost(found map[string]int) {
 	gaps := make(map[string]*Unsampled)
 	for i := range w.Unsampled {
-		if prefix := w.Unsampled[i].gapPrefix; prefix != "" {
-			gaps[prefix] = &w.Unsampled[i]
+		if gap := w.Unsampled[i].gap; gap != nil {
+			gaps[gap.SampleIDPrefix()] = &w.Unsampled[i]
 		}
 	}
 	var lost []Unsampled
@@ -263,13 +263,10 @@ func (w *Window) addLost(found map[string]int) {
 		if want.cut {
 			text = "The sample row limit left out some blockers"
 		}
-		// Replace a gap's coverage claim instead of showing contradictory notes for the same time.
-		if gap := gaps[reportPrefix(id)]; gap != nil {
-			if !gap.MissingHeads || want.cut {
-				gap.Text = text
-				gap.MissingHeads = true
-			}
-			continue
+		// The gap was complete when it was written. Now it cannot say that nothing is lost.
+		if part := gaps[reportPrefix(id)]; part != nil && part.gap.Result == GapComplete {
+			part.gap.Result, part.gap.Reason = GapIncomplete, reportsDeleted
+			part.Text = part.gap.Summary()
 		}
 		lost = append(lost, Unsampled{
 			From:         want.at.Add(-want.duration),

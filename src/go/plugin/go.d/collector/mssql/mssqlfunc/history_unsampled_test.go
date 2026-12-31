@@ -125,8 +125,21 @@ func TestUnsampledRows(t *testing.T) {
 				{"Blockers missing", 20, 30, []string{"10s", cut, "order"}},
 			},
 		},
+		"a report in a gap lacks blockers": {
+			parts:   []part{{from: 0, to: 60, text: down}, {from: 30, to: 40, text: cut, missingHeads: true}},
+			samples: []sample{{20, 30}, {30, 40}, {40, 50}, {60, 100}},
+			want: []row{
+				{"30% not recorded", 0, 60, []string{"30s", down}},
+				{"Blockers missing", 30, 40, []string{"10s", cut, "order"}},
+			},
+		},
+		"the longest part ends last": {
+			parts:   []part{{from: 0, to: 60, text: down}, {from: 10, to: 20, text: down}},
+			samples: []sample{{60, 100}},
+			want:    []row{{"60% not recorded", 0, 60, []string{"1m0s"}}},
+		},
 		"SQL Server reported waits for a part": {
-			parts:   []part{{from: 0, to: 20, text: down}, {from: 30, to: 40, text: down, reported: true}},
+			parts:   []part{{from: 0, to: 20, text: down, reported: true}, {from: 30, to: 40, text: down}},
 			samples: []sample{{20, 30}, {40, 100}},
 			want:    []row{{"30% not recorded", 0, 40, []string{"30s", "2 parts", down, blockingHistoryName(t)}}},
 		},
@@ -153,12 +166,14 @@ func TestUnsampledRows(t *testing.T) {
 				})
 			}
 
-			got := unsampledRows(parts, samples, at(0), at(100), "samples")
+			const without = "what this Function reads"
+			got := unsampledRows(parts, samples, at(0), at(100), without)
 			require.Len(t, got, len(test.want))
 			for i, want := range test.want {
 				assert.Equal(t, want.name, got[i].name)
 				assert.Equal(t, at(want.first), got[i].first)
 				assert.Equal(t, at(want.last), got[i].last)
+				assert.Equal(t, got[i].id == unsampledRowID, strings.Contains(got[i].note, without))
 				for _, text := range want.note {
 					assert.Contains(t, got[i].note, text)
 				}
@@ -174,8 +189,8 @@ func blockingHistoryName(t *testing.T) string {
 	return name
 }
 
-// TestSplitBySamples_MatchesCount compares the result with a count of each single second.
-func TestSplitBySamples_MatchesCount(t *testing.T) {
+// TestMissingTime_MatchesCount compares the result with a count of each single second.
+func TestMissingTime_MatchesCount(t *testing.T) {
 	const seconds = 200
 	start := time.Now().Truncate(time.Hour)
 	at := func(second int) time.Time { return start.Add(time.Duration(second) * time.Second) }
@@ -203,21 +218,19 @@ func TestSplitBySamples_MatchesCount(t *testing.T) {
 		}
 		slices.SortFunc(parts, func(a, b sessionhistory.Unsampled) int { return a.From.Compare(b.From) })
 
-		want := make([]sampledSplit, len(parts))
+		want := make([]time.Duration, len(parts))
 		for i, part := range parts {
 			for second := range seconds {
 				if counted[second] || at(second).Before(part.From) || !at(second).Before(part.To) {
 					continue
 				}
 				counted[second] = true
-				if sampled[second] {
-					want[i].with += time.Second
-				} else {
-					want[i].without += time.Second
+				if !sampled[second] {
+					want[i] += time.Second
 				}
 			}
 		}
-		require.Equal(t, want, splitBySamples(parts, samples), "parts %v, samples %v", parts, samples)
+		require.Equal(t, want, missingTime(parts, samples), "parts %v, samples %v", parts, samples)
 	}
 }
 
@@ -242,9 +255,19 @@ func TestUnsampledRows_ListsLongestGaps(t *testing.T) {
 	require.Len(t, lines, gapsListed+1)
 	for i, part := range parts[gaps-gapsListed:] {
 		assert.True(t, strings.HasPrefix(lines[i], part.From.UTC().Format(time.DateTime)), lines[i])
+		assert.Equal(t, 1, strings.Count(lines[i], part.From.UTC().Format(time.DateOnly)), "the same day only once")
 	}
 	assert.Contains(t, lines[gapsListed], "20 more")
 	assert.Contains(t, lines[gapsListed], "6m30s") // 10 to 29 seconds
+
+	// The list shows from when to when, so a long gap counts as long, also when reports fill most of it.
+	long := parts[gaps-1]
+	reports := []sessionhistory.SampledPart{{
+		From: long.From,
+		To:   long.To.Add(-time.Second),
+	}}
+	rows = unsampledRows(parts, reports, start, start.Add(gaps*time.Minute), "samples")
+	assert.Contains(t, rows[0].gaps, long.From.UTC().Format(time.DateTime))
 
 	rows = unsampledRows(parts[:gapsListed], nil, start, start.Add(time.Hour), "samples")
 	assert.Len(t, strings.Split(rows[0].gaps, "\n"), gapsListed, "no line for the rest")

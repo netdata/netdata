@@ -344,10 +344,11 @@ times without samples.
 between `after` and `before` (default last hour). To find who blocked most,
 set `view` to `application`, `host` or `login`: rows of single blockers add
 up to less. `application` selects one, with an ID from the options in a
-data response. The row `unsampled` is as in `mssql:query-waits`. The row
-`blockers_missing` means that samples lack some blockers, so the ranking
-can be wrong. SQL Server reports are best effort, so an empty result
-cannot rule out blocking.
+data response. The row `unsampled` tells how much of the timeframe has
+neither samples nor SQL Server reports, so it can say less than in
+`mssql:query-waits`. The row `blockers_missing` means that samples lack
+some blockers, so the ranking can be wrong. SQL Server reports are best
+effort, so an empty result cannot rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
 10 seconds, plus recovered reports. All three use `server` instead of
 `__job` and serve retained history even after a job is disabled or

@@ -31,32 +31,32 @@ type unsampledRow struct {
 	gaps        string // the single times, one per line
 }
 
-// unsampledRows returns at most two rows: one for the times without samples, and one for the samples that lack blockers.
-// The parts are in order of time, and so are the samples, which do not overlap. The note says without what the time is.
+// unsampledRows returns at most two rows: one for the times without samples, and one for the samples that lack
+// blockers. The parts are in order of time, and so are the samples, which do not overlap. The note says without what the
+// time is.
 func unsampledRows(
 	parts []sessionhistory.Unsampled,
 	samples []sessionhistory.SampledPart,
 	after, before time.Time,
 	without string,
 ) []unsampledRow {
-	var unsampled, incomplete []sessionhistory.Unsampled
+	var unsampled []sessionhistory.Unsampled
+	var incomplete unsampledTimes
 	reported := false
 	for _, part := range parts {
-		if !part.Sampled() {
-			unsampled = append(unsampled, part)
-			reported = reported || part.Reported
-		}
-		// The samples in a gap are made from reports and can lack blockers too. Then the gap belongs to both rows.
 		if part.MissingHeads {
-			incomplete = append(incomplete, part)
+			incomplete = append(incomplete, unsampledTime{part, part.To.Sub(part.From)})
+			continue
 		}
+		unsampled = append(unsampled, part)
+		reported = reported || part.Reported
 	}
 
 	var rows []unsampledRow
 	if len(unsampled) > 0 {
 		times := make(unsampledTimes, len(unsampled))
-		for i, part := range splitBySamples(unsampled, samples) {
-			times[i] = unsampledTime{unsampled[i], part.without}
+		for i, missing := range missingTime(unsampled, samples) {
+			times[i] = unsampledTime{unsampled[i], missing}
 		}
 		row := times.row("without " + without)
 		row.id = unsampledRowID
@@ -67,11 +67,7 @@ func unsampledRows(
 		rows = append(rows, row)
 	}
 	if len(incomplete) > 0 {
-		times := make(unsampledTimes, len(incomplete))
-		for i, part := range splitBySamples(incomplete, samples) {
-			times[i] = unsampledTime{incomplete[i], part.with}
-		}
-		row := times.row("with missing blockers")
+		row := incomplete.row("with missing blockers")
 		row.id, row.name = missingBlockersRowID, "Blockers missing"
 		row.note += " The order of the rows can be wrong."
 		rows = append(rows, row)
@@ -95,12 +91,10 @@ func missingShare(missing, timeframe time.Duration) string {
 	}
 }
 
-type sampledSplit struct{ with, without time.Duration }
-
-// splitBySamples returns how much of each part has samples and how much has none. Blocking History has gaps with samples
-// that were made from reports. Where parts overlap, only the first one counts.
-func splitBySamples(parts []sessionhistory.Unsampled, samples []sessionhistory.SampledPart) []sampledSplit {
-	split := make([]sampledSplit, len(parts))
+// missingTime returns how much of each part has no samples. Blocking History has gaps with samples that were made from
+// reports. Where parts overlap, only the first one counts.
+func missingTime(parts []sessionhistory.Unsampled, samples []sessionhistory.SampledPart) []time.Duration {
+	missing := make([]time.Duration, len(parts))
 	var counted time.Time
 	next := 0
 	for i, part := range parts {
@@ -109,16 +103,16 @@ func splitBySamples(parts []sessionhistory.Unsampled, samples []sessionhistory.S
 			continue
 		}
 		counted = part.To
+		missing[i] = part.To.Sub(from)
 		for ; next < len(samples) && samples[next].From.Before(part.To); next++ {
-			with := earlier(samples[next].To, part.To).Sub(later(samples[next].From, from))
-			split[i].with += max(0, with)
+			sampled := earlier(samples[next].To, part.To).Sub(later(samples[next].From, from))
+			missing[i] -= max(0, sampled)
 			if samples[next].To.After(part.To) {
 				break // the next part can have the rest of this sample
 			}
 		}
-		split[i].without = part.To.Sub(from) - split[i].with
 	}
-	return split
+	return missing
 }
 
 // unsampledTime is a part of the timeframe and the time of it that counts.
@@ -178,7 +172,9 @@ func (t unsampledTimes) mainReason() (text string, counted time.Duration, only b
 // list returns the longest parts in order of time, one per line, and a line for the rest.
 func (t unsampledTimes) list() string {
 	listed := slices.Clone(t)
-	slices.SortStableFunc(listed, func(a, b unsampledTime) int { return cmp.Compare(b.counted, a.counted) })
+	slices.SortStableFunc(listed, func(a, b unsampledTime) int {
+		return cmp.Compare(b.To.Sub(b.From), a.To.Sub(a.From))
+	})
 	rest := listed[min(len(listed), gapsListed):]
 	listed = listed[:len(listed)-len(rest)]
 	slices.SortStableFunc(listed, func(a, b unsampledTime) int { return a.From.Compare(b.From) })

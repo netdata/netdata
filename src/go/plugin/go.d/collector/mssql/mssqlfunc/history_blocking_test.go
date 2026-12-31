@@ -305,8 +305,9 @@ func TestBlockingHistory(t *testing.T) {
 				MinWait: 20 * time.Second,
 			}},
 			want: []string{
-				"58% not recorded 20-120: Some rows that name blockers are no longer stored",
-				"Blockers missing 20-120: Some rows that name blockers are no longer stored",
+				"58% not recorded 20-120: Some lock wait reports may be missing: some are no longer stored " +
+					"(SQL Server reporting is best effort, estimated wait threshold 20s)",
+				"Blockers missing 30-40: Some rows that name blockers are no longer stored",
 				"Session 52: 10 1 10 21, 40-40, 1 of 3 samples, app-52, SQL Server reports",
 			},
 		},
