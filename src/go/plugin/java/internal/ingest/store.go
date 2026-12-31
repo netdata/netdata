@@ -172,6 +172,10 @@ func delayed(stamp uint64, now time.Time) bool {
 	return stamp != 0 && stamp <= math.MaxInt64 && now.Sub(time.Unix(0, int64(stamp))) >= maxDelay
 }
 
+// started reports whether something began before the arrival of its export. It can begin after the stamp,
+// because the JVM takes the stamp first and then collects the values.
+func started(start uint64, now time.Time) bool { return start <= uint64(now.UnixNano()) }
+
 // Ingest validates complete snapshots independently. A missing HTTP stream
 // makes the aggregate ambiguous, but cannot invalidate pool measurements.
 func (s *Store) Ingest(

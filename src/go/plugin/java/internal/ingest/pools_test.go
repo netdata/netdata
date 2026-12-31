@@ -18,6 +18,10 @@ import (
 
 func TestBadPoolSnapshotPreservesHTTP(t *testing.T) {
 	for name, change := range map[string]func(*metricsv1.ScopeMetrics){
+		"start in the future": func(s *metricsv1.ScopeMetrics) {
+			p := s.Metrics[0].GetGauge().DataPoints[0]
+			p.StartTimeUnixNano = p.TimeUnixNano + uint64(time.Minute)
+		},
 		"scope":          func(s *metricsv1.ScopeMetrics) { s.Scope.Name = "unknown" },
 		"version":        func(s *metricsv1.ScopeMetrics) { s.Scope.Version = "unknown" },
 		"unit":           func(s *metricsv1.ScopeMetrics) { s.Metrics[0].Unit = "pool" },

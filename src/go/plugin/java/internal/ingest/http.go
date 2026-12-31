@@ -159,7 +159,8 @@ func validSummary(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric) bool {
 
 func (e *httpExport) record(p *metricsv1.HistogramDataPoint, servlet bool, now time.Time) bool {
 	status, ok := responseStatus(p.GetAttributes())
-	if !ok || !current(p.GetTimeUnixNano(), now, maxDelay) || !validHistogram(p) {
+	if !ok || !current(p.GetTimeUnixNano(), now, maxDelay) || !started(p.StartTimeUnixNano, now) ||
+		!validHistogram(p) {
 		return false
 	}
 	k := stream{
@@ -218,7 +219,7 @@ func responseStatus(attrs []*commonv1.KeyValue) (int64, bool) {
 }
 
 func validHistogram(p *metricsv1.HistogramDataPoint) bool {
-	if p.Flags != 0 || p.StartTimeUnixNano == 0 || p.StartTimeUnixNano >= p.TimeUnixNano ||
+	if p.Flags != 0 || p.StartTimeUnixNano == 0 ||
 		p.Sum == nil || *p.Sum < 0 || math.IsNaN(*p.Sum) || math.IsInf(*p.Sum, 0) ||
 		len(p.BucketCounts) != len(bounds)+1 || !slices.Equal(p.ExplicitBounds, bounds[:]) {
 		return false

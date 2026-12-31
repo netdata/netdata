@@ -77,7 +77,7 @@ func (e *poolExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now
 			e.late = true
 			return
 		}
-		if !current(p.GetTimeUnixNano(), now, maxDelay) || p.Flags != 0 || p.StartTimeUnixNano > p.TimeUnixNano ||
+		if !current(p.GetTimeUnixNano(), now, maxDelay) || p.Flags != 0 || !started(p.StartTimeUnixNano, now) ||
 			e.stamp != 0 && e.stamp != p.TimeUnixNano || !e.record(m.Name, p) {
 			e.invalid = true
 			return

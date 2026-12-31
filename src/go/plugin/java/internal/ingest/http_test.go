@@ -95,6 +95,34 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	assert.Equal(t, 2.0, got.Duration.Count)
 }
 
+// The JVM takes the stamp of an export first and then collects the values. What begins in between starts after the stamp.
+func TestStartDuringExport(t *testing.T) {
+	req := readFixture(t)
+	s := collectingStore(t, req)
+	hist := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram()
+	first := proto.CloneOf(hist.DataPoints[0])
+	first.Attributes[0].Value.Value = &commonv1.AnyValue_IntValue{IntValue: 500}
+	hist.DataPoints = append(hist.DataPoints, first)
+	now := observed.Add(time.Second)
+	at(req, now)
+	during := uint64(now.Add(2 * time.Millisecond).UnixNano())
+	first.StartTimeUnixNano = during
+	for _, m := range req.ResourceMetrics[0].ScopeMetrics[1].Metrics {
+		m.GetGauge().DataPoints[0].StartTimeUnixNano = during
+	}
+	for _, requests := range []uint64{first.Count, 0} {
+		_, err := s.Ingest(fixtureInstance, req, now.Add(10*time.Millisecond))
+		require.NoError(t, err)
+		rows := s.Collect(now.Add(100*time.Millisecond), maxAge)
+		require.Len(t, rows, 1)
+		require.NotNil(t, rows[0].Interval)
+		assert.Equal(t, requests, rows[0].Interval.Requests)
+		assert.Len(t, rows[0].PoolSamples, 1)
+		now = now.Add(time.Second)
+		at(req, now)
+	}
+}
+
 // The build pins the agent. JVMs with earlier bundles keep running, so an update of
 // the pin adds a version here and keeps the others.
 func TestBundledAgentIsSupported(t *testing.T) {
