@@ -89,6 +89,22 @@ func TestTestSaysWhatTheTableWouldSay(t *testing.T) {
 		},
 		"agent runs, runtime": {load: LoadRuntime, change: func(f *fakehost.Host) { f.Load(f.JVM.ID) }},
 		"agent runs, startup": {load: LoadStartup, change: func(f *fakehost.Host) { f.Proc.StartAgent(f.JVM.PID) }},
+		"loaded, startup": {
+			load: LoadStartup, change: func(f *fakehost.Host) { f.Load(f.JVM.ID) },
+			wantChecks: []bool{false},
+		},
+		"loaded, refused for startup": {
+			load: LoadStartup, change: func(f *fakehost.Host) { f.Load(f.JVM.ID) }, outcome: protocol.Blocked,
+			wantErr: detailLastRun + "The application cannot have the launch option as it is. " + helper, wantChecks: []bool{false},
+		},
+		"loaded, no answer for startup": {
+			load: LoadStartup, change: func(f *fakehost.Host) { f.Load(f.JVM.ID) }, outcome: protocol.Unknown,
+			wantErr: detailLastRun + detailNotTested, wantChecks: []bool{false},
+		},
+		"unconfirmed load, startup": {
+			load: LoadStartup, change: func(f *fakehost.Host) { f.Mark(f.JVM.ID) }, outcome: protocol.Blocked,
+			wantErr: detailPriorLoad, wantChecks: []bool{false},
+		},
 		"unconfirmed load": {
 			load: LoadRuntime, change: func(f *fakehost.Host) { f.Mark(f.JVM.ID) },
 			wantErr: detailPriorLoad,

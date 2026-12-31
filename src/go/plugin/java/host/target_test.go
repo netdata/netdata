@@ -542,6 +542,7 @@ func TestLoadedJVMNeedsTheOptionForItsNextStart(t *testing.T) {
 			outcome: protocol.Blocked, checks: 1,
 			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",
 		},
+		"unknown": {outcome: protocol.Unknown, checks: 1, detail: detailLastRun + "detail of the helper"},
 		"refused in spite of the option": {
 			outcome: protocol.Blocked, change: optionAdded(time.Second), checks: 1,
 			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",

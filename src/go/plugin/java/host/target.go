@@ -33,6 +33,9 @@ type assessment struct {
 	// outlook tells what ends the monitoring of a JVM that sends data, if Netdata knows
 	// something.
 	outlook string
+	// ends is set when the next start would not have the agent, whatever the user does
+	// about the launch option.
+	ends bool
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
 	// wanted is what the helper shall do next.
@@ -108,6 +111,7 @@ func detailNever(app jvm.Application) string {
 		"To monitor the application, change load in this job: runtime loads the agent now, to try it. "+
 		"startup loads it with each start of the application, to keep it. "+
 		"To do this for all applications at once, change load in the service discovery jvm instead. "+
+		"Jobs that you have edited keep their own value. "+
 		"Both are in Space Settings > Configurations.", app.JobName())
 }
 
@@ -188,8 +192,11 @@ func (h *Host) assessRestart(a *assessment, t *target, reg *Registration, busy b
 		// The check is still to come, or the next start has the option.
 	case statusNoOption:
 		a.outlook = next.detail
+	case protocol.Unknown:
+		a.outlook, a.ends = detailLastRun+next.detail, true
 	default:
 		a.outlook = detailLastRun + "The application cannot have the launch option as it is. " + next.detail
+		a.ends = true
 	}
 }
 

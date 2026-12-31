@@ -92,10 +92,14 @@ func (h *Host) examine(job *Registration) (*task, error) {
 			}
 			continue
 		}
+		detail := a.detail
 		if a.canCollect() || exports[t.ID.String()].Fresh {
-			continue
+			if !a.ends {
+				continue
+			}
+			detail = a.outlook
 		}
-		err := errors.New(a.detail)
+		err := errors.New(detail)
 		if len(jvms) > 1 {
 			err = fmt.Errorf("process %d: %w", t.PID, err)
 		}
@@ -111,7 +115,7 @@ func (h *Host) examine(job *Registration) (*task, error) {
 	return nil, obstacle
 }
 
-// canCollect reports whether the JVM has the agent, or can have it after a load or
+// canCollect reports whether the JVM has the agent now, or can have it after a load or
 // with the launch option.
 func (a *assessment) canCollect() bool {
 	switch a.status {
