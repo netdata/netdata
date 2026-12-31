@@ -462,7 +462,15 @@ func TestLatency(t *testing.T) {
 		},
 		"above the last bound": {
 			requests: map[int]float64{0: 10, 14: 90}, sum: 2700,
-			average: 27, p95: 10,
+			average: 27, p95: 27,
+		},
+		"few requests above the last bound": {
+			requests: map[int]float64{0: 90, 14: 10}, sum: 120,
+			average: 1.2, p95: 10,
+		},
+		"5 % above the last bound": {
+			requests: map[int]float64{0: 95, 14: 5}, sum: 5000,
+			average: 50, p95: .005,
 		},
 		"one request above the last bound": {
 			requests: map[int]float64{14: 1}, sum: 30,

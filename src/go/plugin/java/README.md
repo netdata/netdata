@@ -391,7 +391,8 @@ gets a part of its ID, too.
   its beginning doesn't hide this response. It gets its last value one second after its JVM has ended.
 - The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes
   longer than all of them together, so this is its limit. With less than 20 requests in a second, it stands for the
-  slowest one, so it is never shown below the average.
+  slowest one, so it is never shown below the average. The last range has no upper limit, so there it is 10 seconds or
+  the average, if this is longer.
 - Durations need the Tomcat instrumentation. An application that reports only the Servlet instrumentation has no
   charts of the duration, because a part of each request can be missing there.
 

@@ -234,10 +234,12 @@ func latency(h *metrix.HistogramPoint) (average, p95 float64) {
 	if h == nil || h.Count == 0 {
 		return math.NaN(), math.NaN()
 	}
+	average = h.Sum / h.Count
+	p95, limited := percentile95(h)
 	// No request takes longer than all of them together.
-	average, p95 = h.Sum/h.Count, min(percentile95(h), h.Sum)
-	if h.Count < 20 {
-		// It is the slowest request then, so it cannot be below the average.
+	p95 = min(p95, h.Sum)
+	if h.Count < 20 || !limited {
+		// It is the slowest request then, or only its lower limit is known. An average above it is closer.
 		p95 = max(p95, average)
 	}
 	return average, p95
@@ -245,17 +247,17 @@ func latency(h *metrix.HistogramPoint) (average, p95 float64) {
 
 // percentile95 estimates the duration that 95 % of the requests do not exceed. It assumes
 // that the requests are spread evenly over their range. The last range has no upper bound,
-// so its lower one stands for it.
-func percentile95(h *metrix.HistogramPoint) float64 {
+// so its lower one stands for it, and limited is false.
+func percentile95(h *metrix.HistogramPoint) (duration float64, limited bool) {
 	rank := 0.95 * h.Count
 	var lower, below float64
 	for _, b := range h.Buckets {
 		if b.CumulativeCount >= rank {
-			return lower + (b.UpperBound-lower)*(rank-below)/(b.CumulativeCount-below)
+			return lower + (b.UpperBound-lower)*(rank-below)/(b.CumulativeCount-below), true
 		}
 		lower, below = b.UpperBound, b.CumulativeCount
 	}
-	return lower
+	return lower, false
 }
 
 // observeDuration writes a gap when there is no histogram. Snapshot histograms

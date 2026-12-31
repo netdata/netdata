@@ -692,7 +692,7 @@ modules:
           charts of its own. When Netdata restarts, a JVM that has shared its service can start new charts, too.
         - **Duration** covers the time inside the server. A second without requests has no duration. The average is
           exact. The 95th percentile is an estimate from the ranges of the heatmap, so it can be off by the width of a
-          range. Above 10 seconds it can stay at 10. Over a longer time, the charts show
+          range. Above 10 seconds it shows 10, or the average when this is higher. Over a longer time, the charts show
           the average of the values of each second. Netdata omits durations when it cannot establish that the whole
           request was observed.
         - **Errors:** a second with a response that has no status code has no value for `5xx`. The chart of these
