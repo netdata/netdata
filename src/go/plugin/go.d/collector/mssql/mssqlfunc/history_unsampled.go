@@ -32,11 +32,12 @@ type unsampledRow struct {
 }
 
 // unsampledRows returns at most two rows: one for the times without samples, and one for the samples that lack blockers.
-// The parts are in order of time, and so are the samples, which do not overlap.
+// The parts are in order of time, and so are the samples, which do not overlap. The note says without what the time is.
 func unsampledRows(
 	parts []sessionhistory.Unsampled,
 	samples []sessionhistory.SampledPart,
 	after, before time.Time,
+	without string,
 ) []unsampledRow {
 	var unsampled, incomplete []sessionhistory.Unsampled
 	reported := false
@@ -57,7 +58,7 @@ func unsampledRows(
 		for i, part := range splitBySamples(unsampled, samples) {
 			times[i] = unsampledTime{unsampled[i], part.without}
 		}
-		row := times.row("without samples")
+		row := times.row("without " + without)
 		row.id = unsampledRowID
 		row.name = missingShare(times.total(), before.Sub(after)) + " not recorded"
 		if reported {
@@ -176,7 +177,6 @@ func (t unsampledTimes) mainReason() (text string, counted time.Duration, only b
 
 // list returns the longest parts in order of time, one per line, and a line for the rest.
 func (t unsampledTimes) list() string {
-	const layout = "2006-01-02 15:04:05"
 	listed := slices.Clone(t)
 	slices.SortStableFunc(listed, func(a, b unsampledTime) int { return cmp.Compare(b.counted, a.counted) })
 	rest := listed[min(len(listed), gapsListed):]
@@ -185,8 +185,12 @@ func (t unsampledTimes) list() string {
 
 	lines := make([]string, 0, len(listed)+1)
 	for _, part := range listed {
-		lines = append(lines, fmt.Sprintf(
-			"%s to %s UTC: %s", part.From.UTC().Format(layout), part.To.UTC().Format(layout), part.Text))
+		from, to := part.From.UTC(), part.To.UTC()
+		end := to.Format(time.TimeOnly)
+		if from.Format(time.DateOnly) != to.Format(time.DateOnly) {
+			end = to.Format(time.DateTime)
+		}
+		lines = append(lines, fmt.Sprintf("%s to %s UTC: %s", from.Format(time.DateTime), end, part.Text))
 	}
 	if len(rest) > 0 {
 		lines = append(lines, fmt.Sprintf("and %d more, %s in total", len(rest), formatGapDuration(rest.total())))

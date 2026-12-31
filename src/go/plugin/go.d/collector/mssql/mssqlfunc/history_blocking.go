@@ -191,9 +191,6 @@ func blockingHistoryFunctionConfig() funcapi.FunctionConfig {
 	}
 }
 
-// blockingGaps are the times in the column Gaps.
-const blockingGaps = "without samples or with missing blockers"
-
 const olderRowsNote = "Blocked Sessions leaves out what an earlier version of Netdata recorded"
 
 // blockerLine is what a blocker did in the timeframe, or an unsampledRow.
@@ -486,7 +483,7 @@ func readBlockingHistory(
 	result := &blockingHistoryResult{
 		applications: blockingApplicationOptions(applications.ranked(strings.Compare), request.application),
 	}
-	unsampled := unsampledRows(window.Unsampled, window.Samples, after, before)
+	unsampled := unsampledRows(window.Unsampled, window.Samples, after, before, "samples or reports")
 	if request.view.value == nil {
 		result.lines = append(unsampledLines(unsampled), blockers.ranked(before, len(window.Samples))...)
 		return result, nil
@@ -723,7 +720,10 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			),
 			func(l *blockerLine) any { return optional(l.source()) },
 		),
-		column(gapsColumnMeta(blockingGaps), func(l *blockerLine) any { return optional(l.gaps) }),
+		column(
+			gapsColumnMeta("without samples or with missing blockers"),
+			func(l *blockerLine) any { return optional(l.gaps) },
+		),
 		column(
 			keyColumnMeta(
 				blockerIDColumn,

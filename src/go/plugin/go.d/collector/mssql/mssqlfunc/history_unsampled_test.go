@@ -153,7 +153,7 @@ func TestUnsampledRows(t *testing.T) {
 				})
 			}
 
-			got := unsampledRows(parts, samples, at(0), at(100))
+			got := unsampledRows(parts, samples, at(0), at(100), "samples")
 			require.Len(t, got, len(test.want))
 			for i, want := range test.want {
 				assert.Equal(t, want.name, got[i].name)
@@ -233,7 +233,7 @@ func TestUnsampledRows_ListsLongestGaps(t *testing.T) {
 			Text: "down",
 		})
 	}
-	rows := unsampledRows(parts, nil, start, start.Add(gaps*time.Minute))
+	rows := unsampledRows(parts, nil, start, start.Add(gaps*time.Minute), "samples")
 	require.Len(t, rows, 1)
 	assert.Equal(t, parts[0].From, rows[0].first)
 	assert.Equal(t, parts[gaps-1].To, rows[0].last)
@@ -245,8 +245,9 @@ func TestUnsampledRows_ListsLongestGaps(t *testing.T) {
 	}
 	assert.Contains(t, lines[gapsListed], "20 more")
 	assert.Contains(t, lines[gapsListed], "6m30s") // 10 to 29 seconds
-	assert.Len(t, strings.Split(unsampledRows(parts[:gapsListed], nil, start, start.Add(time.Hour))[0].gaps, "\n"),
-		gapsListed, "no line for the rest")
+
+	rows = unsampledRows(parts[:gapsListed], nil, start, start.Add(time.Hour), "samples")
+	assert.Len(t, strings.Split(rows[0].gaps, "\n"), gapsListed, "no line for the rest")
 }
 
 // On the first day most of the timeframe is before the first sample. Both Functions tell the same.
@@ -280,6 +281,8 @@ func TestHistory_FirstDay(t *testing.T) {
 			if row["Row ID"] == unsampledRowID {
 				names = append(names, row[column])
 				assert.Contains(t, row["Note"], "23h 50m", column)
+				assert.Contains(t, row["Gaps"], h.start.UTC().Format(time.DateOnly), column)
+				assert.Contains(t, row["Gaps"], first.UTC().Format(time.DateOnly), column)
 			}
 		}
 		assert.Equal(t, []any{">99% not recorded"}, names, column)

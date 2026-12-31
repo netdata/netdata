@@ -468,7 +468,10 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			),
 			group(func(g *blockerGroup) any { return g.blockingTime.Milliseconds() }),
 		),
-		column(gapsColumnMeta(blockingGaps), func(row *blockerGroupRow) any { return optional(row.gaps) }),
+		column(
+			gapsColumnMeta("without samples or with missing blockers"),
+			func(row *blockerGroupRow) any { return optional(row.gaps) },
+		),
 		column(
 			keyColumnMeta(blockerIDColumn, "What the row is about. The data for a chart has the same ID."),
 			func(row *blockerGroupRow) any { return row.id },

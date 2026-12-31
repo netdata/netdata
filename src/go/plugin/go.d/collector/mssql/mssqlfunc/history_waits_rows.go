@@ -130,7 +130,7 @@ func (r *queryWaitsReport) seenIn(line *waitLine) string {
 // unsampledWaitRows returns the row for the times without samples, if there are any.
 func unsampledWaitRows(sampled *sessionhistory.SampledTime, after, before time.Time) []*waitRow {
 	var rows []*waitRow
-	for _, row := range unsampledRows(sampled.Unsampled, sampled.Samples, after, before) {
+	for _, row := range unsampledRows(sampled.Unsampled, sampled.Samples, after, before, "samples") {
 		rows = append(rows, &waitRow{
 			id:       row.id,
 			name:     row.name,
