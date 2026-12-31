@@ -547,6 +547,8 @@ type gateHarness struct {
 	ungated bool
 	// secrets, when set, replaces the runs' secret configuration.
 	secrets *SecretsConfig
+	// restores runs leave it to the Agent to enable or restore their jobs.
+	restores bool
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
@@ -685,6 +687,7 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	h.runs++
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
+	discovery.AutoEnable = discovery.AutoEnable && !h.restores
 	secrets := h.secrets
 	if secrets == nil {
 		secrets = testRunSecrets(t)

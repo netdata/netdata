@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/stretchr/testify/require"
@@ -424,6 +425,35 @@ func TestOwnershipGateSecretStoreRestartOfADecidingWaitKeepsStandby(t *testing.T
 	require.Eventually(t, func() bool { return len(h.statusFrames())-mark >= 2 }, 5*time.Second, time.Millisecond)
 	require.Equal(t, slices.Repeat([]string{dyncfg.StatusStandby.String()}, 2), h.statusFrames()[mark:])
 
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
+// The Agent repeats a restore whose reply it did not get. The repeated command changes nothing, so the job is
+// published as standby also while its activation was woken and decides again.
+func TestOwnershipGateRepeatedRestoreOfADecidingWaitKeepsStandby(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	h := newFakeConsumerHarness(t, &gateHarness{restores: true}, nil)
+	restore := func() {
+		uid := h.submit([]string{"go.d:collector:test", "restore", "g1t1", "1", "enabled", "saved", "job"},
+			`{"update_every":1,"ha":{"name":"`+gateUnitName+`"}}`)
+		h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+		code, body := h.result(uid)
+		require.Equal(t, 202, code, body)
+	}
+	restore()
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	h.generation.dyncfg.NotifyDependencyChanged(joboutput.OwnershipDependencyKind, gateJobID)
+	gateReached(t, entered)
+	restore()
+	require.Eventually(t, func() bool { return len(h.statusFrames()) > mark }, 5*time.Second, time.Millisecond)
+	require.Equal(t, []string{dyncfg.StatusStandby.String()}, h.statusFrames()[mark:])
+
+	release()
 	h.consumer.grant(gateUnitID)
 	h.running()
 }

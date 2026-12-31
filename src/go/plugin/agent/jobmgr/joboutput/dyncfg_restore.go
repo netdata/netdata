@@ -148,7 +148,7 @@ func (dcjc *DynCfgJobController) restorePublication(id string, state *candidateR
 	status := dyncfg.StatusFailed
 	sourceType, source := confgroup.TypeDyncfg, "unavailable"
 	if b := state.Binding; b != nil {
-		status = b.Health
+		status = dcjc.restatedStatus(id, b.Health)
 		sourceType, source = b.Config.SourceType(), b.Config.Source()
 	}
 	config := dyncfg.GraphConfig{ID: id, Module: module, Name: name, Status: status.String()}
