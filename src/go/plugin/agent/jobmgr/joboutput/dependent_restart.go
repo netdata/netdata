@@ -121,9 +121,10 @@ func (dcjc *DynCfgJobController) prepareDependentStop(
 		}
 		reply.restart.pause = pause
 	}
+	// A job that waits for ownership keeps waiting, so its frame restates the wait even if its activation is not parked.
 	return dcjc.prepareMutationAfterApply(
 		ctx, scope, current, nil, permit, resourceRemovalDisposition(current), &postimage,
-		reply, dcjc.configStatusCleanup(scope.ID, dyncfg.StatusAccepted), afterApply,
+		reply, dcjc.configRestatementCleanup(scope.ID, dyncfg.StatusAccepted), afterApply,
 	)
 }
 

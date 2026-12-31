@@ -402,6 +402,32 @@ func TestOwnershipGateRestatesStandbyAcrossASecretStoreRestart(t *testing.T) {
 	h.running()
 }
 
+// A change of its secret store also reaches a standby job whose activation was woken and decides again.
+// The job never left the ownership wait, so every frame shows standby.
+func TestOwnershipGateSecretStoreRestartOfADecidingWaitKeepsStandby(t *testing.T) {
+	h := newGateHarnessWithStore(t)
+	h.addShared(`,"option_str":"${store:vault:main:key}"`)
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	h.generation.dyncfg.NotifyDependencyChanged("secretstore", "vault:main")
+	gateReached(t, entered)
+	update := h.submit([]string{"go.d:secretstore:vault:main", "update"}, `{"value":"new"}`)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+update+" ")
+	code, body := h.result(update)
+	require.Equal(t, 200, code, body)
+
+	release()
+	// The stop of the dependent job and the wait it commits again.
+	require.Eventually(t, func() bool { return len(h.statusFrames())-mark >= 2 }, 5*time.Second, time.Millisecond)
+	require.Equal(t, slices.Repeat([]string{dyncfg.StatusStandby.String()}, 2), h.statusFrames()[mark:])
+
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
 func TestOwnershipGateRestartReachingStandbyAnswers503(t *testing.T) {
 	h := newGateHarness(t)
 	h.addShared("")
