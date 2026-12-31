@@ -27,7 +27,7 @@ pub(crate) struct GeoIpFileSignature {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AsnLookupRecord {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_asn_number")]
     pub(crate) autonomous_system_number: Option<u32>,
     #[serde(default)]
     pub(crate) autonomous_system_organization: Option<String>,
@@ -81,9 +81,9 @@ pub(crate) enum CityValue {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct LocationValue {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_coordinate")]
     pub(crate) latitude: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_coordinate")]
     pub(crate) longitude: Option<f64>,
 }
 
