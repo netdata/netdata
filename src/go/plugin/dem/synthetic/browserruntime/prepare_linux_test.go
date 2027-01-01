@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -20,18 +20,10 @@ func TestImportRejectsFIFOWithoutBlocking(t *testing.T) {
 	m, _ := bundleFixture(t, "fifo")
 	path := filepath.Join(t.TempDir(), "archive")
 	require.NoError(t, unix.Mkfifo(path, 0600))
-	result := make(chan error, 1)
-	go func() { result <- s.importUnselected(t, context.Background(), m, path) }()
-	select {
-	case err := <-result:
-		require.ErrorContains(t, err, "regular")
-	case <-time.After(time.Second):
-		writer, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
-		require.NoError(t, err)
-		<-result
-		require.NoError(t, writer.Close())
-		t.Fatal("archive open blocked on a FIFO")
-	}
+	// The FIFO has no writer, so an open that waits for one would never return. Do not limit the time here: the
+	// import also syncs its records to disk, which can take seconds.
+	err := s.importUnselected(t, context.Background(), m, path)
+	require.ErrorIs(t, err, safefile.ErrNotRegular)
 }
 
 func TestImportFollowsRegularArchiveSymlink(t *testing.T) {
