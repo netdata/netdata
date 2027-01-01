@@ -63,8 +63,6 @@ func (b *blockerGroups) add(row *sessionhistory.StoredSession, selected time.Dur
 			last:     row.Time,
 			byBar:    make([]time.Duration, b.bars.count),
 			blockers: make(blockerLines),
-
-			idleQueries: make(map[string]bool),
 		}
 		b.groups[id] = group
 	}
@@ -108,6 +106,9 @@ func (g *blockerGroup) addIdleQuery(query string) {
 			_, ok := g.queries.times[known]
 			return !ok
 		})
+	}
+	if g.idleQueries == nil {
+		g.idleQueries = make(map[string]bool)
 	}
 	g.idleQueries[query] = true
 }
