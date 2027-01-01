@@ -19,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/containment"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
@@ -546,6 +547,8 @@ type gateHarness struct {
 	ungated bool
 	// secrets, when set, replaces the runs' secret configuration.
 	secrets *SecretsConfig
+	// restores runs leave it to the Agent to enable or restore their jobs.
+	restores bool
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
@@ -595,7 +598,12 @@ func newGateHarnessWithStore(t testing.TB) *gateHarness {
 		"__source__":      confgroup.TypeUser,
 		"__source_type__": confgroup.TypeUser,
 	}}
-	return newFakeConsumerHarness(t, &gateHarness{secrets: secrets}, nil)
+	h := newFakeConsumerHarness(t, &gateHarness{secrets: secrets}, nil)
+	// A Store command is answered as busy while the initial Store is still being acquired.
+	h.output.waitContains(t, "CONFIG go.d:secretstore:vault:main create running ")
+	attempts := h.generation.discovery.BuildContext.Attempts.(*containment.Authority)
+	require.Eventually(t, func() bool { return attempts.Census().Active == 0 }, 5*time.Second, time.Millisecond)
+	return h
 }
 
 // newFakeConsumerHarness starts h over a gate whose consumer is a
@@ -679,6 +687,7 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	h.runs++
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
+	discovery.AutoEnable = discovery.AutoEnable && !h.restores
 	secrets := h.secrets
 	if secrets == nil {
 		secrets = testRunSecrets(t)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/stretchr/testify/require"
@@ -398,6 +399,61 @@ func TestOwnershipGateRestatesStandbyAcrossASecretStoreRestart(t *testing.T) {
 	require.Never(t, func() bool { return slices.Contains(h.statusFrames()[mark:], dyncfg.StatusAccepted.String()) },
 		200*time.Millisecond, time.Millisecond, "frames %v", h.statusFrames()[mark:])
 
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
+// A change of its secret store also reaches a standby job whose activation was woken and decides again.
+// The job never left the ownership wait, so every frame shows standby.
+func TestOwnershipGateSecretStoreRestartOfADecidingWaitKeepsStandby(t *testing.T) {
+	h := newGateHarnessWithStore(t)
+	h.addShared(`,"option_str":"${store:vault:main:key}"`)
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	h.generation.dyncfg.NotifyDependencyChanged("secretstore", "vault:main")
+	gateReached(t, entered)
+	update := h.submit([]string{"go.d:secretstore:vault:main", "update"}, `{"value":"new"}`)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+update+" ")
+	code, body := h.result(update)
+	require.Equal(t, 200, code, body)
+
+	release()
+	// The stop of the dependent job and the wait it commits again.
+	require.Eventually(t, func() bool { return len(h.statusFrames())-mark >= 2 }, 5*time.Second, time.Millisecond)
+	require.Equal(t, slices.Repeat([]string{dyncfg.StatusStandby.String()}, 2), h.statusFrames()[mark:])
+
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
+// The Agent repeats a restore whose reply it did not get. The repeated command changes nothing, so the job is
+// published as standby also while its activation was woken and decides again.
+func TestOwnershipGateRepeatedRestoreOfADecidingWaitKeepsStandby(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	h := newFakeConsumerHarness(t, &gateHarness{restores: true}, nil)
+	restore := func() {
+		uid := h.submit([]string{"go.d:collector:test", "restore", "g1t1", "1", "enabled", "saved", "job"},
+			`{"update_every":1,"ha":{"name":"`+gateUnitName+`"}}`)
+		h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+		code, body := h.result(uid)
+		require.Equal(t, 202, code, body)
+	}
+	restore()
+	h.standby()
+	mark := len(h.statusFrames())
+
+	entered, release := h.probe.holdCreate()
+	t.Cleanup(release)
+	h.generation.dyncfg.NotifyDependencyChanged(joboutput.OwnershipDependencyKind, gateJobID)
+	gateReached(t, entered)
+	restore()
+	require.Eventually(t, func() bool { return len(h.statusFrames()) > mark }, 5*time.Second, time.Millisecond)
+	require.Equal(t, []string{dyncfg.StatusStandby.String()}, h.statusFrames()[mark:])
+
+	release()
 	h.consumer.grant(gateUnitID)
 	h.running()
 }

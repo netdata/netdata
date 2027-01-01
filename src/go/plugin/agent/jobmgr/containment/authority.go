@@ -80,7 +80,8 @@ type Authority struct {
 	stopping       bool
 	retainedTimer  *time.Timer // set at shutdown if attempts are active
 	retainedLogged bool
-	drained        chan struct{}
+	reporting      int           // events being recorded outside the lock
+	drained        chan struct{} // closed at shutdown when no attempt is active and every event is recorded
 }
 
 // attempt is a process-owned worker and its logical settlement.
@@ -122,6 +123,28 @@ func newAuthority(diagnostics jobmgr.DiagnosticObserver, policy policy) (*Author
 		quarantines: make(map[identityKey]struct{}),
 		drained:     make(chan struct{}),
 	}, nil
+}
+
+// unlockAndReport releases the lock and records the events. The plugin exits
+// after Shutdown, so Shutdown waits for them.
+func (a *Authority) unlockAndReport(events ...jobmgr.DiagnosticEvent) {
+	a.reporting++
+	a.mu.Unlock()
+	for _, event := range events {
+		jobmgr.ObserveDiagnostic(a.diagnostics, event)
+	}
+	a.mu.Lock()
+	a.reporting--
+	a.settleDrainLocked()
+	a.mu.Unlock()
+}
+
+// settleDrainLocked ends the wait of Shutdown. Its condition holds only once:
+// a stopping authority starts no attempt, and only an active one has events.
+func (a *Authority) settleDrainLocked() {
+	if a.stopping && a.census.Active == 0 && a.reporting == 0 {
+		close(a.drained)
+	}
 }
 
 // start reserves identity before starting exactly one worker.
@@ -291,24 +314,19 @@ func (a *Authority) cut(attempt *attempt, cause error, probingOnly bool) bool {
 		attempt.timer = time.AfterFunc(attempt.stopGrace, attempt.reportStuck)
 	}
 	close(attempt.settled)
-	census := a.census
-	age := time.Since(attempt.started)
-	identity := attempt.identity
-	target := attempt.target
-	a.mu.Unlock()
 
 	diagnosticErr := safeCutError(cause)
 	if fenceErr != nil {
 		diagnosticErr = errors.Join(diagnosticErr, fenceErr)
 	}
-	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+	a.unlockAndReport(jobmgr.DiagnosticEvent{
 		Level:      attempt.cutDiagnosticLevel(cause, fenceErr),
 		Name:       "job manager attempt contained",
-		Resource:   identity.Resource,
-		State:      identity.Namespace.String(),
-		Generation: target,
-		Count:      census.Active,
-		Age:        age,
+		Resource:   attempt.identity.Resource,
+		State:      attempt.identity.Namespace.String(),
+		Generation: attempt.target,
+		Count:      a.census.Active,
+		Age:        time.Since(attempt.started),
 		Err:        diagnosticErr,
 	})
 	return true
@@ -328,22 +346,18 @@ func (at *attempt) reportStuck() {
 		fenceErr = callContainmentFence(func(error) { first = at.onStuck() }, nil)
 		at.fenceErr = errors.Join(at.fenceErr, fenceErr)
 	}
-	census := a.census
-	age := time.Since(at.started)
-	a.mu.Unlock()
-
 	level := jobmgr.DiagnosticError
 	if !first {
 		level = jobmgr.DiagnosticInfo
 	}
-	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+	a.unlockAndReport(jobmgr.DiagnosticEvent{
 		Level:      level,
 		Name:       "job manager contained attempt is stuck",
 		Resource:   at.identity.Resource,
 		State:      at.identity.Namespace.String(),
 		Generation: at.target,
-		Count:      census.Active,
-		Age:        age,
+		Count:      a.census.Active,
+		Age:        time.Since(at.started),
 		Err:        fenceErr,
 	})
 }
@@ -425,16 +439,14 @@ func (a *Authority) finish(attempt *attempt, result error) {
 	close(attempt.released)
 	if a.stopping && a.census.Active == 0 {
 		a.retainedTimer.Stop()
-		close(a.drained)
 	}
 	identity := attempt.identity
 	target := attempt.target
 	age := time.Since(attempt.started)
-	census := a.census
-	a.mu.Unlock()
 
+	var events []jobmgr.DiagnosticEvent
 	if errors.Is(result, jobmgr.ErrProcessAttemptWorkerPanic) {
-		jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		events = append(events, jobmgr.DiagnosticEvent{
 			Level:      jobmgr.DiagnosticError,
 			Name:       "job manager attempt worker panicked",
 			Resource:   identity.Resource,
@@ -445,7 +457,7 @@ func (a *Authority) finish(attempt *attempt, result error) {
 		})
 	}
 	if previous == attemptStateContained {
-		jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		events = append(events, jobmgr.DiagnosticEvent{
 			Level:      jobmgr.DiagnosticInfo,
 			Name:       "job manager contained attempt released",
 			Resource:   identity.Resource,
@@ -455,17 +467,18 @@ func (a *Authority) finish(attempt *attempt, result error) {
 		})
 	}
 	if quarantine {
-		jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		events = append(events, jobmgr.DiagnosticEvent{
 			Level:      jobmgr.DiagnosticError,
 			Name:       "job manager attempt identity quarantined",
 			Resource:   identity.Resource,
 			State:      identity.Namespace.String(),
 			Generation: target,
-			Count:      census.Quarantined,
+			Count:      a.census.Quarantined,
 			Age:        age,
 			Err:        jobmgr.ErrProcessAttemptQuarantined,
 		})
 	}
+	a.unlockAndReport(events...)
 }
 
 func quarantineAttemptResult(result, fenceErr error) error {
@@ -623,11 +636,10 @@ func (a *Authority) BeginShutdown() {
 		return
 	}
 	a.stopping = true
-	if a.census.Active == 0 {
-		close(a.drained)
-	} else {
+	if a.census.Active != 0 {
 		a.retainedTimer = time.AfterFunc(ShutdownGrace, a.reportRetained)
 	}
+	a.settleDrainLocked()
 	attempts := a.sortedAttemptsLocked()
 	a.mu.Unlock()
 
@@ -646,16 +658,14 @@ func (a *Authority) reportRetained() {
 	}
 	a.retainedLogged = true
 	attempts := a.sortedAttemptsLocked()
-	a.mu.Unlock()
-
-	jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+	events := []jobmgr.DiagnosticEvent{{
 		Level: jobmgr.DiagnosticError,
 		Name:  "job manager process retained attempts",
 		State: "stopping",
 		Count: len(attempts),
-	})
+	}}
 	for _, attempt := range attempts[:min(len(attempts), MaximumDiagnosticIdentitySample)] {
-		jobmgr.ObserveDiagnostic(a.diagnostics, jobmgr.DiagnosticEvent{
+		events = append(events, jobmgr.DiagnosticEvent{
 			Level:      jobmgr.DiagnosticError,
 			Name:       "job manager process retained attempt",
 			Resource:   attempt.identity.Resource,
@@ -664,6 +674,7 @@ func (a *Authority) reportRetained() {
 			Age:        time.Since(attempt.started),
 		})
 	}
+	a.unlockAndReport(events...)
 }
 
 func (a *Authority) sortedAttemptsLocked() []*attempt {

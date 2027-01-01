@@ -1000,8 +1000,9 @@ collects.
   committed activation waits for ownership. Any new activation clears the wait, except the one a Store change starts
   for a waiting job: it is retained, decides nothing before it resumes and then asks the gate again. A command's
   preflight only suspends the parked activation, and a rejected change resumes it. A frame that restates the job while
-  the record waits shows `standby`: the rejected change, and any command answered before the resumed activation, or the
-  one a Store change started, commits an outcome.
+  the record waits shows `standby`: the rejected change, the stop a Store change makes (also while the activation was
+  woken and decides again), and any command answered before the resumed activation, or the one a Store change started,
+  commits an outcome.
 - **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
   and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
   preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
@@ -1858,6 +1859,8 @@ attempt, then retires the run as above and waits for the workers that still run:
 
 - **One budget, not two.** The host spends a single 10-second budget on both the `Terminate` acknowledgement and the
   wait for the run loop; it never starts a second 10-second wait.
+- **Events before the end.** The authority drains only after it has recorded the events of its attempts. The plugin
+  exits next, so a later event would be missing from the log.
 - **Report, don't block.** A normal stop logs no errors. Physical work that does not stop is reported after
   `ShutdownGrace`, see [the attempt state machine](#the-attempt-state-machine), and is waited for only until the budget
   expires. Only actual process exit can reclaim a permanently blocked goroutine.

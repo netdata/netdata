@@ -739,6 +739,76 @@ func TestAuthorityShutdownReportsOnlyRetainedAttempts(t *testing.T) {
 	}
 }
 
+// The plugin exits after the shutdown, so an event recorded later would be missing from its log.
+func TestAuthorityShutdownWaitsForItsEvents(t *testing.T) {
+	const contained, released = "job manager attempt contained", "job manager contained attempt released"
+	const panicked, quarantined = "job manager attempt worker panicked", "job manager attempt identity quarantined"
+	stop := func() error { return nil }
+	fail := func() error { return errors.New("cleanup failed") }
+
+	for name, test := range map[string]struct {
+		held   string
+		early  bool // the caller cuts the attempt before the shutdown
+		finish func() error
+		events []string
+	}{
+		"release": {
+			held: released, finish: stop, events: []string{contained, released},
+		},
+		"release that began before the shutdown": {
+			held: released, early: true, finish: stop, events: []string{contained, released},
+		},
+		"cut by a caller": {
+			held: contained, early: true, finish: stop, events: []string{released, contained},
+		},
+		"worker panic": {
+			held: panicked, finish: func() error { panic("worker") },
+			events: []string{contained, panicked, released, quarantined},
+		},
+		"quarantine": {
+			held: quarantined, finish: fail, events: []string{contained, released, quarantined},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				diagnostics := &holdingAttemptDiagnostics{hold: test.held, release: make(chan struct{})}
+				authority := newTestAuthority(t, time.Hour, time.Second, diagnostics)
+				running, err := authority.start(t.Context(), jobmgr.ProcessAttemptPlan{
+					Identity: testIdentity(jobmgr.ProcessAttemptJobRuntime, "job", "job"),
+					Work: func(ctx context.Context, admission jobmgr.ProcessAttemptAdmission) error {
+						if err := admission.Admit(); err != nil {
+							return err
+						}
+						<-ctx.Done()
+						return test.finish()
+					},
+				})
+				require.NoError(t, err)
+				synctest.Wait()
+				if test.early {
+					go running.Cut(context.Canceled)
+					synctest.Wait()
+				}
+
+				done := make(chan error, 1)
+				go func() { done <- authority.Shutdown(t.Context()) }()
+				synctest.Wait()
+				require.Zero(t, authority.Census().Active)
+				returned := len(done) != 0
+				close(diagnostics.release)
+				require.NoError(t, <-done)
+				require.False(t, returned, "shutdown returned before the event was recorded")
+				var events []string
+				for _, event := range diagnostics.Snapshot() {
+					events = append(events, event.Name)
+				}
+				// The cut and the worker log from two goroutines, so their events have no fixed order.
+				require.ElementsMatch(t, test.events, events)
+			})
+		})
+	}
+}
+
 func TestAuthorityShutdownReportsBoundedRetainedSample(t *testing.T) {
 	diagnostics := &recordingAttemptDiagnostics{}
 	authority := newTestAuthority(t, time.Second, 10*time.Millisecond, diagnostics)
@@ -827,6 +897,20 @@ func testIdentity(
 		Key:       key,
 		Resource:  resource,
 	}
+}
+
+// holdingAttemptDiagnostics records the event named hold only after release.
+type holdingAttemptDiagnostics struct {
+	recordingAttemptDiagnostics
+	hold    string
+	release chan struct{}
+}
+
+func (had *holdingAttemptDiagnostics) ObserveDiagnostic(event jobmgr.DiagnosticEvent) {
+	if event.Name == had.hold {
+		<-had.release
+	}
+	had.recordingAttemptDiagnostics.ObserveDiagnostic(event)
 }
 
 type recordingAttemptDiagnostics struct {
