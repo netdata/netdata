@@ -701,7 +701,7 @@ static void pgd_aral_unmark(PGD *pg) {
     aral_unmark_allocation(pgd_alloc_globals.aral_pgd[pg->partition], pg);
 
     // make sure we will not do this again
-    pg->options |= PAGE_OPTION_ARAL_UNMARKED;
+    __atomic_or_fetch(&pg->options, PAGE_OPTION_ARAL_UNMARKED, __ATOMIC_RELAXED);
 }
 
 // ----------------------------------------------------------------------------
@@ -720,10 +720,10 @@ ALWAYS_INLINE bool pgd_is_empty(PGD *pg)
     if (pg == PGD_EMPTY)
         return true;
 
-    if (pg->used == 0)
+    if (__atomic_load_n(&pg->used, __ATOMIC_ACQUIRE) == 0)
         return true;
 
-    if (pg->options & PAGE_OPTION_ALL_VALUES_EMPTY)
+    if (__atomic_load_n(&pg->options, __ATOMIC_RELAXED) & PAGE_OPTION_ALL_VALUES_EMPTY)
         return true;
 
     return false;
@@ -737,7 +737,7 @@ ALWAYS_INLINE uint32_t pgd_slots_used(PGD *pg)
     if (pg == PGD_EMPTY)
         return 0;
 
-    return pg->used;
+    return __atomic_load_n(&pg->used, __ATOMIC_ACQUIRE);
 }
 
 ALWAYS_INLINE uint32_t pgd_capacity(PGD *pg) {
@@ -941,6 +941,19 @@ void pgd_copy_to_extent(PGD *pg, uint8_t *dst, uint32_t dst_size)
 // ----------------------------------------------------------------------------
 // data collection
 
+// There is one collector per page, but queries read the page while it is being collected:
+// write the point and clear the empty option first, then publish them by increasing the used slots.
+
+static ALWAYS_INLINE void pgd_clear_all_values_empty(PGD *pg)
+{
+    __atomic_and_fetch(&pg->options, ~PAGE_OPTION_ALL_VALUES_EMPTY, __ATOMIC_RELAXED);
+}
+
+static ALWAYS_INLINE void pgd_publish_slot(PGD *pg)
+{
+    __atomic_store_n(&pg->used, pg->used + 1, __ATOMIC_RELEASE);
+}
+
 // returns additional memory that may have been allocated to store this point
 ALWAYS_INLINE_HOT_FLATTEN
 size_t pgd_append_point(
@@ -978,11 +991,13 @@ size_t pgd_append_point(
 
     switch (pg->type) {
         case RRDENG_PAGE_TYPE_GORILLA_32BIT: {
-            pg->used++;
             storage_number t = pack_storage_number(n, flags);
 
             if ((pg->options & PAGE_OPTION_ALL_VALUES_EMPTY) && does_storage_number_exist(t))
-                pg->options &= ~PAGE_OPTION_ALL_VALUES_EMPTY;
+                pgd_clear_all_values_empty(pg);
+
+            // the gorilla writer publishes its own entries
+            pgd_publish_slot(pg);
 
             bool ok = gorilla_writer_write(pg->gorilla.writer, t);
             if (!ok) {
@@ -1009,21 +1024,23 @@ size_t pgd_append_point(
             t.max_value = (float) max_value;
             t.anomaly_count = anomaly_count;
             t.count = count;
-            tier12_metric_data[pg->used++] = t;
+            tier12_metric_data[pg->used] = t;
 
             if ((pg->options & PAGE_OPTION_ALL_VALUES_EMPTY) && fpclassify(n) != FP_NAN)
-                pg->options &= ~PAGE_OPTION_ALL_VALUES_EMPTY;
+                pgd_clear_all_values_empty(pg);
 
+            pgd_publish_slot(pg);
             break;
         }
         case RRDENG_PAGE_TYPE_ARRAY_32BIT: {
             storage_number *tier0_metric_data = (storage_number *)pg->raw.data;
             storage_number t = pack_storage_number(n, flags);
-            tier0_metric_data[pg->used++] = t;
+            tier0_metric_data[pg->used] = t;
 
             if ((pg->options & PAGE_OPTION_ALL_VALUES_EMPTY) && does_storage_number_exist(t))
-                pg->options &= ~PAGE_OPTION_ALL_VALUES_EMPTY;
+                pgd_clear_all_values_empty(pg);
 
+            pgd_publish_slot(pg);
             break;
         }
         default:
@@ -1077,7 +1094,7 @@ static void pgdc_seek(PGDC *pgdc, uint32_t position)
 
         case RRDENG_PAGE_TYPE_ARRAY_32BIT:
         case RRDENG_PAGE_TYPE_ARRAY_TIER1:
-            pgdc->slots = pgdc->pgd->used;
+            pgdc->slots = pgd_slots_used(pg);
             break;
 
         default:

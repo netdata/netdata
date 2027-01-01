@@ -128,7 +128,8 @@ static void backfill_dim_work_free(bool successful, struct backfill_dim_work *bd
     else
         __atomic_add_fetch(&br->failed, 1, __ATOMIC_RELAXED);
 
-    int32_t works = __atomic_sub_fetch(&br->works, 1, __ATOMIC_RELAXED);
+    // the last one frees the request, so it has to see that all the others are done with it
+    int32_t works = __atomic_sub_fetch(&br->works, 1, __ATOMIC_ACQ_REL);
     internal_fatal(works < 0, "negative backfill jobs");
 
     if(works == 0) {

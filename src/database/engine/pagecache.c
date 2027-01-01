@@ -92,7 +92,7 @@ static void main_cache_flush_dirty_page_callback(PGC *cache __maybe_unused, PGC_
         // extents_currently_being_flushed once for this batch, and it is decremented per
         // COMPLETED extent write - so with nothing enqueued we must undo it here, or
         // datafile rotation (datafile.c) and shutdown (rrdengine.c) wait on it forever.
-        __atomic_sub_fetch(&ctx->atomic.extents_currently_being_flushed, 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&ctx->atomic.extents_currently_being_flushed, 1, __ATOMIC_RELEASE);
         return;
     }
 
@@ -989,7 +989,7 @@ struct pgc_page *pg_cache_lookup_next(
         if (!pd)
             break;
 
-        page = pd->page;
+        page = pdc_page_get(pd);
         page_from_pd = true;
         preloaded = pdc_page_status_check(pd, PDC_PAGE_PRELOADED);
         if(!page) {
@@ -1004,7 +1004,7 @@ struct pgc_page *pg_cache_lookup_next(
                 pdc->completed_jobs =
                         completion_wait_for_a_job(&pdc->page_completion, pdc->completed_jobs);
 
-                page = pd->page;
+                page = pdc_page_get(pd);
                 page_from_pd = true;
                 preloaded = pdc_page_status_check(pd, PDC_PAGE_PRELOADED);
                 waited = true;
@@ -1029,7 +1029,8 @@ struct pgc_page *pg_cache_lookup_next(
             __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_zero_time_skipped, 1, __ATOMIC_RELAXED);
             pgc_page_to_clean_evict_or_release(main_cache, page);
             pdc_page_status_set(pd, PDC_PAGE_INVALID | PDC_PAGE_RELEASED);
-            pd->page = page = NULL;
+            page = NULL;
+            pdc_page_set(pd, NULL);
             continue;
         }
         else {
@@ -1057,7 +1058,8 @@ struct pgc_page *pg_cache_lookup_next(
             __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_past_time_skipped, 1, __ATOMIC_RELAXED);
             pgc_page_release(main_cache, page);
             pdc_page_status_set(pd, PDC_PAGE_SKIP | PDC_PAGE_RELEASED);
-            pd->page = page = NULL;
+            page = NULL;
+            pdc_page_set(pd, NULL);
             continue;
         }
 

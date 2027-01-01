@@ -2354,7 +2354,8 @@ time_t pgc_page_start_time_s(PGC_PAGE *page) {
 }
 
 time_t pgc_page_end_time_s(PGC_PAGE *page) {
-    return __atomic_load_n(&page->end_time_s, __ATOMIC_RELAXED);
+    // pairs with pgc_page_hot_set_end_time_s()
+    return __atomic_load_n(&page->end_time_s, __ATOMIC_ACQUIRE);
 }
 
 uint32_t pgc_page_update_every_s(PGC_PAGE *page) {
@@ -2451,7 +2452,8 @@ void pgc_page_hot_set_end_time_s(PGC *cache __maybe_unused, PGC_PAGE *page, time
     internal_fatal(end_time_s < __atomic_load_n(&page->end_time_s, __ATOMIC_RELAXED),
                    "DBENGINE CACHE: end_time_s is not bigger than existing");
 
-    __atomic_store_n(&page->end_time_s, end_time_s, __ATOMIC_RELAXED);
+    // a query that sees the new end time must also see the point collected for it
+    __atomic_store_n(&page->end_time_s, end_time_s, __ATOMIC_RELEASE);
 
     if(additional_bytes) {
         page_transition_lock(cache, page);
