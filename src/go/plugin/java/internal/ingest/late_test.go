@@ -230,7 +230,7 @@ func TestLateExports(t *testing.T) {
 	}
 }
 
-// A silence of a minute ends the counting. The alerts look back as far.
+// A silence of a minute ends the counting. The alert for server errors looks back as far.
 func TestLongestAverage(t *testing.T) {
 	for distance, counted := range map[time.Duration]bool{
 		maxDistance - time.Millisecond: true,
