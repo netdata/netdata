@@ -154,7 +154,7 @@ static void benchmark_thread(void *arg) {
                     check_access_safety(control, THREAD_WRITER);
                     control->counter++;
                     release_access(control, THREAD_WRITER);
-                    netdata_rwlock_rdunlock(rwlock);
+                    netdata_rwlock_wrunlock(rwlock);
                 }
             }
             operations++;
