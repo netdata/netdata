@@ -9,9 +9,9 @@ import (
 	"unicode"
 )
 
-// deviceIdentity identifies a device's charts by the name and type in its
-// smartctl response. Whitespace becomes '_', with a digest of the raw values
-// appended so that normalized names cannot alias.
+// deviceIdentity identifies a device's charts by name and effective type.
+// Whitespace becomes '_', with a digest of the raw values appended so
+// that normalized names cannot alias.
 type deviceIdentity struct {
 	name          string
 	typ           string

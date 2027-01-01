@@ -73,7 +73,7 @@ func (c *Collector) newAttachedDevice(dev *smartDevice, id deviceIdentity) (*att
 	// so paths and controller names are safe in selectors and cannot alias.
 	metricPrefix := fmt.Sprintf("disk_%x_%x_", id.name, id.typ)
 	d.bindDeviceMetrics(dev, meter, metricPrefix)
-	if dev.deviceType() == "scsi" && dev.data.Get("scsi_error_counter_log").Exists() {
+	if dev.isSCSI() && dev.data.Get("scsi_error_counter_log").Exists() {
 		d.bindSCSIErrors(meter, metricPrefix)
 	}
 	if attrs, ok := dev.ataSmartAttributeTable(); ok {

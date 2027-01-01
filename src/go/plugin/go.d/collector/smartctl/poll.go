@@ -115,6 +115,9 @@ func (c *Collector) updateDevice(result deviceInfoResult, report *deviceReport) 
 		return nil
 	}
 
+	if scanDev.extra && dev.isSCSI() {
+		dev.extraType = scanDev.typ
+	}
 	attached, err := c.attachDevice(scanDev.key(), dev)
 	if err != nil {
 		return fmt.Errorf("attach device '%s' type '%s': %w", scanDev.name, scanDev.typ, err)
