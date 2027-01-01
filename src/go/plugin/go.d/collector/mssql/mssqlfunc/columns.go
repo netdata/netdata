@@ -111,6 +111,15 @@ func textColumnMeta(name, tooltip string) funcapi.ColumnMeta {
 	}
 }
 
+// noteColumnMeta describes the column that explains the query of a row. It has no filter and no sort, because the text
+// has numbers.
+func noteColumnMeta(tooltip string) funcapi.ColumnMeta {
+	note := textColumnMeta("Note", tooltip)
+	note.Wrap = true
+	note.Sortable, note.Filter = false, funcapi.FieldFilterNone
+	return note
+}
+
 func countColumnMeta(name, tooltip string) funcapi.ColumnMeta {
 	return funcapi.ColumnMeta{
 		Name:      name,

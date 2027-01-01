@@ -238,6 +238,27 @@ func TestSession_Message(t *testing.T) {
 			},
 			want: "Session 74 (web-1) waits 1s for 66",
 		},
+		"idle with an open transaction": {
+			session: Session{
+				ID:               59,
+				Application:      "OrderService",
+				Host:             "web-1",
+				Status:           "sleeping",
+				OpenTransactions: 1,
+				BlockedSessions:  30,
+				Query:            "SELECT 1",
+			},
+			want: "Session 59 (OrderService, web-1) is idle with an open transaction and blocks 30. " +
+				"Its last query may not be the one that took the locks",
+		},
+		"idle with a lock of the session": {
+			session: Session{
+				ID:              59,
+				Status:          "sleeping",
+				BlockedSessions: 1,
+			},
+			want: "Session 59 is idle and blocks 1",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.session.message())

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -223,6 +224,9 @@ func (s *Session) BlockerID() string {
 		return fmt.Sprintf("Session %d", s.ID)
 	}
 }
+
+// Idle reports whether the session ran nothing. Its Query is then the last one that it ran.
+func (s *Session) Idle() bool { return strings.EqualFold(s.Status, "sleeping") }
 
 // Root names the session at the top of a blocking tree.
 type Root struct {
@@ -467,6 +471,8 @@ func (s *Session) message() string {
 	switch {
 	case waits != "" && blocks != "":
 		return s.name() + " " + waits + " and " + blocks
+	case blocks != "" && s.Idle():
+		return s.idleMessage(blocks)
 	case waits != "" || blocks != "":
 		return s.name() + " " + waits + blocks
 	case s.Command != "":
@@ -474,6 +480,19 @@ func (s *Session) message() string {
 	default:
 		return s.name()
 	}
+}
+
+// idleMessage does not tell the age of the transaction: its start is a field of the row.
+func (s *Session) idleMessage(blocks string) string {
+	message := s.name() + " is idle"
+	if s.OpenTransactions > 0 || !s.TransactionStart.IsZero() {
+		message += " with an open transaction"
+	}
+	message += " and " + blocks
+	if s.Query != "" {
+		message += ". Its last query may not be the one that took the locks"
+	}
+	return message
 }
 
 // name tells who the session is, such as Session 71 (Checkout, web-1).

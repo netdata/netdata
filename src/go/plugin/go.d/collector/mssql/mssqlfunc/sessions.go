@@ -154,6 +154,14 @@ func (r *sessionRow) queryText() string {
 	}
 }
 
+// note explains the query of an idle session.
+func (r *sessionRow) note() string {
+	if !r.sessionOnly || !r.session.sleeping() {
+		return ""
+	}
+	return idleNote("Idle", r.openTransactions, r.transactionStart, r.session.now, r.queryText())
+}
+
 // blockedBy names all blockers.
 func (r *sessionRow) blockedBy() string {
 	names := make([]string, len(r.blockers))

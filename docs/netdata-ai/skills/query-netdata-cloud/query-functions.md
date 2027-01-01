@@ -307,7 +307,9 @@ that block others or hold an open transaction. `Blocked By` names every
 session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
-to find every blocker.
+to find every blocker. For an idle session, `Query` is only the last one
+it ran and may not be the one that took the locks. SQL Server does not keep
+the earlier ones. `Note` says so, and for how long its transaction is open.
 `mssql:deadlock-info` lists retained deadlocks from `after` to `before`, newest
 first. Without `after` it starts at the oldest report. The list fits 1,000 deadlock
 and session rows and keeps the newest deadlock whole. A session's `Parent` is
@@ -347,8 +349,10 @@ up to less. `application` selects one, with an ID from the options in a
 data response. The row `unsampled` tells how much of the timeframe has
 neither samples nor SQL Server reports, so it can say less than in
 `mssql:query-waits`. The row `blockers_missing` means that samples lack
-some blockers, so the ranking can be wrong. SQL Server reports are best
-effort, so an empty result cannot rule out blocking.
+some blockers, so the ranking can be wrong. `Note` marks blockers that were
+idle in their last sample, as in `mssql:running-queries`: do not take their
+`Query`, or `Main Query` in the other views, for the cause. SQL Server
+reports are best effort, so an empty result cannot rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
 10 seconds, plus recovered reports. All three use `server` instead of
 `__job` and serve retained history even after a job is disabled or

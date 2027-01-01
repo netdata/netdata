@@ -2269,7 +2269,8 @@ modules:
             | A system session | When it blocks a session or is blocked itself |
 
             - An idle session can block others with a transaction that it left open. `Query` then shows the last text that
-              it ran, which may not be the statement that took the lock.
+              it ran, which may not be the statement that took the lock. SQL Server does not keep the earlier ones. `Note`
+              says so in the row, and for how long the transaction has been open.
             - Sessions that wait for the same lock form a queue. SQL Server can name a session that waits ahead in the queue
               as the blocker of the others, so look for the cause at the top of the tree.
             - A session can wait for several others. `Blocked By` lists them all. It is nested under the first, and
@@ -2349,6 +2350,10 @@ modules:
                 type: string
                 unit: ""
                 description: "The statement that runs now, cut at 4096 UTF-8 bytes. For an idle session, the last text it ran, which may not be the statement that took the lock. For a request without text, its command. The text of a procedure is not available while the procedure is being changed."
+              - name: Note
+                type: string
+                unit: ""
+                description: "Says when the session is idle, so that Query is only its last one, and for how long its transaction has been open, if that is known. Empty for a running request."
               - name: Login
                 type: string
                 unit: ""
@@ -2873,6 +2878,10 @@ modules:
                 type: string
                 unit: ""
                 description: "What the blocker ran in its last sample. For an idle session, the last text it ran, which may not be the statement that took the lock."
+              - name: Note
+                type: string
+                unit: ""
+                description: "For a blocker that was idle in its last sample, says so: Query is then only its last one. Also says for how long its transaction had been open. SQL Server reports do not have that time. Says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. For missing samples or blockers, how much time they are and the main reason. In the other views, whether Main Query is the last one of idle blockers, and why the single blockers add up to less."
               - name: Login
                 type: string
                 unit: ""
@@ -2893,10 +2902,6 @@ modules:
                 type: string
                 unit: ""
                 description: "Samples in which sessions waited for this blocker, such as `6 of 360 samples`. The fewer they are, the less exact are the times. Reports of SQL Server count as samples too."
-              - name: Note
-                type: string
-                unit: ""
-                description: "How much time has no samples or lacks blockers, and the main reason. For a blocker, says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. In the other views, also why the single blockers add up to less."
               - name: Status
                 type: string
                 unit: ""
@@ -3060,7 +3065,7 @@ modules:
               - name: Message
                 type: string
                 unit: ""
-                description: "Field `MESSAGE`: the row in one line, such as `Session 71 (Checkout, web-1) waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. Rows stored by earlier versions have fewer names."
+                description: "Field `MESSAGE`: the row in one line, such as `Session 71 (Checkout, web-1) waits 12.5s for 64 (root blocker 60, OrderService)`. The root blocker is the session at the top of the chain, named when it is not the direct blocker. The message of an idle blocker says that it is idle. Rows stored by earlier versions have fewer names and do not say that."
               - name: Role
                 type: string
                 unit: ""

@@ -507,6 +507,69 @@ func TestBlockingHistory(t *testing.T) {
 }
 
 // The link of every blocker opens the sessions that its line counts, and no others.
+func TestBlockingHistory_IdleBlocker(t *testing.T) {
+	const lastQuery = ". Query is its last one, which may not be the one that took the locks"
+	idle := func(*sessionhistory.Session) {}
+	runs := func(s *sessionhistory.Session) { s.Status = "suspended" }
+	startNotKnown := func(s *sessionhistory.Session) { s.TransactionStart = time.Time{} }
+
+	tests := map[string]struct {
+		before, last func(*sessionhistory.Session) // changes a blocker that is idle in a transaction
+		want         any
+	}{
+		"idle in the last sample": {
+			before: runs,
+			last:   idle,
+			want:   "Idle when last seen, transaction open for 1h 0m" + lastQuery,
+		},
+		"runs a query in the last sample": {
+			before: idle,
+			last:   runs,
+		},
+		"the start of the transaction is not known": {
+			before: startNotKnown,
+			last:   startNotKnown,
+			want:   "Idle when last seen, with an open transaction" + lastQuery,
+		},
+		"a lock of the session without a transaction": {
+			before: idle,
+			last:   func(s *sessionhistory.Session) { s.OpenTransactions, s.TransactionStart = 0, time.Time{} },
+			want:   "Idle when last seen" + lastQuery,
+		},
+		"the text of the query is not known": {
+			before: idle,
+			last:   func(s *sessionhistory.Session) { s.Query = "" },
+			want:   "Idle when last seen, transaction open for 1h 0m",
+		},
+		"recorded by an earlier version": {
+			before: idle,
+			last:   func(s *sessionhistory.Session) { s.RootBlocker = "" },
+			want:   "Idle when last seen, transaction open for 1h 0m" + lastQuery + ". " + olderRowsNote,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newWaitsHistory(t)
+			blocker := func(change func(*sessionhistory.Session)) sessionhistory.Session {
+				s := rootBlocker(51, 1, time.Minute, "app")
+				s.Status = "sleeping"
+				s.OpenTransactions = 1
+				s.TransactionStart = h.start.Add(20*time.Second - time.Hour)
+				change(&s)
+				return s
+			}
+			last := blocker(test.last)
+			h.blockers(0, 10, sessionhistory.SourceAgent, blocker(test.before))
+			h.blockers(10, 20, sessionhistory.SourceAgent, last)
+			h.blockers(20, 30, sessionhistory.SourceAgent)
+			rows := rowsByColumn(t, h.blocking(0, 30, nil))
+			require.Len(t, rows, 1)
+			assert.Equal(t, test.want, rows[0]["Note"])
+			assert.Equal(t, optional(last.Query), rows[0]["Query"])
+		})
+	}
+}
+
 func TestBlockingHistory_BlockedSessionsLink(t *testing.T) {
 	type sample struct {
 		at   float64 // seconds from now
