@@ -679,6 +679,7 @@ func TestWeightsLimitMCP(t *testing.T) {
 
 func TestWeightsMCPBaseline(t *testing.T) {
 	registerContract(t, "W/mcp-baseline")
+	registerContract(t, "W/mcp-baseline-inverted")
 	ch := weightsLimitChart("fixture.mcpbaseline", "fixture.mcpbaseline", []int{1, 2}, true)
 	weightsSettle(t, "weights-mcp-baseline", guid(456), ch)
 	init := c023MCPPost(t, 1, "initialize", map[string]any{
@@ -733,7 +734,7 @@ func TestWeightsMCPBaseline(t *testing.T) {
 	}
 
 	t.Run("inverted", func(t *testing.T) {
-		trackContract(t, "W/mcp-baseline")
+		trackContract(t, "W/mcp-baseline-inverted")
 		response := c023MCPPost(t, 300, "tools/call", map[string]any{
 			"name": "find_correlated_metrics", "arguments": map[string]any{
 				"after": fixture.T0 + wSplit, "before": fixture.T0 + wRows,

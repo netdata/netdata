@@ -1432,7 +1432,11 @@
   },
   {
     "name": "W/mcp-baseline",
-    "proves": "MCP find_correlated_metrics compares the query window with the requested baseline_after and baseline_before, absolute or relative to the query window, or with the preceding window when they are omitted, and refuses an inverted baseline"
+    "proves": "MCP find_correlated_metrics compares the query window with the requested baseline_after and baseline_before, absolute or relative to the query window, or with the preceding window when they are omitted"
+  },
+  {
+    "name": "W/mcp-baseline-inverted",
+    "proves": "MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error"
   },
   {
     "name": "CASE-040/inverted-tier-retention",
