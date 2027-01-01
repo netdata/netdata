@@ -450,7 +450,8 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 			}
 		}
 		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-		j.runOnceAt(tick.at)
+		// tick.at is the deadline of this run. Its sample belongs to the second of the broadcast.
+		j.runOnceAt(tick.at.Add(-j.ticks.delay))
 		lastRunStopped = time.Now()
 		j.skipTracker.MarkRunStop(lastRunStopped)
 	}

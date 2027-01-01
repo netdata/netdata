@@ -146,7 +146,8 @@ scrapes slower than the update interval, chart redefinitions.
   plan with chart updates and no time.
 - For a job publishing completed intervals, `collectorapi.Creator.UseTickTime` sets `JobV2Config.UseTickTime`.
   It timestamps collector charts at the whole second of the scheduled tick passed to `TickAt`, dropping subsecond
-  wake-up jitter. `java.plugin` uses this grid to keep adjacent counts in separate slots. At the Agent's default
+  wake-up jitter. The job's offset only selects the tick; its sub-second delay never moves the sample to the next
+  second. `java.plugin` uses this grid to keep adjacent counts in separate slots. At the Agent's default
   gap threshold a missed tick then leaves a gap. The job still measures duration and health at actual run time.
   Keep the default for point-in-time scrapes and cumulative counters.
 - Health: a chart's `$last_collected_t` is its last sample time (on a chart's first sample, and after an

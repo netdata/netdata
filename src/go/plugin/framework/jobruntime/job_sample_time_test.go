@@ -152,6 +152,69 @@ func TestJobV2ScheduledSampleTimes(t *testing.T) {
 	}
 }
 
+// Ticks arrive some milliseconds after the second. With the job's delay added, such a
+// tick can reach the next second, but its sample still belongs to its own.
+func TestJobV2ScheduledSampleTimesWithOffset(t *testing.T) {
+	late := []time.Duration{0, 2 * time.Millisecond, 20 * time.Millisecond, 15 * time.Millisecond, 12 * time.Millisecond, 0}
+	for name, test := range map[string]struct {
+		updateEvery int
+		offset      time.Duration
+		want        []int // seconds
+	}{
+		"every second":      {updateEvery: 1, offset: 990 * time.Millisecond, want: []int{0, 1, 2, 3, 4, 5}},
+		"every two seconds": {updateEvery: 2, offset: 990 * time.Millisecond, want: []int{0, 2, 4}},
+		"with a phase":      {updateEvery: 2, offset: 1990 * time.Millisecond, want: []int{1, 3, 5}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []string
+				store := metrix.NewCollectorStore()
+				job := NewJobV2(JobV2Config{
+					PluginName: "test", ModuleName: "test", Name: "job", FullName: "test_job",
+					UpdateEvery: test.updateEvery, CollectionOffset: test.offset, UseTickTime: true,
+					Out: writeFunc(func(frame []byte) (int, error) {
+						if end, ok := collectorSampleTimes(string(frame), "test_job")["/workers_busy"]; ok {
+							got = append(got, end)
+						}
+						return len(frame), nil
+					}),
+					Module: &mockModuleV2{
+						store: store, template: chartTemplateV2BusyIdle(),
+						collectFunc: func(context.Context) error {
+							store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(28)
+							return nil
+						},
+					},
+				})
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				start := time.Now()
+				for clock, delay := range late {
+					at := start.Add(time.Duration(clock)*time.Second + delay)
+					time.Sleep(time.Until(at))
+					job.TickAt(clock, at)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+
+				want := make([]string, 0, len(test.want))
+				for _, second := range test.want {
+					want = append(want, endAt(start.Add(time.Duration(second)*time.Second)))
+				}
+				assert.Equal(t, want, got)
+			})
+		})
+	}
+}
+
 // A scrape slower than the update interval drops the next tick and delivers its
 // sample late; the Agent would re-anchor the chart to that late receipt time if
 // the sample did not carry its collection time.
