@@ -264,7 +264,7 @@ Or append `&prefix=netdata` to the URL.
 
 When using `average` or `sum` sources, Netdata remembers each client's last access time to calculate values for the period since last access, regardless of scrape frequency.
 
-Netdata remembers the 16384 most recently seen combinations of server and scraped node. A server that is no longer remembered is treated as new: its next scrape covers only the last `update every` seconds of the Prometheus exporter (10 by default).
+Netdata remembers up to 16384 combinations of server and scraped node. When this limit is reached, a new combination replaces the one that has been idle the longest, if it has been idle for at least 10 minutes. Each scrape of a server that is not remembered covers only the last `update every` seconds of the Prometheus exporter (10 by default). To avoid gaps in this case, set `update every` in the `[prometheus:exporter]` section of `exporting.conf` to your scrape interval.
 
 Server identification:
 

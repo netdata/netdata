@@ -63,6 +63,9 @@ inline int can_send_rrdset(struct instance *instance, RRDSET *st, SIMPLE_PATTERN
 // A parent scraped once per child needs one entry per child, for each Prometheus server.
 #define PROMETHEUS_SERVERS_MAX 16384
 
+// Entries used more recently than this are never reused, so new names cannot push out an active server.
+#define PROMETHEUS_SERVER_MIN_IDLE_S 600
+
 // The name comes from the request, so only its hash is kept: every entry has the same size.
 struct prometheus_server {
     XXH128_hash_t name_hash;
@@ -71,14 +74,19 @@ struct prometheus_server {
     struct prometheus_server *prev, *next;
 };
 
-// The most recently used entry is first. When the list is full, the last one is reused.
+// The most recently used entry is first. When the list is full, the last one is reused if it is idle;
+// otherwise the new server is not remembered.
 struct prometheus_server_list {
     struct prometheus_server *root;
     size_t entries;
     size_t max_entries; // at least 1
+    time_t min_idle_s;
 };
 
-static struct prometheus_server_list prometheus_servers = { .max_entries = PROMETHEUS_SERVERS_MAX };
+static struct prometheus_server_list prometheus_servers = {
+    .max_entries = PROMETHEUS_SERVERS_MAX,
+    .min_idle_s = PROMETHEUS_SERVER_MIN_IDLE_S,
+};
 
 static struct prometheus_unit_alias {
     const char *newunit;
@@ -153,6 +161,11 @@ static time_t prometheus_server_list_access(
         }
         else {
             ps = list->root->prev; // the last entry
+
+            // an access time in the future means the clock went back: do not wait for it
+            if (ps->last_access <= now && now - ps->last_access < list->min_idle_s)
+                return 0;
+
             DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
         }
 
@@ -215,9 +228,14 @@ int prometheus_server_list_unittest(void) {
         { "second server was evicted",                hash_b, host1, 70,  0, 2 },
         { "first server was kept again",              hash_a, host1, 80, 60, 2 },
         { "first server, other host was evicted",     hash_a, host2, 90,  0, 2 },
+        { "all are active, second is not remembered", hash_b, host1, 99,  0, 2 },
+        { "first server was not evicted",             hash_a, host1, 99, 80, 2 },
+        { "first server, other host was not evicted", hash_a, host2, 99, 90, 2 },
+        { "the clock went back, second is added",     hash_b, host1, 50,  0, 2 },
+        { "second server is found",                   hash_b, host1, 60, 50, 2 },
     };
 
-    struct prometheus_server_list list = { .max_entries = 2 };
+    struct prometheus_server_list list = { .max_entries = 2, .min_idle_s = 20 };
     int errors = 0;
 
     for (size_t i = 0; i < _countof(steps); i++) {
