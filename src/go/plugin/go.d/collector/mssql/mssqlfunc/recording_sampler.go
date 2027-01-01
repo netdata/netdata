@@ -197,6 +197,7 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 	tops := make(map[*sessionRow]*sessionRow, len(rows))
 	longest := make(map[*sessionRow]time.Duration)
 	waitedFor := make(map[*sessionRow]waitCategories)
+	circles := make(map[*sessionRow]map[*sessionRow]bool)
 	// Multiple requests of one session can wait under different roots
 	// that Blocking History combines into one unnamed line. Count the
 	// union here, before truncation or storage loses the tree membership.
@@ -206,7 +207,10 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 		if len(row.blockers) > 0 {
 			longest[top] = max(longest[top], row.wait.time)
 			head := tree.head(top)
-			if row.waitsDirectlyFor(top, head) {
+			if head == sessionhistory.HeadCircle && circles[top] == nil {
+				circles[top] = tree.circle(top)
+			}
+			if row.waitsDirectlyFor(top, head, circles[top]) {
 				if waitedFor[top] == nil {
 					waitedFor[top] = make(waitCategories)
 				}
@@ -268,13 +272,13 @@ func newSampledSessions(rows []*sessionRow, tree blockingTree) ([]sampledSession
 }
 
 // waitsDirectlyFor reports whether a blocked row waits for what the top of its tree stands for, and not only for another
-// session in between.
-func (r *sessionRow) waitsDirectlyFor(top *sessionRow, head sessionhistory.Head) bool {
+// session in between. A circle has its own rows, which wait for each other.
+func (r *sessionRow) waitsDirectlyFor(top *sessionRow, head sessionhistory.Head, circle map[*sessionRow]bool) bool {
 	switch head {
 	case sessionhistory.HeadSession:
 		return r.parent == top
 	case sessionhistory.HeadCircle:
-		return true
+		return r == top || circle[r.parent]
 	default:
 		return r == top
 	}

@@ -332,6 +332,14 @@ func TestNewSampledSessions_WaitedFor(t *testing.T) {
 			waiters: []waiter{{51, 53, lock}, {52, 51, latch}, {53, 52, memory}},
 			want:    map[int]string{51: "Buffer Latch, Lock, Memory"},
 		},
+		"who waits for a session of a circle": {
+			waiters: []waiter{{51, 52, lock}, {52, 51, lock}, {53, 51, memory}, {54, 52, memory}},
+			want:    map[int]string{51: "Lock, Memory"},
+		},
+		"who waits for another waiter behind a circle does not count": {
+			waiters: []waiter{{51, 52, lock}, {52, 51, lock}, {53, 51, lock}, {54, 53, memory}, {55, 52, lock}, {56, 55, latch}},
+			want:    map[int]string{51: "Lock"},
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
