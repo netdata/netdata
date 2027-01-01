@@ -114,7 +114,7 @@ var deadlockColumns = func() []valueColumn[*deadlockRow] {
 			ColumnMeta: textColumnMeta(
 				"Blocked By",
 				"Sessions of the deadlock that held what this one waited for. One that is ahead in queue asked for the "+
-					"same lock earlier and still waited for it: SQL Server grants a lock in the order of the requests.",
+					"same lock earlier and still waited for it: a request waits behind an earlier one that conflicts with it.",
 			),
 			value: session(func(s *deadlock.Session) any {
 				var names []string

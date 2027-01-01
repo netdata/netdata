@@ -47,8 +47,9 @@ type Session struct {
 	Waited    []Lock
 	Wait      time.Duration
 	BlockedBy []int // sessions that held what this one waited for
-	// QueuedBehind are sessions that asked for the same lock before this one and waited too. SQL Server grants a lock in
-	// the order of the requests, and can name such a session instead of the holder. Those in BlockedBy are left out.
+	// QueuedBehind are sessions that asked for the same lock before this one and waited too. A request waits behind an
+	// earlier one that conflicts with it, and SQL Server can name that session instead of the holder. Those in BlockedBy
+	// are left out.
 	QueuedBehind []int
 
 	IsolationLevel   string // such as "read committed (2)"
