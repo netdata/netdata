@@ -565,6 +565,17 @@ static bool mcp_params_number_without_unit_inside(const char *s) {
     return false;
 }
 
+// rfc3339_parse_ut() takes any day up to 31 and moves "2027-02-31" to March.
+static bool mcp_params_date_exists(const char *rfc3339) {
+    static const int days[] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    struct tm date = { 0 };
+    if (!strptime(rfc3339, "%Y-%m-%d", &date) || date.tm_mday > days[date.tm_mon])
+        return false;
+
+    int year = date.tm_year + 1900;
+    return date.tm_mon != 1 || date.tm_mday < 29 || (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+}
+
 // Parse a time given as a string. Returns false when the string is not a time.
 static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
     // Try to parse as RFC3339 first
@@ -576,6 +587,9 @@ static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
     if (rfc3339_parse_ut(val_str, &timestamp_ut, &endptr) && endptr) {
         while (isspace((unsigned char)*endptr)) endptr++;
         if (!*endptr) {
+            if (!mcp_params_date_exists(val_str))
+                return false;
+
             // Successfully parsed as RFC3339, convert to seconds
             *t = (time_t)(timestamp_ut / USEC_PER_SEC);
             return true;
