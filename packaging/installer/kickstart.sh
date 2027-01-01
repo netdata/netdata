@@ -673,6 +673,11 @@ run_script() {
   # shellcheck disable=SC2090
   export NETDATA_WARNINGS="${NETDATA_WARNINGS}"
 
+  # Commands such as sudo do not keep TMPDIR, so pass it to the script explicitly.
+  if [ -n "${TMPDIR}" ] && ! _cannot_use_tmpdir "${TMPDIR}"; then
+    set -- env "TMPDIR=${TMPDIR}" "${@}"
+  fi
+
   # shellcheck disable=SC2086
   run ${ROOTCMD} "${@}"
 

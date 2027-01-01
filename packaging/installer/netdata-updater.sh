@@ -570,10 +570,11 @@ create_exec_tmp_directory() {
     else
       root_dir=""
 
-      if [ -n "${NETDATA_TMPDIR}" ] && ! _cannot_use_tmpdir "${NETDATA_TMPDIR}"; then
-          root_dir="${NETDATA_TMPDIR}"
-      elif [ -n "${TMPDIR}" ] && ! _cannot_use_tmpdir "${TMPDIR}"; then
+      # NETDATA_TMPDIR is saved by the installer, so a TMPDIR set for this run takes precedence over it.
+      if [ -n "${TMPDIR}" ] && ! _cannot_use_tmpdir "${TMPDIR}"; then
           root_dir="${TMPDIR}"
+      elif [ -n "${NETDATA_TMPDIR}" ] && ! _cannot_use_tmpdir "${NETDATA_TMPDIR}"; then
+          root_dir="${NETDATA_TMPDIR}"
       elif ! _cannot_use_tmpdir /tmp; then
           root_dir="/tmp"
       elif ! _cannot_use_tmpdir "${PWD}"; then
