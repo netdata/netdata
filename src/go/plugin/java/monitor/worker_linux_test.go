@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
@@ -88,6 +89,23 @@ func TestWorkerExitsWithSupervisor(t *testing.T) {
 			require.Error(t, supervisor.Wait())
 			require.Equal(t, syscall.SIGKILL, waitForExit(t, pid).Signal(), "worker survived supervisor loss")
 		})
+	}
+}
+
+// Only root can create a marker, so the agent in the process is the one of Netdata.
+func TestQuestionAboutTheNextStart(t *testing.T) {
+	dir, id := t.TempDir(), testRequest().ID()
+	require.Equal(t, askStart, startQuestion(filepath.Join(dir, "missing"), id))
+	require.Equal(t, askStart, startQuestion(dir, id))
+	require.NoError(t, marker.Create(dir, id))
+	require.Equal(t, askRestart, startQuestion(dir, id))
+	id.StartTime++
+	require.Equal(t, askStart, startQuestion(dir, id))
+
+	client, err := os.ReadFile("../../../../collectors/java.plugin/NetdataAttach.java")
+	require.NoError(t, err)
+	for _, question := range []string{askStart, askRestart, askLoad} {
+		require.Regexp(t, `(?m)^        `+question+`,?$`, string(client), "the Java client knows it")
 	}
 }
 

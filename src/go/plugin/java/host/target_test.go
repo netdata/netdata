@@ -3,6 +3,7 @@
 package host
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -92,7 +93,7 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"attachment disabled": {
 			load: LoadRuntime, change: attachOff,
-			status: statusUnsupported, detail: detailAttachOff, jvms: JVMs{Refused: 1},
+			status: statusUnsupported, detail: protocol.RefusalDetail(protocol.RefusedAttach), jvms: JVMs{Refused: 1},
 		},
 		"attachment disabled after a launch option": {
 			load: LoadRuntime, agent: true, change: attachOff,
@@ -185,15 +186,15 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"startup without the option": {
 			load: LoadStartup, attempt: outcome(protocol.Ready),
-			status: statusNoOption, detail: launchInstructions(service, false, noOption), jvms: JVMs{NotLoaded: 1},
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption), jvms: JVMs{NotLoaded: 1},
 		},
 		"startup with a later option": {
 			load: LoadStartup, attempt: outcome(protocol.Ready), option: time.Second,
-			status: statusRestart, detail: launchInstructions(service, false, laterOption), jvms: JVMs{NotLoaded: 1},
+			status: statusRestart, detail: launchInstructions(service, false, false, laterOption), jvms: JVMs{NotLoaded: 1},
 		},
 		"startup with an option that has no effect": {
 			load: LoadStartup, attempt: outcome(protocol.Ready), option: time.Hour,
-			status: statusNoOption, detail: launchInstructions(service, false, lostOption), jvms: JVMs{NotLoaded: 1},
+			status: statusNoOption, detail: launchInstructions(service, false, false, lostOption), jvms: JVMs{NotLoaded: 1},
 		},
 		"startup refused by the check in spite of the option": {
 			load: LoadStartup, attempt: outcome(protocol.Blocked), option: time.Second,
@@ -229,11 +230,15 @@ func TestStateOfAJVM(t *testing.T) {
 		},
 		"startup after a load": {
 			load: LoadStartup, marked: true, agent: true,
+			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true, pending: true,
+		},
+		"startup after a load, checked": {
+			load: LoadStartup, marked: true, agent: true, attempt: outcome(protocol.Ready),
 			status: statusWaitingForData, detail: detailNoData, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
 		},
 		"startup after an unconfirmed load": {
 			load: LoadStartup, marked: true,
-			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true,
+			status: protocol.Unknown, detail: detailPriorLoad, restart: true, jvms: JVMs{NoData: 1}, admitted: true, pending: true,
 		},
 		"startup and attachment disabled": {
 			load: LoadStartup, change: attachOff,
@@ -348,7 +353,7 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 	}{
 		"replica that could, too": {
 			other: replica, change: outcome(protocol.Ready),
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 		"refused replica": {
 			other: replica, change: outcome(protocol.Blocked),
@@ -395,17 +400,33 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 		"replica with the option": {
 			other:  replica,
 			change: func(f *fakehost.Host, _ *Registration) { f.Proc.StartAgent(other) },
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 		"replica refused by the launcher": {
 			other:  replica,
 			change: func(f *fakehost.Host, _ *Registration) { f.Proc.StartThread(other, "netdata-stack") },
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 		"replica with a load while it ran": {
 			other:  replica,
 			change: func(f *fakehost.Host, _ *Registration) { f.Load(replica.ID) },
-			status: protocol.Blocked, detail: otherLoaded(other),
+			status: statusChecking, detail: otherUnchecked(other),
+		},
+		"replica with a load while it ran that could, too": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				f.Load(replica.ID)
+				outcome(protocol.Ready)(f, reg)
+			},
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
+		},
+		"refused replica with a load while it ran": {
+			other: replica,
+			change: func(f *fakehost.Host, reg *Registration) {
+				f.Load(replica.ID)
+				outcome(protocol.Blocked)(f, reg)
+			},
+			status: protocol.Blocked, detail: otherRefused(other),
 		},
 		"refused replica in another unit of this name": {
 			other: replica,
@@ -413,11 +434,11 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 				outcome(protocol.Blocked)(f, reg)
 				f.Proc.WriteOf(other, "cgroup", "0::/system.slice/system-checkout.slice/checkout@1.service\n")
 			},
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 		"other application in the unit": {
 			other: neighbor, change: sameUnit,
-			status: statusNoOption, detail: launchInstructions(service, true, noOption),
+			status: statusNoOption, detail: launchInstructions(service, true, false, noOption),
 		},
 		"refused replica and other application in the unit": {
 			other: replica,
@@ -426,7 +447,7 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 				f.Proc.Add(fakeproc.JVM(third.PID, neighbor.UID, neighbor.JAR))
 				f.Proc.WriteOf(third.PID, "cgroup", "0::/system.slice/checkout.service\n")
 			},
-			status: statusNoOption, detail: launchInstructions(service, true, noOption),
+			status: statusNoOption, detail: launchInstructions(service, true, false, noOption),
 		},
 		"program without -jar in the unit": {
 			other: neighbor,
@@ -434,16 +455,16 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 				sameUnit(f, reg)
 				f.Proc.WriteOf(other, "cmdline", "java\x00-cp\x00/srv\x00org.example.Main\x00")
 			},
-			status: statusNoOption, detail: launchInstructions(service, true, noOption),
+			status: statusNoOption, detail: launchInstructions(service, true, false, noOption),
 		},
 		"other application in another unit": {
 			other:  neighbor,
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 		"other application outside services": {
 			other:  neighbor,
 			change: func(f *fakehost.Host, _ *Registration) { f.Proc.WriteOf(other, "cgroup", noService) },
-			status: statusNoOption, detail: launchInstructions(service, false, noOption),
+			status: statusNoOption, detail: launchInstructions(service, false, false, noOption),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -481,7 +502,122 @@ func TestLaunchOptionConcernsEveryJVMOfTheUnit(t *testing.T) {
 			reg.checked[f.JVM.ID] = protocol.Result{Status: protocol.Ready}
 			reg.checked[replica.ID] = protocol.Result{Status: protocol.Blocked}
 			h.refresh(t.Context())
-			require.Equal(t, launchInstructions(jvm.Process{}, false, noOption), applications(t, h)[0].Detail)
+			require.Equal(t, launchInstructions(jvm.Process{}, false, false, noOption), applications(t, h)[0].Detail)
+		})
+	}
+}
+
+// A JVM that got the agent while it ran loses it with its next restart. The user must
+// learn that before, and also how to keep it.
+func TestLoadedJVMNeedsTheOptionForItsNextStart(t *testing.T) {
+	const other = fakeproc.PID + 1
+	service := fakeproc.JVM(fakeproc.PID, fakehost.Account, fakehost.JAR)
+	replica := fakeproc.JVM(other, fakehost.Account, fakehost.JAR)
+	neighbor := fakeproc.JVM(other, fakehost.Account+1, "orders.jar")
+	outsideServices := func(_ *testing.T, f *fakehost.Host, _ *Host) {
+		f.Proc.AddAccount(fakehost.Account, "shop")
+		f.Proc.WriteOf(f.JVM.PID, "cgroup", "0::/user.slice/user-1.slice/session-1.scope\n")
+	}
+	optionAdded := func(age time.Duration) func(*testing.T, *fakehost.Host, *Host) {
+		return func(t *testing.T, _ *fakehost.Host, h *Host) { addOption(t, h, "checkout.service", age) }
+	}
+	for name, test := range map[string]struct {
+		load Load
+		// outcome is the answer of the helper to the check.
+		outcome string
+		change  func(*testing.T, *fakehost.Host, *Host)
+		app     jvm.Application
+		// checks is how many JVMs the helper has to check.
+		checks int
+		detail string
+	}{
+		"possible": {checks: 1, detail: launchInstructions(service, false, true, noOption)},
+		"added since then": {
+			change: optionAdded(time.Second), checks: 1,
+		},
+		"without effect": {
+			change: optionAdded(time.Hour), checks: 1, detail: launchInstructions(service, false, true, lostOption),
+		},
+		"refused": {
+			outcome: protocol.Blocked, checks: 1,
+			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",
+		},
+		"unknown": {outcome: protocol.Unknown, checks: 1, detail: detailLastRun + "detail of the helper"},
+		"unknown in spite of the option": {
+			outcome: protocol.Unknown, change: optionAdded(time.Second), checks: 1, detail: detailUnverifiedOption + "detail of the helper",
+		},
+		"unknown, and other programs use the option": {
+			outcome: protocol.Unknown,
+			change: func(t *testing.T, f *fakehost.Host, h *Host) {
+				optionAdded(time.Second)(t, f, h)
+				f.Proc.Add(neighbor)
+				f.Proc.WriteOf(other, "cgroup", "0::/system.slice/checkout.service\n")
+			},
+			checks: 1, detail: detailLastRun + "detail of the helper",
+		},
+		"unknown, and the option had no effect": {
+			outcome: protocol.Unknown, change: optionAdded(time.Hour), checks: 1, detail: detailLastRun + "detail of the helper",
+		},
+		"refused in spite of the option": {
+			outcome: protocol.Blocked, change: optionAdded(time.Second), checks: 1,
+			detail: detailLastRun + "The application cannot have the launch option as it is. detail of the helper",
+		},
+		"outside services": {
+			app:    jvm.Application{Name: fakehost.Application, Account: "shop"},
+			change: outsideServices, checks: 1, detail: launchInstructions(jvm.Process{}, false, true, noOption),
+		},
+		"every instance has it": {
+			change: func(_ *testing.T, f *fakehost.Host, _ *Host) {
+				f.Proc.Add(replica)
+				f.Load(replica.ID)
+			},
+			checks: 2, detail: launchInstructions(service, false, true, noOption),
+		},
+		"other application in the unit": {
+			change: func(_ *testing.T, f *fakehost.Host, _ *Host) {
+				f.Proc.Add(neighbor)
+				f.Proc.WriteOf(other, "cgroup", "0::/system.slice/checkout.service\n")
+			},
+			checks: 1, detail: launchInstructions(service, true, true, noOption),
+		},
+		"runtime loads it again": {load: LoadRuntime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			h.sys.Now = func() time.Time { return exportTime }
+			f.CheckOutcome = cmp.Or(test.outcome, protocol.Ready)
+			f.Load(f.JVM.ID)
+			if test.change != nil {
+				test.change(t, f, h)
+			}
+			app := checkout
+			if test.app != (jvm.Application{}) {
+				app = test.app
+			}
+			reg := enroll(h, app, cmp.Or(test.load, LoadStartup))
+			h.refresh(t.Context())
+			body := fakehost.EncodeExport(t, readExport(t))
+			require.Equal(t, http.StatusOK, sendExport(t, h, fakehost.Account, fakehost.Instance, body).Code)
+			row := applications(t, h)[0]
+			require.Equal(t, statusCollecting, row.Status)
+			require.Empty(t, row.Detail, "nothing is known before the check")
+
+			var checks int
+			for next := h.dispatch(); next != nil; next = h.dispatch() {
+				require.False(t, next.loads())
+				checks++
+				h.settle(next, h.sys.Check(t.Context(), next.request()), false)
+			}
+			assert.Equal(t, test.checks, checks)
+			for range 2 {
+				row = applications(t, h)[0]
+				assert.Equal(t, statusCollecting, row.Status)
+				assert.Equal(t, test.detail, row.Detail)
+				assert.Equal(t, 1, reg.Collect().JVMs.Collecting)
+				h.refresh(t.Context())
+				assert.Empty(t, h.pending, "one check is enough")
+			}
+			assert.Empty(t, f.Attached())
 		})
 	}
 }

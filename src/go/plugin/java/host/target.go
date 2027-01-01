@@ -4,6 +4,7 @@ package host
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/ingest"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
@@ -20,8 +21,12 @@ type target struct {
 	missing bool
 	// label names the JVM in its charts, see labelJVMs.
 	label string
-	// option matters only for a JVM without the agent.
+	// option is not read for a JVM that has started with the agent.
 	option option
+	// listed is when a list had it first.
+	listed time.Time
+	// successor is set when it has replaced another JVM, see succeeds.
+	successor bool
 }
 
 // assessment combines the facts about a JVM with the job of its application. The
@@ -30,6 +35,12 @@ type assessment struct {
 	// status is an outcome of the protocol or one of the constants below.
 	status string
 	detail string
+	// outlook tells what ends the monitoring of a JVM that sends data, if Netdata knows
+	// something.
+	outlook string
+	// ends is set when the next start would not have the agent, whatever the user does
+	// about the launch option, or when Netdata could not find that out.
+	ends bool
 	// mayBeLoaded is set until the attachment is known to have been refused.
 	mayBeLoaded bool
 	// wanted is what the helper shall do next.
@@ -83,10 +94,8 @@ const (
 	detailPriorLoad = "Previous load possible. Restart the application to recover monitoring."
 	detailMissing   = "Process missing from the list of Java processes. Netdata lists them again within a minute. " +
 		"If this stays, restart the application."
-	detailChecking  = "Netdata checks whether the application can start with the launch option."
-	detailAttachOff = "The Java options of the application disallow a load into the running JVM. " +
-		"Set load to startup in the job to load the agent with the next start."
-	detailNoData = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
+	detailChecking = "Netdata checks whether the application can start with the launch option."
+	detailNoData   = "The agent runs, but its first data is missing. It comes a few seconds after a start. " +
 		"If not, look for errors of the agent in the output of the application, " +
 		"allow the application to connect to 127.0.0.1 on port 338, and restart it."
 	detailNoFreshData = "The last data is older than 5 seconds. " +
@@ -105,7 +114,10 @@ var (
 func detailNever(app jvm.Application) string {
 	return fmt.Sprintf("The job %s loads no agent and accepts no data (load: never). "+
 		"To monitor the application, change load in this job: runtime loads the agent now, to try it. "+
-		"startup loads it with each start of the application, to keep it.", app.JobName())
+		"startup loads it with each start of the application, to keep it. "+
+		"To do this for all applications at once, change load in the service discovery jvm instead. "+
+		"Jobs that you have edited keep their own value. "+
+		"Both are in Space Settings > Configurations.", app.JobName())
 }
 
 // detailCrowded explains missing data when the receiver has refused connections.
@@ -146,10 +158,13 @@ func (h *Host) assessFor(t *target, reg *Registration) assessment {
 	case reg.load == LoadStartup && !a.mayBeLoaded:
 		h.assessStart(&a, t, reg, busy)
 	case t.AttachDisabled && !a.mayBeLoaded:
-		a.status, a.detail = statusUnsupported, detailAttachOff
+		a.status, a.detail = statusUnsupported, protocol.RefusalDetail(protocol.RefusedAttach)
 	default:
 		h.assessLoad(&a, t, reg, busy)
 		a.collects = a.mayBeLoaded
+		if reg.load == LoadStartup && t.marked {
+			h.assessRestart(&a, t, reg, busy)
+		}
 	}
 	return a
 }
@@ -171,8 +186,30 @@ func (a *assessment) assessCheck(result protocol.Result, busy bool) bool {
 	return true
 }
 
-// assessStart describes a JVM without the agent when the job waits for a restart
-// with the launch option. The caller holds mu.
+// assessRestart looks ahead for a JVM that has the agent from a load while it ran. The
+// job loads nothing, so the next start needs the launch option. The caller holds mu.
+func (h *Host) assessRestart(a *assessment, t *target, reg *Registration, busy bool) {
+	var next assessment
+	h.assessStart(&next, t, reg, busy)
+	a.wanted = next.wanted
+	switch next.status {
+	case statusChecking, statusRestart:
+		// The check is still to come, or the next start has the option.
+	case statusNoOption:
+		a.outlook = next.detail
+	case protocol.Unknown:
+		a.outlook, a.ends = detailLastRun+next.detail, true
+		if t.option == laterOption && !h.shared[t.Unit] {
+			a.outlook = detailUnverifiedOption + next.detail
+		}
+	default:
+		a.outlook = detailLastRun + "The application cannot have the launch option as it is. " + next.detail
+		a.ends = true
+	}
+}
+
+// assessStart describes the next start of a JVM with the launch option. The caller
+// holds mu.
 func (h *Host) assessStart(a *assessment, t *target, reg *Registration, busy bool) {
 	if a.assessCheck(reg.checked[t.ID], busy) {
 		return
@@ -183,7 +220,7 @@ func (h *Host) assessStart(a *assessment, t *target, reg *Registration, busy boo
 			return
 		}
 	}
-	a.status, a.detail = statusNoOption, launchInstructions(t.Process, shared, t.option)
+	a.status, a.detail = statusNoOption, launchInstructions(t.Process, shared, t.marked, t.option)
 	if t.option == laterOption && !shared {
 		a.status = statusRestart
 	}
@@ -196,10 +233,7 @@ func (h *Host) obstacle(t *target, reg *Registration) (status, detail string) {
 		outcome := reg.checked[other.ID].Status
 		switch {
 		case other.Unit != t.Unit:
-		case other.marked:
-			// The check refuses every JVM with an agent.
-			return protocol.Blocked, otherLoaded(other.PID)
-		case other.agent != (jvm.Agent{}):
+		case !other.marked && other.agent != (jvm.Agent{}):
 			// It has started with the launch option.
 		case other.Reason == jvm.ReasonStarting, other.Eligible && outcome == "":
 			// A refusal of the next one matters more.
@@ -255,7 +289,7 @@ func (h *Host) assessLoad(a *assessment, t *target, reg *Registration, busy bool
 func (a assessment) withExport(app ingest.Application) assessment {
 	switch {
 	case app.Fresh:
-		a.status, a.detail = statusCollecting, ""
+		a.status, a.detail = statusCollecting, a.outlook
 	case a.status == protocol.Attached && app.LastSeen.IsZero():
 		a.status, a.detail = statusWaitingForData, detailNoData
 	case a.status == protocol.Attached:

@@ -255,24 +255,43 @@ public final class LauncherTest {
         add("agent throws an error", refused("failed"), JAVA, "-Dtest.agent=throws", "-jar", app);
         add("agent does not start", refused("failed"), JAVA, "-Dtest.agent=silent", "-jar", app);
 
-        add("other libraries", refused("stack"), JAVA, "-jar", other);
+        add("other libraries", refused("boot"), JAVA, "-jar", other);
+        // The application comes first. For an unsupported one, another Java would be in vain.
+        add("other libraries and processor", refused("boot"), JAVA, "-Dos.arch=aarch64", "-jar", other);
         add("other processor", refused("jdk"), JAVA, "-Dos.arch=aarch64", "-jar", app);
-        add("OpenTelemetry property", refused("config"), JAVA, "-Dotel.service.name=x", "-jar", app);
+        add("OpenTelemetry property", refused("otel"), JAVA, "-Dotel.service.name=x", "-jar", app);
         // Later versions do not start with a security manager.
         if (Runtime.version().feature() < 24) {
-            add("security manager", refused("config"), JAVA, "-Djava.security.manager=allow", "-jar", app);
+            add("security manager", refused("manager"), JAVA, "-Djava.security.manager=allow", "-jar", app);
         }
-        add("debugger", refused("config"), JAVA,
+        add("debugger", refused("debug"), JAVA,
                 "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0", "-jar", app);
-        for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name", "_JAVA_OPTIONS",
-                "JAVA_TOOL_OPTIONS")) {
-            add("variable " + variable, refused("config"), bundle -> {}, Map.of(variable, "-Dtest.variable=x"),
+        add("enough memory for classes", STARTED, JAVA, "-XX:MaxMetaspaceSize=256m", "-XX:CompressedClassSpaceSize=64m",
+                "-jar", app);
+        // The JVM starts with all of them.
+        for (String limit : List.of("MaxMetaspaceSize=255m", "MaxMetaspaceSize=0x10000000",
+                "MaxMetaspaceSize=9223372036854775808", "CompressedClassSpaceSize=63m")) {
+            add(limit, refused("classes"), JAVA, "-XX:" + limit, "-jar", app);
+        }
+        for (String variable : List.of("OTEL_SERVICE_NAME", "otel.service.name")) {
+            add("variable " + variable, refused("otel"), bundle -> {}, Map.of(variable, "x"), JAVA, "-jar", app);
+        }
+        for (String variable : List.of("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS")) {
+            add("harmless options in " + variable, STARTED, bundle -> {},
+                    Map.of(variable, "-Dtest.variable='x y' -Xmx100m --add-opens=java.base/java.lang=ALL-UNNAMED"),
                     JAVA, "-jar", app);
+            add("OpenTelemetry property in " + variable, refused("otel"), bundle -> {},
+                    Map.of(variable, "-Xmx100m -Dotel.service.name=x"), JAVA, "-jar", app);
+            add("debugger in " + variable, refused("debug"), bundle -> {},
+                    Map.of(variable, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,quiet=y,address=127.0.0.1:0"),
+                    JAVA, "-jar", app);
+            add("agent in " + variable, "application started, netdata-other, other agent\n", bundle -> {},
+                    Map.of(variable, otherAgent), JAVA, "-jar", app);
         }
         // A second agent must not get into the JVM, whatever the order.
-        String refusedOther = "application started, netdata-config, other agent\n";
+        String refusedOther = "application started, netdata-other, other agent\n";
         add("agent on the command line", refusedOther, JAVA, otherAgent, "-jar", app);
-        add("agent before the launcher", refusedOther.replace("config", "options"), bundle -> {},
+        add("agent before the launcher", refusedOther, bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", otherAgent + " LAUNCHER"), JAVA, "-jar", app);
         add("agent before the launcher on the command line", refusedOther, bundle -> {},
                 Map.of("JDK_JAVA_OPTIONS", ""), JAVA, otherAgent, "LAUNCHER", "-jar", app);
@@ -476,6 +495,10 @@ public final class LauncherTest {
         var large = new FakeProcess(root).write("7/smaps_rollup", "Pss_Anon:  1048576 kB\nPss_Shmem:  0 kB\n");
         large.limit(large.service, 2000, "max", 1841, 0).start(missing("M", 1));
         large.limit(large.service, 2000, "max", 1840, 0).start(null);
+        // After a load, that has the agent already. The next start needs no more than the process has.
+        large.limit(large.service, 2000, "max", 2000, 0);
+        require(large.memory().refuseRestart(320 * MIB, 0) == null);
+        require(missing("M", 1024 + 32 + 464 - 1024).equals(large.memory().refuseRestart(1024 * MIB, 0)));
         large.limit(large.service, 2000, "max", 1745, 0).load(missing("M", 1), 320, 320);
         large.limit(large.service, 2000, "max", 1744, 0).load(null, 320, 320);
         // An application that is still starting uses only 100 MiB outside its heap, so 364 are to come. The heap

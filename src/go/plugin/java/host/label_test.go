@@ -172,7 +172,7 @@ func TestExitedJVMDoesNotKeepItsCharts(t *testing.T) {
 	h.commit([]*target{{
 		Process: next,
 		agent:   jvm.Agent{Running: true},
-	}}, nil)
+	}}, nil, nil)
 	assert.Equal(t, []string{next.ID.String()}, reg.ingress.Instances())
 	assert.Equal(t, serviceLabel(f.JVM), h.targets[next.ID].label)
 }

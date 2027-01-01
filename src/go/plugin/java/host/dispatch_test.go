@@ -3,7 +3,11 @@
 package host
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -199,8 +203,8 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	for range 3 {
 		h.refresh(t.Context())
 	}
-	require.Equal(t, 1, log.count("checkout@checkout, process 8388608: the agent is loaded"))
-	require.Equal(t, 1, log.count("orders@orders, process 8388609: the agent is loaded"))
+	require.Equal(t, 1, log.count("checkout@checkout, process 8388608: Netdata has loaded the agent"))
+	require.Equal(t, 1, log.count("orders@orders, process 8388609: the application has the agent"))
 	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: detail of the helper"))
 	require.Equal(t, 3, log.count("process "), "%s", log)
 
@@ -209,7 +213,7 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	for range 3 {
 		h.refresh(t.Context())
 	}
-	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the agent is loaded"))
+	require.Equal(t, 1, log.count("checkout@checkout, process 8388610: the application has the agent"))
 	require.Equal(t, 4, log.count("process "), "%s", log)
 
 	// While the lists fail, nothing is known about new JVMs, and nothing changes for the others.
@@ -226,6 +230,429 @@ func TestLogOfLoadsAndRefusals(t *testing.T) {
 	f.Proc.StartThread(add(5, "orders.jar").PID, "netdata-stack")
 	h.refresh(t.Context())
 	require.Equal(t, 4, log.count("process "), "%s", log)
+}
+
+// Nobody looks at the table after a restart, so the log tells that the monitoring has ended.
+func TestLogOfARestartWithoutTheAgent(t *testing.T) {
+	const ended = "monitoring has ended, because the application has restarted without the agent. "
+	for name, test := range map[string]struct {
+		load Load
+		// age is the one of the JVM that comes next.
+		age    time.Duration
+		change func(f *fakehost.Host, next jvm.Process)
+		want   string
+	}{
+		"without the option": {
+			load: LoadStartup, age: agentDelay, want: ended + "The table Java applications in Netdata shows what to do.",
+		},
+		"the agent can still come": {load: LoadStartup, age: agentDelay - time.Second},
+		"with the option": {
+			load: LoadStartup, age: agentDelay,
+			change: func(f *fakehost.Host, next jvm.Process) { f.Proc.StartAgent(next.PID) },
+			want:   "the application has the agent",
+		},
+		"refused": {
+			load: LoadStartup, age: jvm.StartupAge,
+			change: func(f *fakehost.Host, next jvm.Process) { f.Proc.StartThread(next.PID, "netdata-stack") },
+			want:   ended + protocol.RefusalDetail("STACK"),
+		},
+		"Netdata loads it again": {load: LoadRuntime, age: agentDelay, want: "Netdata has loaded the agent"},
+		"six other JVMs are loaded": {
+			load: LoadRuntime, age: agentDelay,
+			change: func(f *fakehost.Host, _ jvm.Process) {
+				for i := range maxProducers {
+					other := fakeproc.JVM(fakeproc.PID+10+i, fakehost.Account, "other.jar")
+					f.Proc.Add(other)
+					f.Load(other.ID)
+				}
+			},
+			want: ended + "The table Java applications in Netdata shows what to do.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			f.Proc.StartAgent(f.JVM.PID)
+			enroll(h, checkout, test.load)
+			h.refresh(t.Context())
+			require.Equal(t, 1, log.count("process "), "%s", log)
+			f.Proc.Remove(f.JVM.PID)
+			h.refresh(t.Context())
+			f.Proc.SetAge(test.age + 10*time.Millisecond) // It starts one tick later.
+			next := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+			next.StartTime++
+			f.Proc.Add(next)
+			if test.change != nil {
+				test.change(f, next)
+			}
+			for range 2 {
+				h.refresh(t.Context())
+				if load := h.dispatch(); load != nil && load.loads() {
+					f.Load(load.process.ID)
+					h.settle(load, protocol.Result{Status: protocol.Attached}, false)
+				} else if load != nil {
+					h.settle(load, h.sys.Check(t.Context(), load.request()), false)
+				}
+			}
+			lines := 1
+			if test.want != "" {
+				lines++
+				require.Equal(t, 1, log.count("process 8388609: "+test.want), "%s", log)
+			}
+			require.Equal(t, lines, log.count("process "), "%s", log)
+		})
+	}
+}
+
+// Only the next JVM of the application can continue for the one that has exited.
+func TestLogOfOneInstanceWithoutTheAgent(t *testing.T) {
+	f, h := newHost(t)
+	log := recordLog(h)
+	f.Proc.SetAge(time.Hour)
+	enroll(h, checkout, LoadStartup)
+	add := func(i int) int {
+		p := fakeproc.JVM(fakeproc.PID+i, fakehost.Account, fakehost.JAR)
+		p.StartTime += uint64(i)
+		f.Proc.Add(p)
+		return p.PID
+	}
+	list := func() {
+		h.refresh(t.Context())
+		runChecks(t, h)
+		h.refresh(t.Context())
+	}
+	withAgent := add(1)
+	f.Proc.StartAgent(withAgent)
+	list()
+	f.Proc.Remove(withAgent)
+	list()
+	require.Zero(t, log.count("monitoring has ended"), "the other instance is older: %s", log)
+	add(2)
+	list()
+	add(3)
+	list()
+	require.Equal(t, 1, log.count("monitoring has ended"), "%s", log)
+	require.Equal(t, 1, log.count("process 8388610: monitoring has ended"), "%s", log)
+}
+
+// An instance can be gone for good. A new one that comes much later is no restart of it.
+func TestLogAfterTheRemovalOfAnInstance(t *testing.T) {
+	const ended = "monitoring has ended"
+	for name, test := range map[string]struct {
+		// both is set when no instance with the agent is left.
+		both bool
+		// later is when the next instance starts.
+		later time.Duration
+		want  int
+	}{
+		"replaced":                 {later: time.Minute, want: 1},
+		"another one much later":   {later: replacementTime + time.Minute},
+		"started again much later": {both: true, later: replacementTime + time.Minute, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			now := time.Now()
+			h.sys.Now = func() time.Time { return now }
+			second := fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR)
+			f.Proc.Add(second)
+			f.Proc.StartAgent(f.JVM.PID)
+			f.Proc.StartAgent(second.PID)
+			enroll(h, checkout, LoadStartup)
+			h.refresh(t.Context())
+			f.Proc.Remove(second.PID)
+			if test.both {
+				f.Proc.Remove(f.JVM.PID)
+			}
+			h.refresh(t.Context())
+			now = now.Add(test.later)
+			h.refresh(t.Context())
+
+			next := fakeproc.JVM(fakeproc.PID+2, fakehost.Account, fakehost.JAR)
+			next.StartTime++
+			f.Proc.Add(next)
+			f.Proc.StartThread(next.PID, "netdata-stack")
+			f.Proc.SetAge(time.Second)
+			h.refresh(t.Context()) // It is too young for the log.
+			now = now.Add(time.Minute)
+			f.Proc.SetAge(time.Minute)
+			h.refresh(t.Context())
+			require.Equal(t, test.want, log.count(ended), "%s", log)
+			require.Equal(t, 1, log.count(protocol.RefusalDetail("STACK")), "%s", log)
+		})
+	}
+}
+
+// Several instances of an application can run at the same time, during a deployment or
+// always. The log must name the one that has replaced a monitored one, and no other.
+func TestLogOfInstancesThatRunAtTheSameTime(t *testing.T) {
+	const (
+		agent    = "netdata-agent"
+		refused  = "netdata-stack"
+		noOption = ""
+	)
+	for name, test := range map[string]struct {
+		run func(d *deployment)
+		// want is the instance that continues without the agent, or 0.
+		want int
+		// lines is how many the log has.
+		lines int
+	}{
+		"replaced by a refused one that started before": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.exit(1)
+			},
+			want: 2, lines: 3,
+		},
+		"replaced by one without the option that started before": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, noOption)
+				d.wait(2 * time.Minute)
+				d.exit(1)
+			},
+			want: 2, lines: 2,
+		},
+		"another one after a deployment": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, agent)
+				d.wait(time.Minute)
+				d.exit(1)
+				d.wait(5 * time.Minute)
+				d.start(3, refused)
+			},
+			lines: 3,
+		},
+		"restart beside an old one without the option": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, noOption)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(3, agent)
+			},
+			lines: 2,
+		},
+		"removed beside an old one without the option": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, noOption)
+				d.wait(time.Hour)
+				d.exit(1)
+			},
+			lines: 1,
+		},
+		"restart beside a new refused one": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.exit(1)
+				d.start(3, agent)
+			},
+			lines: 3,
+		},
+		"restart without the agent beside a monitored one": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.start(2, agent)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(3, refused)
+			},
+			want: 3, lines: 3,
+		},
+		"two replaced at the same time": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.start(2, noOption)
+				d.wait(20 * time.Second)
+				d.start(3, agent)
+				d.wait(20 * time.Second)
+				d.exit(1)
+				d.exit(3)
+				d.start(4, agent)
+			},
+			want: 2, lines: 4,
+		},
+		"two restarts": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.exit(1)
+				d.start(2, agent)
+				d.wait(20 * time.Second)
+				d.exit(2)
+				d.start(3, refused)
+				d.wait(time.Minute)
+				d.exit(3)
+				d.start(4, refused)
+			},
+			want: 3, lines: 4,
+		},
+		"running, but not in one list": {
+			run: func(d *deployment) {
+				d.start(1, agent)
+				d.wait(time.Hour)
+				d.hide(1, true)
+				d.start(2, refused)
+				d.wait(time.Minute)
+				d.hide(1, false)
+			},
+			lines: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			f.Proc.Remove(f.JVM.PID)
+			begin := time.Now()
+			d := &deployment{t: t, f: f, h: h, begin: begin, now: begin}
+			h.sys.Now = func() time.Time { return d.now }
+			log := recordLog(h)
+			enroll(h, checkout, LoadStartup)
+			test.run(d)
+			d.wait(15 * time.Minute)
+			var want int
+			if test.want != 0 {
+				want = 1
+				require.Equal(t, 1, log.count(fmt.Sprintf("process %d: monitoring has ended", fakeproc.PID+test.want)), "%s", log)
+			}
+			require.Equal(t, want, log.count("monitoring has ended"), "%s", log)
+			require.Equal(t, test.lines, log.count("process "), "%s", log)
+		})
+	}
+}
+
+// deployment starts and ends the instances of one application on its own clock.
+type deployment struct {
+	t          *testing.T
+	f          *fakehost.Host
+	h          *Host
+	begin, now time.Time
+}
+
+func (d *deployment) start(instance int, thread string) {
+	d.t.Helper()
+	p := fakeproc.JVM(fakeproc.PID+instance, fakehost.Account, fakehost.JAR)
+	p.StartTime += uint64(d.now.Sub(d.begin)/(10*time.Millisecond)) + uint64(instance)
+	d.f.Proc.Add(p)
+	if thread != "" {
+		d.f.Proc.StartThread(p.PID, thread)
+	}
+	d.list()
+}
+
+func (d *deployment) exit(instance int) {
+	d.t.Helper()
+	d.f.Proc.Remove(fakeproc.PID + instance)
+	d.list()
+}
+
+// hide makes the list miss a running instance, or find it again.
+func (d *deployment) hide(instance int, hidden bool) {
+	d.t.Helper()
+	from := filepath.Join(d.f.Proc.Dir, strconv.Itoa(fakeproc.PID+instance), "cgroup")
+	to := from + ".hidden"
+	if !hidden {
+		from, to = to, from
+	}
+	require.NoError(d.t, os.Rename(from, to))
+	d.list()
+}
+
+func (d *deployment) wait(duration time.Duration) {
+	d.t.Helper()
+	for end := d.now.Add(duration); d.now.Before(end); {
+		d.now = d.now.Add(min(20*time.Second, end.Sub(d.now)))
+		d.list()
+	}
+}
+
+func (d *deployment) list() {
+	d.t.Helper()
+	d.f.Proc.SetAge(d.now.Sub(d.begin))
+	d.h.refresh(d.t.Context())
+	runChecks(d.t, d.h)
+}
+
+func runChecks(t *testing.T, h *Host) {
+	t.Helper()
+	for next := h.dispatch(); next != nil; next = h.dispatch() {
+		require.False(t, next.loads())
+		h.settle(next, h.sys.Check(t.Context(), next.request()), false)
+	}
+}
+
+// An application that restarts all the time must not fill the log.
+func TestLogOfARestartLoop(t *testing.T) {
+	for name, change := range map[string]func(*fakehost.Host, jvm.Process){
+		"with the agent": func(f *fakehost.Host, p jvm.Process) { f.Proc.StartAgent(p.PID) },
+		"refused":        func(f *fakehost.Host, p jvm.Process) { f.Proc.StartThread(p.PID, "netdata-stack") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newHost(t)
+			log := recordLog(h)
+			reg := enroll(h, checkout, LoadStartup)
+			last := f.JVM.PID
+			for i := range 3 * maxReports {
+				f.Proc.Remove(last)
+				last = fakeproc.PID + 1 + i
+				p := fakeproc.JVM(last, fakehost.Account, fakehost.JAR)
+				f.Proc.Add(p)
+				change(f, p)
+				h.refresh(t.Context())
+			}
+			require.Equal(t, maxReports, log.count("process "), "%s", log)
+			require.Len(t, reg.reported, 1, "only the running one")
+		})
+	}
+}
+
+func TestLogOfAJobThatChangesToNever(t *testing.T) {
+	const ended = "checkout@checkout: load is never now, so monitoring has ended."
+	f, h := newHost(t)
+	log := recordLog(h)
+	change := func(from *Registration, load Load) *Registration {
+		t.Helper()
+		if from != nil {
+			from.Withdraw()
+		}
+		reg, err := h.Register(checkout, load)
+		require.NoError(t, err)
+		h.refresh(t.Context())
+		return reg
+	}
+	reg := change(nil, LoadNever)
+	reg = change(reg, LoadStartup)
+	reg = change(reg, LoadNever)
+	require.Zero(t, log.count(ended), "it had no agent")
+
+	f.Proc.StartAgent(f.JVM.PID)
+	reg = change(reg, LoadStartup)
+	reg = change(reg, LoadRuntime)
+	require.Zero(t, log.count(ended))
+	reg = change(reg, LoadNever)
+	require.Equal(t, 1, log.count(ended), "%s", log)
+	reg = change(reg, LoadNever)
+	require.Equal(t, 1, log.count(ended), "%s", log)
+
+	reg = change(reg, LoadStartup)
+	reg.Withdraw()
+	f.Proc.Remove(f.JVM.PID)
+	f.Proc.Add(fakeproc.JVM(fakeproc.PID+1, fakehost.Account, fakehost.JAR))
+	h.refresh(t.Context())
+	reg = change(nil, LoadNever)
+	require.Equal(t, 1, log.count(ended), "no process has the agent any more: %s", log)
+	reg.Withdraw()
 }
 
 // The helper can give up before a slow application has started the agent.
@@ -250,7 +677,7 @@ func TestAgentRunsAfterUnconfirmedLoad(t *testing.T) {
 	assert.Equal(t, statusWaitingForData, applications(t, h)[0].Status)
 	assert.Empty(t, h.pending)
 	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: detail of the helper"), "%s", log)
-	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: the agent is loaded"), "%s", log)
+	assert.Equal(t, 1, log.count("checkout@checkout, process 8388608: Netdata has loaded the agent"), "%s", log)
 }
 
 func TestInterruptedCheckIsRepeated(t *testing.T) {

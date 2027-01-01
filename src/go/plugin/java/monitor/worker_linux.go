@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 	"golang.org/x/sys/unix"
@@ -101,12 +102,28 @@ func runCheckWorker(input io.Reader, output io.Writer) error {
 		if reason := hiddenFromLoad(procfs.Root, req.PID); reason != "" {
 			return refuse(output, reason)
 		}
-		return runClient("examine", strconv.Itoa(req.PID))
+		return runClient(askLoad, strconv.Itoa(req.PID), bundlePath(launcherJar))
 	}
 	if reason := hiddenFrom(procfs.Root, req.PID); reason != "" {
 		return refuse(output, reason)
 	}
-	return runClient("examine", strconv.Itoa(req.PID), bundlePath(launcherJar))
+	return runClient(startQuestion(marker.Dir, req.ID()), strconv.Itoa(req.PID), bundlePath(launcherJar))
+}
+
+// Questions for the Java client about a process, see NetdataAttach.java.
+const (
+	askStart   = "START"
+	askRestart = "RESTART"
+	askLoad    = "LOAD"
+)
+
+// startQuestion tells the client whether the agent in the process can be the one of
+// Netdata. Only root can create a marker, so an application cannot claim it.
+func startQuestion(markerDir string, id procfs.ID) string {
+	if marked, err := marker.Exists(markerDir, id); err == nil && marked {
+		return askRestart
+	}
+	return askStart
 }
 
 // hiddenFromLoad looks for what a load into the running JVM needs. The Java client reads

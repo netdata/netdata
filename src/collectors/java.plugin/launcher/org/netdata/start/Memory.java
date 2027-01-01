@@ -62,12 +62,23 @@ public final class Memory {
      * The share is that of {@link #heapShare}.
      */
     public String refuseStart(long maximumHeap, double share) {
+        // A process that already uses more than expected will do so after its next start, too, and then the agent
+        // comes on top.
+        return refuseStart(maximumHeap, share, AGENT);
+    }
+
+    /** Answers for the next start of a process that already has the agent. */
+    public String refuseRestart(long maximumHeap, double share) {
+        return refuseStart(maximumHeap, share, 0);
+    }
+
+    private String refuseStart(long maximumHeap, double share, long least) {
         long own = ownMemory();
         try {
             // A cgroup namespace of the application hides the limits above it.
             if (group().isEmpty()) return CGROUP;
-            return refuse(startNeed(maximumHeap, own), startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own),
-                    maximumHeap, share);
+            return refuse(Math.max(startNeed(maximumHeap, own), least),
+                    Math.max(startNeed(Math.min(maximumHeap, HEAP_ON_HOST), own), least), maximumHeap, share);
         } catch (IOException e) {
             return e.getMessage();
         }
@@ -135,6 +146,19 @@ public final class Memory {
         return share < 0 ? older : share; // The percentage wins, wherever it is.
     }
 
+    /**
+     * Reads the size in an option like the JVM, which also knows hexadecimal and larger numbers. Here they end with a
+     * NumberFormatException.
+     */
+    public static long bytes(String size) {
+        if (!size.matches("[0-9]+[kKmMgGtT]?")) throw new NumberFormatException();
+        int digits = size.length() - 1;
+        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(digits))));
+        long number = Long.parseLong(shift == 0 ? size : size.substring(0, digits));
+        if (number > Long.MAX_VALUE >> shift) throw new NumberFormatException();
+        return number << shift;
+    }
+
     /** Returns the memory from which a JVM derives its maximum heap. */
     public long visible() throws IOException {
         Path limit = cgroups.resolve(group()).resolve("memory.max");
@@ -142,12 +166,9 @@ public final class Memory {
                 Files.exists(limit) ? number(limit, MAX) : Long.MAX_VALUE);
     }
 
-    /**
-     * What the process has counts for this start, or is free before the next one. A process that already uses more
-     * than expected will do so after its next start, too, and then the agent comes on top.
-     */
+    /** What the process has counts for this start, or is free before the next one. */
     private static long startNeed(long heap, long own) {
-        return Math.max(withTables(heap) + OUTSIDE_HEAP - own, AGENT);
+        return withTables(heap) + OUTSIDE_HEAP - own;
     }
 
     /** The garbage collector has tables about the heap. Their size grows with it. */

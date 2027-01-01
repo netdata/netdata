@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakehost"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/fakeproc"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
 	"github.com/netdata/netdata/go/plugins/plugin/java/javafunc"
 )
 
@@ -39,12 +40,14 @@ func applicationOf(jar string) jvm.Application {
 // discoveryRecorder stands in for the discovery.
 type discoveryRecorder struct {
 	lists [][]jvm.Process
+	// withAgent is from the last list.
+	withAgent map[procfs.ID]bool
 	// next is when it asks for another list.
 	next time.Duration
 }
 
-func (r *discoveryRecorder) Listed(processes []jvm.Process) time.Duration {
-	r.lists = append(r.lists, processes)
+func (r *discoveryRecorder) Listed(processes []jvm.Process, withAgent map[procfs.ID]bool) time.Duration {
+	r.lists, r.withAgent = append(r.lists, processes), withAgent
 	return r.next
 }
 

@@ -88,7 +88,7 @@ func TestInspect(t *testing.T) {
 			change: func(r fakeproc.Root) {
 				r.WriteOf(orders.PID, "cmdline", "java\x00-javaagent:x.jar\x00-jar\x00orders.jar\x00")
 			},
-			want: refused(protocol.RefusalDetail(protocol.RefusedConfig)),
+			want: refused(protocol.RefusalDetail("other x.jar")),
 		},
 		"attachment disabled": {
 			change: func(r fakeproc.Root) {
@@ -290,7 +290,7 @@ func TestReadAgent(t *testing.T) {
 		"java":            {},
 		"netdata-agent":   {Running: true},
 		"netdata-options": {Refusal: "options"},
-		"netdata-other":   {},
+		"netdata-unknown": {},
 		"netdata-OPTIONS": {},
 		"netdata-":        {},
 		"options":         {},

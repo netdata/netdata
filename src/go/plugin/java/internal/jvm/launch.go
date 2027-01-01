@@ -3,9 +3,10 @@
 package jvm
 
 import (
+	"math"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -81,26 +82,73 @@ func ValidJAR(name string) bool {
 		utf8.ValidString(name) && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
+// optionRefusal has the same rule as refuseOption in Eligibility.java, which checks the
+// options of the variables, too. The cases in options.txt are for both.
 func optionRefusal(option string) string {
-	switch {
-	case isLaunchOption(option):
+	if isLaunchOption(option) {
 		return ""
-	case strings.HasPrefix(option, "-javaagent:"),
-		strings.HasPrefix(option, "-agentlib:"),
-		strings.HasPrefix(option, "-agentpath:"),
-		strings.HasPrefix(option, "-Xrun"),
-		strings.HasPrefix(strings.ToLower(option), "-dotel."):
-		return protocol.RefusalDetail(protocol.RefusedConfig)
-	case strings.HasPrefix(option, "-D"), strings.HasPrefix(option, "-X"), slices.Contains(harmlessOptions, optionName(option)):
-		return ""
-	default:
-		name := optionName(option)
-		if !validOptionName.MatchString(name) {
-			name = "in front of -jar that Netdata does not know"
-		}
-		return "The agent is not loaded into a JVM with the Java option " + name + ". " +
-			"If the application does not need the option, remove it and restart the application."
 	}
+	if property, ok := strings.CutPrefix(option, "-D"); ok {
+		return propertyRefusal(property)
+	}
+	for _, prefix := range []string{"-javaagent:", "-agentpath:", "-agentlib:", "-Xrun"} {
+		if agent, ok := strings.CutPrefix(option, prefix); ok {
+			return agentRefusal(prefix, agent)
+		}
+	}
+	limit, size, _ := strings.Cut(option, "=")
+	if lowest, ok := protocol.LowestClassLimits[limit]; ok && bytes(size) < lowest<<20 {
+		return protocol.ConfigurationDetail(protocol.RefusedClasses, limit, "")
+	}
+	name := optionName(option)
+	switch {
+	case strings.HasPrefix(option, "-X"), slices.Contains(harmlessOptions, name):
+		return ""
+	case !strings.HasPrefix(option, "-"):
+		name = "" // It is no option and can be anything.
+	}
+	return protocol.ConfigurationDetail(protocol.RefusedOption, name, "")
+}
+
+func propertyRefusal(property string) string {
+	key, value, _ := strings.Cut(property, "=")
+	if strings.HasPrefix(strings.NewReplacer("_", ".", "-", ".").Replace(strings.ToLower(key)), "otel.") {
+		return protocol.ConfigurationDetail(protocol.RefusedTelemetry, key, "")
+	}
+	if key == "java.security.manager" && value != "disallow" {
+		return protocol.ConfigurationDetail(protocol.RefusedManager, "", "")
+	}
+	return ""
+}
+
+// agentRefusal leaves out what follows the file. It belongs to the agent and can be
+// secret.
+func agentRefusal(prefix, agent string) string {
+	file, _, _ := strings.Cut(agent, "=")
+	if prefix == "-Xrun" {
+		file, _, _ = strings.Cut(file, ":")
+	}
+	name := file[strings.LastIndexByte(file, '/')+1:]
+	if name == "jdwp" || name == "libjdwp.so" {
+		return protocol.ConfigurationDetail(protocol.RefusedDebugger, "", "")
+	}
+	return protocol.ConfigurationDetail(protocol.RefusedAgent, name, "")
+}
+
+// bytes reads the size in an option of the JVM like Memory.java. It returns 0 for a
+// size that Netdata does not know.
+func bytes(size string) uint64 {
+	var shift int
+	if last := len(size) - 1; last >= 0 {
+		if unit := strings.IndexByte("kmgt", size[last]|0x20); unit >= 0 { // in lower case
+			size, shift = size[:last], 10*(unit+1)
+		}
+	}
+	number, err := strconv.ParseUint(size, 10, 64)
+	if err != nil || number > math.MaxInt64>>shift {
+		return 0
+	}
+	return number << shift
 }
 
 // harmlessOptions change neither the program that runs nor what the agent needs.
@@ -118,9 +166,6 @@ func optionName(option string) string {
 	}
 	return option
 }
-
-// validOptionName keeps anything that is not an option out of the text for users.
-var validOptionName = regexp.MustCompile(`^--?[a-z][A-Za-z0-9-]{0,40}$`)
 
 // isLaunchOption compares only the name of the file, because the path can contain
 // links, and it must not make Netdata open a path that an application has chosen. The

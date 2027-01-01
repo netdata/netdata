@@ -850,7 +850,9 @@ func TestConfigurationCommandsHaveNoSideEffects(t *testing.T) {
 	commands()
 	p.waitForStatus(testApplication, "Waiting for data")
 	require.Equal(t, before, opened.Load())
-	require.Len(t, f.Checked(), checked, "the JVM has the agent")
+	for _, req := range f.Checked()[checked:] {
+		require.False(t, req.Running, "the JVM has the agent, only its next start matters")
+	}
 	require.Len(t, f.Attached(), 1)
 }
 

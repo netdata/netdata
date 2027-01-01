@@ -274,8 +274,8 @@ func TestDiscoveredJobLivesWithItsApplication(t *testing.T) {
 		"service":     "checkout",
 		"load":        "never",
 	}, d.options("checkout@checkout"))
-	require.Equal(t, "Netdata creates the job young@young when the application has been running for a minute.",
-		d.row("young").detail)
+	require.Contains(t, d.row("young").detail,
+		"Netdata creates the job young@young when the application has been running for a minute. If it ends earlier, add the job")
 	code, reason = d.call("config "+pipelineID+" test", ruleForm(t, stockRule(t)))
 	require.Equal(t, "200", code, reason)
 

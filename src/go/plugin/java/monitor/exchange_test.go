@@ -31,15 +31,15 @@ func TestExchange(t *testing.T) {
 		loading   = "CONTACT\nLOAD\n"
 	)
 	var (
-		stopped       = result(protocol.Blocked, "Worker stopped before loading"+tryAgain)
-		unavailable   = result(protocol.Blocked, protocol.RefusalDetail(""))
-		stackRefused  = result(protocol.Blocked, protocol.RefusalDetail("stack"))
-		configRefused = result(protocol.Blocked, protocol.RefusalDetail("config"))
-		jvmRefused    = result(protocol.Blocked, protocol.RefusalDetail("jdk"))
-		withdrawn     = result(protocol.Blocked, "withdrawn")
-		interrupted   = result(protocol.Unknown, "Load handoff interrupted"+noRetry)
-		unknown       = result(protocol.Unknown, "Agent load outcome unknown"+noRetry)
-		loaded        = result(protocol.Attached, "Agent load acknowledged")
+		stopped      = result(protocol.Blocked, "Worker stopped before loading"+tryAgain)
+		unavailable  = result(protocol.Blocked, protocol.RefusalDetail(""))
+		stackRefused = result(protocol.Blocked, protocol.RefusalDetail("stack"))
+		otherRefused = result(protocol.Blocked, protocol.RefusalDetail("other dd-java-agent.jar"))
+		jvmRefused   = result(protocol.Blocked, protocol.RefusalDetail("jdk"))
+		withdrawn    = result(protocol.Blocked, "withdrawn")
+		interrupted  = result(protocol.Unknown, "Load handoff interrupted"+noRetry)
+		unknown      = result(protocol.Unknown, "Agent load outcome unknown"+noRetry)
+		loaded       = result(protocol.Attached, "Agent load acknowledged")
 	)
 	tests := map[string]struct {
 		words       string
@@ -56,7 +56,7 @@ func TestExchange(t *testing.T) {
 		"contact undelivered":   {words: contacted, undelivered: contactStage, want: stopped},
 		"unsupported runtime":   {words: "CONTACT\nJDK\n", granted: contacted, want: jvmRefused},
 		"too little memory":     {words: "CONTACT\nM30\n", granted: contacted, want: result(protocol.Blocked, protocol.RefusalDetail("m30"))},
-		"existing SDK":          {words: "CONTACT\nCONFIG\n", granted: contacted, want: configRefused},
+		"other agent":           {words: "CONTACT\nOTHER dd-java-agent.jar\n", granted: contacted, want: otherRefused},
 		"stopped after contact": {words: contacted, granted: contacted, want: stopped},
 		"withdrawn before load": {words: loading, deny: loadStage, granted: contacted, want: withdrawn},
 		"load undelivered":      {words: loading, undelivered: loadStage, granted: contacted, want: interrupted},
@@ -87,15 +87,16 @@ func TestExchange(t *testing.T) {
 
 func TestReadCheck(t *testing.T) {
 	for words, want := range map[string]protocol.Result{
-		"READY\n":        result(protocol.Ready, ""),
-		"OPTIONS\n":      result(protocol.Blocked, protocol.RefusalDetail("options")),
-		"H30\n":          result(protocol.Blocked, protocol.RefusalDetail("h30")),
-		"HIDDEN\n":       result(protocol.Blocked, protocol.RefusalDetail("hidden")),
-		"BLOCKED\n":      result(protocol.Blocked, protocol.RefusalDetail("")),
-		"READY secret\n": result(protocol.Blocked, protocol.RefusalDetail("")),
-		"STACK\nREADY\n": result(protocol.Blocked, protocol.RefusalDetail("stack")),
-		"":               result(protocol.Blocked, protocol.RefusalDetail("")),
-		"ready\n":        result(protocol.Blocked, protocol.RefusalDetail("")),
+		"READY\n":            result(protocol.Ready, ""),
+		"BOOT 3.5.6 3.5.7\n": result(protocol.Blocked, protocol.RefusalDetail("boot 3.5.6 3.5.7")),
+		"OPTIONS\n":          result(protocol.Blocked, protocol.RefusalDetail("options")),
+		"H30\n":              result(protocol.Blocked, protocol.RefusalDetail("h30")),
+		"HIDDEN\n":           result(protocol.Blocked, protocol.RefusalDetail("hidden")),
+		"BLOCKED\n":          result(protocol.Blocked, protocol.RefusalDetail("")),
+		"READY secret\n":     result(protocol.Blocked, protocol.RefusalDetail("")),
+		"STACK\nREADY\n":     result(protocol.Blocked, protocol.RefusalDetail("stack")),
+		"":                   result(protocol.Blocked, protocol.RefusalDetail("")),
+		"ready\n":            result(protocol.Blocked, protocol.RefusalDetail("")),
 		strings.Repeat("x", maxWorkerOutput+1) + "\n": result(protocol.Blocked, protocol.RefusalDetail("")),
 	} {
 		require.Equal(t, want, readCheck(strings.NewReader(words)), "%.20q", words)

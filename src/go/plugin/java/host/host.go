@@ -76,9 +76,10 @@ func LocalSystem() System {
 // Discovery offers one job for each application. The host part calls it, never the
 // other way round.
 type Discovery interface {
-	// Listed takes every complete list. No JVM is loaded before it returns. It returns
-	// the time until another list can change the jobs, or 0.
-	Listed([]jvm.Process) time.Duration
+	// Listed takes every complete list, and the JVMs of it that run with the agent. No JVM
+	// is loaded before it returns. It returns the time until an application is old
+	// enough for a job, or 0.
+	Listed(processes []jvm.Process, withAgent map[procfs.ID]bool) time.Duration
 	// WhyNoJob tells why an application has no running job, and what to do about it.
 	// The holder is another application whose running job has the same name, if any.
 	WhyNoJob(app, holder jvm.Application) string
@@ -136,6 +137,8 @@ type Host struct {
 	crowded map[uint32]time.Time
 	// failures has the last failed start of the job of an application.
 	failures map[jvm.Application]failure
+	// monitored has the applications whose last job has ended while they had the agent.
+	monitored map[jvm.Application]bool
 	// adopted has the JVMs that proved their agent since the last list began.
 	adopted map[procfs.ID]struct{}
 	// unproven delays accounts whose process has no agent, although it exports.
@@ -158,6 +161,7 @@ func New(sys System, discovery Discovery) *Host {
 		listErr:       errNotListed,
 		crowded:       make(map[uint32]time.Time),
 		failures:      make(map[jvm.Application]failure),
+		monitored:     make(map[jvm.Application]bool),
 		adopted:       make(map[procfs.ID]struct{}),
 		unproven:      make(map[uint32]pause),
 		decoding:      make(chan struct{}, maxDecoding),

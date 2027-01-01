@@ -43,7 +43,8 @@ func TestWhyNoJob(t *testing.T) {
 		"not listed yet":          {app: orders, want: exists + add},
 		"too young": {
 			listed: []jvm.Process{young}, app: orders,
-			want: "Netdata creates the job orders@shop when the application has been running for a minute.",
+			want: "Netdata creates the job orders@shop when the application has been running for a minute. " +
+				"If it ends earlier, " + add,
 		},
 		"over the limit": {
 			listed: append(flood, orders), app: orders,
@@ -64,7 +65,7 @@ func TestWhyNoJob(t *testing.T) {
 				defer leave()
 			}
 			if test.listed != nil {
-				a.Listed(test.listed)
+				a.Listed(test.listed, nil)
 			}
 			c.advance(test.after)
 			require.Equal(t, test.want, a.WhyNoJob(test.app.Application, test.holder.Application))
@@ -76,7 +77,7 @@ func TestWhyNoJob(t *testing.T) {
 func TestWhyNoJobAfterTheDiscoveryStarts(t *testing.T) {
 	a, c := newTestApplications()
 	orders := java(alice, "orders", time.Hour)
-	a.Listed([]jvm.Process{orders})
+	a.Listed([]jvm.Process{orders}, nil)
 	c.advance(creation)
 	_, leave := a.follow()
 	defer leave()

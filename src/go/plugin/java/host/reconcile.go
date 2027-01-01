@@ -11,6 +11,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/jvm"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/marker"
 	"github.com/netdata/netdata/go/plugins/plugin/java/internal/procfs"
+	"github.com/netdata/netdata/go/plugins/plugin/java/internal/protocol"
 )
 
 // refresh lists the JVMs, brings the admissions in step and queues the JVMs for the
@@ -32,31 +33,36 @@ func (h *Host) refresh(ctx context.Context) time.Duration {
 	if ctx.Err() != nil {
 		return due
 	}
-	h.forgetExited()
+	exited := h.forgetExited()
 	if err != nil {
 		h.pending = nil
 		h.setListError(err)
 		return due
 	}
 	targets := make([]*target, 0, len(listed))
+	withAgent := make(map[procfs.ID]bool)
 	for _, p := range listed {
 		t := &target{
 			Process: p,
 			marked:  slices.Contains(marked, p.ID),
 			agent:   jvm.ReadAgent(h.sys.ProcDir, p.PID),
 		}
-		if !t.agent.Running {
+		if t.marked || !t.agent.Running {
 			t.option = options.read(p)
 		}
 		if p.Reason == jvm.ReasonStarting {
 			due = min(due, jvm.StartupAge-p.Age)
 		}
+		if t.agent.Running {
+			withAgent[t.ID] = true
+		}
 		targets = append(targets, t)
 	}
-	if wait := h.discovery.Listed(listed); wait > 0 {
-		due = min(due, wait)
+	if wait := h.discovery.Listed(listed, withAgent); wait > 0 {
+		// An application gets its job earlier when its agent starts. Nothing announces that.
+		due = min(due, wait, h.sys.LookInterval)
 	}
-	h.commit(targets, marked)
+	h.commit(targets, marked, exited)
 	signal(h.queued)
 	return due
 }
@@ -82,9 +88,10 @@ func (h *Host) List(ctx context.Context) ([]jvm.Process, error) {
 	return listed, err
 }
 
-// commit replaces what is known about the JVMs. A marked JVM missing from the
-// list may still be running, so it keeps its admission. The caller holds tasks.
-func (h *Host) commit(targets []*target, marked []procfs.ID) {
+// commit replaces what is known about the JVMs. A JVM missing from the list may still
+// be running, so a marked one keeps its admission, and only exited ones count as lost. The
+// caller holds tasks.
+func (h *Host) commit(targets []*target, marked, exited []procfs.ID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	known := h.targets
@@ -111,9 +118,26 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 		targets = append(targets, t)
 	}
 	labelJVMs(targets, known)
+	now := h.sys.Now()
+	for _, t := range targets {
+		t.listed = now
+		if previous := known[t.ID]; previous != nil {
+			t.listed, t.successor = previous.listed, previous.successor
+		}
+	}
 	for _, reg := range h.registrations {
 		// After a failed list, the targets still contain JVMs that have exited.
-		maps.DeleteFunc(reg.reported, func(id procfs.ID, _ string) bool { return h.targets[id] == nil })
+		maps.DeleteFunc(reg.reported, func(id procfs.ID, status string) bool {
+			gone := h.targets[id] == nil && slices.Contains(exited, id)
+			if gone && status == protocol.Attached {
+				reg.lost = append(reg.lost, lostJVM{
+					start:   id.StartTime,
+					noticed: now,
+				})
+			}
+			return gone
+		})
+		reg.forgetRemoved(now)
 	}
 	h.listErr = nil
 	h.full = len(marked) >= maxProducers
@@ -157,15 +181,16 @@ func (h *Host) commit(targets []*target, marked []procfs.ID) {
 	}
 }
 
-// forgetExited drops the attempts and admissions of processes that have exited. It
-// does not need a list. JVMs with the launch option are admitted without one, so they
-// would add up while lists fail. The caller holds tasks.
-func (h *Host) forgetExited() {
+// forgetExited drops the attempts and admissions of processes that have exited, and
+// returns these processes. It does not need a list. JVMs with the launch option are
+// admitted without one, so they would add up while lists fail. The caller holds tasks.
+func (h *Host) forgetExited() []procfs.ID {
 	h.mu.Lock()
 	var known []procfs.ID
 	for _, reg := range h.registrations {
 		known = slices.AppendSeq(known, maps.Keys(reg.tried))
 		known = slices.AppendSeq(known, maps.Keys(reg.checked))
+		known = slices.AppendSeq(known, maps.Keys(reg.reported))
 		for _, instance := range reg.ingress.Instances() {
 			id, _ := procfs.ParseID(instance)
 			known = append(known, id)
@@ -182,6 +207,7 @@ func (h *Host) forgetExited() {
 			reg.revoke(id.String())
 		}
 	}
+	return exited
 }
 
 // setListError reports a changed cause once.

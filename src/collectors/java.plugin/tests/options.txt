@@ -1,0 +1,115 @@
+# Options of a JVM and what Netdata answers: ok, or a word of Eligibility.java with its details.
+# java.plugin checks command lines and the Java parts check every option, so both read this file in their tests.
+
+ok | -server
+ok | -verbose
+ok | -verbose:gc
+ok | --enable-preview
+ok | -ea
+ok | -ea:org.example...
+ok | -enableassertions:org.example.Main
+ok | -da
+ok | -da:org.example...
+ok | -disableassertions
+ok | -esa
+ok | -enablesystemassertions
+ok | -dsa
+ok | -disablesystemassertions
+ok | --add-opens=java.base/java.lang=ALL-UNNAMED
+ok | --add-exports=java.base/sun.nio.ch=ALL-UNNAMED
+ok | --add-reads=java.base=ALL-UNNAMED
+ok | --add-modules=ALL-SYSTEM
+ok | --enable-native-access=ALL-UNNAMED
+ok | -Xmx1g
+ok | -XX:+UseZGC
+ok | -XX:MetaspaceSize=96m
+ok | -Dserver.port=8080
+ok | -Dflag
+ok | -Dhotel.name=x
+ok | -Djava.security.manager=disallow
+
+OTHER dd-java-agent.jar | -javaagent:/opt/dd-java-agent.jar
+OTHER newrelic.jar | -javaagent:newrelic.jar=token=secret
+OTHER my-netdata-java-start.jar | -javaagent:/srv/my-netdata-java-start.jar
+OTHER netdata-java-start.jar | -javaagent:/usr/share/netdata/java/netdata-java-start.jar=secret
+OTHER liboneagent.so | -agentpath:/opt/liboneagent.so=key=/secret/file
+OTHER hprof | -agentlib:hprof=file=secret
+OTHER hprof | -Xrunhprof:file=secret
+OTHER - | -javaagent:
+OTHER - | -javaagent:/srv/secret name.jar
+DEBUG - | -agentlib:jdwp=transport=dt_socket,address=secret
+DEBUG - | -agentpath:/usr/lib/libjdwp.so=address=secret
+DEBUG - | -Xrunjdwp:transport=dt_socket,address=secret
+OTEL otel.service.name | -Dotel.service.name=secret
+OTEL otel.javaagent.debug | -Dotel.javaagent.debug
+OTEL OTEL_EXPORTER_OTLP_HEADERS | -DOTEL_EXPORTER_OTLP_HEADERS=secret
+OTEL otel-traces-exporter | -Dotel-traces-exporter=none
+OTEL - | -Dotel.secret name=x
+MANAGER - | -Djava.security.manager
+MANAGER - | -Djava.security.manager=
+MANAGER - | -Djava.security.manager=allow
+MANAGER - | -Djava.security.manager=org.example.Secret
+
+# The memory for classes needs room for those of the agent.
+ok | -XX:MaxMetaspaceSize=268435456
+ok | -XX:MaxMetaspaceSize=268435457
+ok | -XX:MaxMetaspaceSize=262144k
+ok | -XX:MaxMetaspaceSize=262144K
+ok | -XX:MaxMetaspaceSize=256m
+ok | -XX:MaxMetaspaceSize=256M
+ok | -XX:MaxMetaspaceSize=0256m
+ok | -XX:MaxMetaspaceSize=257m
+ok | -XX:MaxMetaspaceSize=1g
+ok | -XX:MaxMetaspaceSize=1G
+ok | -XX:MaxMetaspaceSize=1t
+ok | -XX:MaxMetaspaceSize=1T
+ok | -XX:MaxMetaspaceSize=9223372036854775807
+ok | -XX:CompressedClassSpaceSize=67108864
+ok | -XX:CompressedClassSpaceSize=65536k
+ok | -XX:CompressedClassSpaceSize=64m
+ok | -XX:CompressedClassSpaceSize=64M
+ok | -XX:CompressedClassSpaceSize=65m
+ok | -XX:CompressedClassSpaceSize=1g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=268435455
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=262143k
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=255m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=255M
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=64m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=67108863
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=65535k
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=63m
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=16M
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=0
+# Netdata does not read these sizes. The JVM knows the hexadecimal ones and larger numbers.
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=secret
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256mb
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256 m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=+256m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=-1
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=256.5m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=1p
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=0x10000000
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=٢٥٦m
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=9223372036854775808
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=9007199254740992k
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=8589934592g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=8388608t
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=17179869185g
+CLASSES -XX:MaxMetaspaceSize | -XX:MaxMetaspaceSize=99999999999999999999g
+CLASSES -XX:CompressedClassSpaceSize | -XX:CompressedClassSpaceSize=0x4000000
+
+FLAG -cp | -cp
+FLAG -splash | -splash:secret
+FLAG --limit-modules | --limit-modules=secret
+FLAG --new-option | --new-option
+FLAG - | @secret
+FLAG - | secret
+FLAG - | -secret option
+FLAG - | --=secret
+FLAG --aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | --aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=secret
+FLAG - | --aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

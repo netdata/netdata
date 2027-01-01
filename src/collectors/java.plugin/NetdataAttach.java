@@ -33,16 +33,34 @@ public final class NetdataAttach {
     private static final String INSTRUMENT = "INSTRUMENT";
     /**
      * The JVM writes a class data archive. With the launch option it would not start. After a load, the
-     * archive can contain changed classes, which break the next start without the agent.
+     * archive can contain changed classes, which break the next start without the agent. The name of the option
+     * follows.
      */
     private static final String ARCHIVE = "ARCHIVE";
+    /** A variable has an option that rules out a load. Its name follows. java.plugin checks the command line. */
+    private static final String ATTACH = "ATTACH";
     private static final String BLOCKED = "BLOCKED";
+
+    private static final String LAUNCHER = "netdata-java-start.jar";
+
+    /** What java.plugin wants to know about a process. */
+    enum Question {
+        /** Can the application start with the launch option? */
+        START,
+        /** The same for an application that has the agent of Netdata from a load while it ran. */
+        RESTART,
+        /** Can the agent be loaded into the running JVM? */
+        LOAD
+    }
 
     // The last two name files that can contain such options. With the agent, Java 25 does not start with
     // -XX:AOTMode=on. The other AOT options and -Xshare:on are refused as a precaution.
     private static final Pattern ARCHIVE_OPTION = Pattern.compile("-Xshare:(dump|on)|-XX:([+]?AOT|ArchiveClassesAtExit"
             + "|[+](AutoCreateSharedArchive|RecordDynamicDumpInfo|DumpSharedSpaces|DynamicDumpSharedSpaces)"
             + "|Flags|VMOptionsFile).*");
+
+    private static final List<String> NO_LOAD_OPTIONS =
+            List.of("-XX:+DisableAttachMechanism", "-XX:-EnableDynamicAgentLoading");
 
     /** Java takes at least about this much, although a quarter of the memory can be less. */
     private static final long SMALLEST_DEFAULT_HEAP = 124L << 20;
@@ -89,9 +107,12 @@ public final class NetdataAttach {
         return Arrays.asList(readBounded(proc.resolve("cmdline"), 64 * 1024).split("\u0000"));
     }
 
+    /** The path that follows -jar, and the open file. */
+    private record Application(String path, Path file) {}
+
     // Inspect an open JAR, not just a pathname that could have been replaced
     // since launch. Application arguments following -jar are never interpreted.
-    private static String supportedApplication(Path proc) throws IOException {
+    private static Application application(Path proc) throws IOException {
         List<String> argv = commandLine(proc);
         for (int i = 1; i + 1 < argv.size(); i++) {
             if (!argv.get(i).equals("-jar")) continue;
@@ -101,15 +122,18 @@ public final class NetdataAttach {
                 for (var it = descriptors.iterator(); it.hasNext();) {
                     Path fd = it.next();
                     try {
-                        if (!Files.isSameFile(jar, fd)) continue;
+                        if (Files.isSameFile(jar, fd)) return new Application(launch, fd);
                     } catch (IOException ignored) {
-                        continue; // An unrelated descriptor may have closed.
+                        // An unrelated descriptor may have closed.
                     }
-                    return Eligibility.supportedJar(fd) ? launch : null;
                 }
             }
         }
         return null;
+    }
+
+    private static String refuseApplication(Application application) throws IOException {
+        return application == null ? Eligibility.STACK : Eligibility.refuseJar(application.file());
     }
 
     private static boolean maps(Path proc, Predicate<String> library) throws IOException {
@@ -128,9 +152,10 @@ public final class NetdataAttach {
         return mapping.contains("/libinstrument.so") || hasDebugger(mapping);
     }
 
-    private static boolean compatibleProcess(Path proc, Properties system) throws IOException {
-        return Eligibility.compatibleProperties(system) && Eligibility.refuseVariables(environment(proc), null) == null
-                && !maps(proc, NetdataAttach::hasAgent);
+    /** Checks what has been loaded into the process, whatever its options say. An agent of Netdata has one library. */
+    private static String refuseLoaded(Path proc, boolean own) throws IOException {
+        if (maps(proc, NetdataAttach::hasDebugger)) return Eligibility.about(Eligibility.DEBUG, "", null);
+        return !own && maps(proc, NetdataAttach::hasAgent) ? Eligibility.about(Eligibility.OTHER, "", null) : null;
     }
 
     /** Reads what the runtime says about itself in its release file. A runtime made by jlink names no vendor. */
@@ -143,74 +168,120 @@ public final class NetdataAttach {
                 && (vendor == null || Eligibility.supportedVendor(vendor.replace("\"", ""), version));
     }
 
-    /** Returns the options in front of -jar. */
-    private static List<String> launchOptions(Path proc) throws IOException {
+    private static List<Source> sources(Path proc) throws IOException {
         List<String> arguments = commandLine(proc);
-        return arguments.subList(1, arguments.indexOf("-jar"));
+        return sources(arguments.subList(1, arguments.indexOf("-jar")), environment(proc));
     }
 
-    private static boolean writesArchive(List<String> options) {
-        return options.stream().anyMatch(ARCHIVE_OPTION.asMatchPredicate());
+    /** Java options from one place: a variable, or null for the command line. */
+    record Source(String variable, List<String> options) {}
+
+    /**
+     * Returns the places in the order in which the JVM applies them. The last value of an option wins, wherever it is,
+     * so a check that depends on a value needs all of them in this order.
+     */
+    static List<Source> sources(List<String> commandLine, List<Map.Entry<String, String>> environment) {
+        return List.of(source("JAVA_TOOL_OPTIONS", environment), source(Eligibility.LAUNCH_VARIABLE, environment),
+                new Source(null, commandLine), source("_JAVA_OPTIONS", environment));
     }
 
-    /** Returns why the application cannot have the launch option in its environment, or null. */
-    static String refuseLaunch(List<String> options, List<Map.Entry<String, String>> environment, Path launcher) {
-        String refusal = Eligibility.refuseVariables(environment, launcher);
-        if (refusal != null) return refusal;
-        if (writesArchive(options)) return ARCHIVE;
-        Properties system = new Properties();
-        for (String option : options) {
-            if (option.startsWith("-D")) {
-                String[] property = option.substring(2).split("=", 2);
-                system.setProperty(property[0], property.length == 2 ? property[1] : "");
-            }
+    private static Source source(String variable, List<Map.Entry<String, String>> environment) {
+        List<String> options = new ArrayList<>();
+        boolean found = false;
+        for (var entry : environment) {
+            if (!entry.getKey().equals(variable)) continue;
+            // The JVM reads only one of two. Which one is not worth a guess, so an unknown option refuses both.
+            if (found) options.add("");
+            options.addAll(split(entry.getValue()));
+            found = true;
         }
-        return Eligibility.compatibleProperties(system) && !Eligibility.hasOtherAgent(options, launcher)
-                ? null : Eligibility.CONFIG;
-    }
-
-    private static boolean hasLaunchOption(List<String> options, List<Map.Entry<String, String>> environment,
-                                           Path launcher) {
-        return Stream.concat(options.stream(), environment.stream()
-                .filter(variable -> variable.getKey().equals(Eligibility.LAUNCH_VARIABLE)).map(Map.Entry::getValue))
-                .anyMatch(option -> Eligibility.isLaunchOption(option, launcher));
+        return new Source(variable, options);
     }
 
     /**
-     * Says whether the application would start with the launch option and get the agent. It only reads
-     * files. The launcher cannot protect an application from a JVM that does not start with it, so this
-     * must find these cases. The supervisor has checked that the application can see the launcher.
-     *
-     * <p>Without a launcher, it says whether a load into the running JVM would work.
+     * Splits the value of a variable like the JVM: at the white space of C, except in single or double quotes. No
+     * JVM starts with a missing quote. Then there is an empty option, which Netdata does not know.
      */
-    static String examine(Path proc, Path launcher) throws IOException {
+    static List<String> split(String value) {
+        List<String> options = new ArrayList<>();
+        StringBuilder option = null;
+        char quote = 0;
+        for (char c : value.toCharArray()) {
+            if (quote == 0 && " \t\n\u000b\f\r".indexOf(c) >= 0) {
+                if (option != null) options.add(option.toString());
+                option = null;
+                continue;
+            }
+            if (option == null) option = new StringBuilder();
+            if (quote == 0 && (c == '\'' || c == '"')) quote = c;
+            else if (c == quote) quote = 0;
+            else option.append(c);
+        }
+        if (option != null) options.add(option.toString());
+        if (quote != 0) options.add("");
+        return options;
+    }
+
+    /** Returns the options of the JVM from all places, in the order in which it applies them. */
+    static List<String> options(List<Source> sources) {
+        return sources.stream().flatMap(source -> source.options().stream()).toList();
+    }
+
+    /**
+     * Returns why the configuration of the application rules out the agent, or null.
+     */
+    static String refuseConfiguration(List<Source> sources, List<Map.Entry<String, String>> environment, Path launcher,
+                                      Question question) {
+        String refusal = Eligibility.refuseVariables(environment);
+        if (refusal != null) return refusal;
+        for (Source source : sources) {
+            refusal = Eligibility.refuseOptions(source.options(), launcher, source.variable());
+            if (refusal == null) refusal = refuseOption(source, ARCHIVE, ARCHIVE_OPTION.asMatchPredicate());
+            if (refusal == null && question == Question.LOAD) refusal = refuseOption(source, ATTACH, NO_LOAD_OPTIONS::contains);
+            if (refusal != null) return refusal;
+        }
+        return question == Question.LOAD ? null : Eligibility.refuseLaunchVariable(environment, launcher);
+    }
+
+    private static String refuseOption(Source source, String word, Predicate<String> refused) {
+        return source.options().stream().filter(refused).findFirst()
+                .map(option -> Eligibility.about(word, option.split("=", 2)[0], source.variable())).orElse(null);
+    }
+
+    /**
+     * Answers the question as far as it does not depend on memory. It only reads files. The launcher cannot protect
+     * an application from a JVM that does not start with the launch option, so this must find these cases. The
+     * supervisor has checked that the application can see the launcher.
+     */
+    static String examine(Path proc, Path launcher, Question question) throws IOException {
+        // The application comes first. For an unsupported one, a change of anything else would be in vain.
+        String refusal = refuseApplication(application(proc));
+        if (refusal != null) return refusal;
         Path java = Files.readSymbolicLink(proc.resolve("exe"));
         Path home = proc.resolve("root" + java.getParent().getParent());
         try {
             if (!supportedRuntime(readBounded(home.resolve("release"), 64 * 1024))) return Eligibility.JDK;
         } catch (NoSuchFileException e) {
-            if (launcher != null) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
+            if (question != Question.LOAD) return Eligibility.JDK; // The version is unknown. A load asks the JVM.
         }
         if (!Files.isRegularFile(home.resolve("lib/libinstrument.so"))) return INSTRUMENT;
-        if (supportedApplication(proc) == null) return Eligibility.STACK;
-        List<String> options = launchOptions(proc);
-        var environment = environment(proc);
-        String refusal = refuseLaunch(options, environment, launcher);
+        List<Source> sources = sources(proc);
+        refusal = refuseConfiguration(sources, environment(proc), launcher, question);
         if (refusal != null) return refusal;
-        boolean present = hasLaunchOption(options, environment, launcher);
-        // The launcher itself needs libinstrument.so.
-        if (maps(proc, present ? NetdataAttach::hasDebugger : NetdataAttach::hasAgent)) return Eligibility.CONFIG;
-        return present ? PRESENT : READY;
+        boolean present = options(sources).stream().anyMatch(option -> Eligibility.isLaunchOption(option, launcher));
+        refusal = refuseLoaded(proc, present || question == Question.RESTART);
+        if (refusal != null) return refusal;
+        return present && question != Question.RESTART ? PRESENT : READY;
     }
 
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
     static long maximumHeap(List<String> options, long memory) {
         String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
-        if (maximum != null) return bytes(maximum);
+        if (maximum != null) return Memory.bytes(maximum);
         String assumed = lastValue(options, "-XX:MaxRAM=");
-        long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
+        long share = (long) ((assumed == null ? memory : Memory.bytes(assumed)) * Memory.defaultHeapShare(options));
         String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
-        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
+        return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : Memory.bytes(initial));
     }
 
     private static String lastValue(List<String> options, String... names) {
@@ -221,11 +292,6 @@ public final class NetdataAttach {
             }
         }
         return value;
-    }
-
-    private static long bytes(String size) {
-        int shift = 10 * (1 + "kmgt".indexOf(Character.toLowerCase(size.charAt(size.length() - 1))));
-        return Long.parseLong(shift == 0 ? size : size.substring(0, size.length() - 1)) << shift;
     }
 
     /** Returns how much of this heap is in memory, or 0 when the JVM does not tell its address. */
@@ -263,8 +329,8 @@ public final class NetdataAttach {
     }
 
     /** Answers like the launcher at the next start, or as far as possible like a load into the running JVM. */
-    static String examineMemory(Path process, Memory memory, boolean running) throws IOException {
-        List<String> options = launchOptions(process);
+    static String examineMemory(Path process, Memory memory, Question question) throws IOException {
+        List<String> options = options(sources(process));
         long visible;
         try {
             visible = memory.visible();
@@ -273,7 +339,11 @@ public final class NetdataAttach {
         }
         long maximum = maximumHeap(options, visible);
         double share = Memory.heapShare(options);
-        String refusal = running ? memory.refuseLoad(maximum, share) : memory.refuseStart(maximum, share);
+        String refusal = switch (question) {
+            case START -> memory.refuseStart(maximum, share);
+            case RESTART -> memory.refuseRestart(maximum, share);
+            case LOAD -> memory.refuseLoad(maximum, share);
+        };
         return refusal == null ? READY : refusal;
     }
 
@@ -284,7 +354,7 @@ public final class NetdataAttach {
         try (Stream<String> smaps = Files.lines(proc.resolve("smaps"))) {
             resident = residentHeap(reply(vm.executeJCmd("GC.heap_info")), smaps, maximum);
         }
-        return memory(pid).refuseLoad(maximum, resident, Memory.heapShare(launchOptions(proc)));
+        return memory(pid).refuseLoad(maximum, resident, Memory.heapShare(options(sources(proc))));
     }
 
     private static void requestGrant(BufferedReader in, String stage) throws IOException {
@@ -298,30 +368,29 @@ public final class NetdataAttach {
         try {
             String options = agentOptions(agent, config);
             Path proc = Path.of("/proc", pid);
-            String launch = supportedApplication(proc);
-            if (launch == null) return Eligibility.STACK;
-            if (writesArchive(launchOptions(proc))) return ARCHIVE;
-            if (!compatibleProcess(proc, new Properties())) return Eligibility.CONFIG;
+            Path launcher = Path.of(agent).resolveSibling(LAUNCHER);
+            String refusal = examine(proc, launcher, Question.LOAD);
+            if (!refusal.equals(READY)) return refusal;
+            String launch = application(proc).path();
             var in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.US_ASCII));
             requestGrant(in, "CONTACT");
             VirtualMachine vm = VirtualMachine.attach(pid);
             try {
                 Properties system = vm.getSystemProperties();
-                if (!Eligibility.supportedJVM(system)) {
-                    outcome = Eligibility.JDK;
-                } else if (!compatibleProcess(proc, system)) {
-                    outcome = Eligibility.CONFIG;
-                } else if (!launch.equals(system.getProperty("java.class.path"))
-                        || !launch.equals(supportedApplication(proc))) {
-                    outcome = Eligibility.STACK;
-                } else {
-                    String refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
-                    if (refusal != null) return refusal;
-                    requestGrant(in, "LOAD");
-                    outcome = "UNKNOWN";
-                    vm.loadAgent(agent, options);
-                    outcome = "ACK";
-                }
+                if (!Eligibility.supportedJVM(system)) return Eligibility.JDK;
+                refusal = Eligibility.refuseProperties(system);
+                if (refusal != null) return refusal;
+                // Nothing of the process may have changed since the first check.
+                refusal = examine(proc, launcher, Question.LOAD);
+                if (!refusal.equals(READY)) return refusal;
+                if (!launch.equals(system.getProperty("java.class.path"))
+                        || !launch.equals(application(proc).path())) return Eligibility.STACK;
+                refusal = examineLoad((HotSpotVirtualMachine) vm, pid);
+                if (refusal != null) return refusal;
+                requestGrant(in, "LOAD");
+                outcome = "UNKNOWN";
+                vm.loadAgent(agent, options);
+                outcome = "ACK";
             } finally {
                 vm.detach();
             }
@@ -332,8 +401,7 @@ public final class NetdataAttach {
     }
 
     /**
-     * Takes "attach", a process, the agent and its settings, or "examine", a process and the launcher.
-     * Without the launcher, it examines a load into the running JVM.
+     * Takes "attach", a process, the agent and its settings, or the name of a question, a process and the launcher.
      */
     public static void main(String[] args) {
         String outcome = BLOCKED;
@@ -344,12 +412,12 @@ public final class NetdataAttach {
             if (!args[1].matches("[1-9][0-9]*")) throw new IllegalArgumentException();
             if (args[0].equals("attach") && args.length == 4) {
                 outcome = attach(args[1], args[2], args[3]);
-            } else if (args[0].equals("examine") && args.length <= 3) {
+            } else if (args.length == 3) {
+                Question question = Question.valueOf(args[0]);
                 Path process = Path.of("/proc", args[1]);
-                boolean running = args.length == 2;
-                String launch = examine(process, running ? null : Path.of(args[2]));
+                String launch = examine(process, Path.of(args[2]), question);
                 // An error in the second part must not look like a success.
-                outcome = launch.equals(READY) ? examineMemory(process, memory(args[1]), running) : launch;
+                outcome = launch.equals(READY) ? examineMemory(process, memory(args[1]), question) : launch;
             }
         } catch (Throwable ignored) {
             // As above.
