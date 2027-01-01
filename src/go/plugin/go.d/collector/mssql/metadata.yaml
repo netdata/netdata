@@ -194,7 +194,7 @@ modules:
               between two collections is not seen, and a session that waits again starts from 0. The age of a transaction
               that was open during a clock change is off by the size of the change.
             - `mssql.blocked_processes` and `mssql.longest_block_duration` count sessions that wait for a lock or a latch.
-              Queries that wait for memory are in `mssql.memory_pending_grants`. The Functions show both as blocked, so
+              Queries that wait for a memory grant are in `mssql.memory_pending_grants`. The Functions show both as blocked, so
               they can list more blocked sessions than the chart.
             - A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
               counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
@@ -241,9 +241,9 @@ modules:
             an hour. If a cleanup locks the history, the collector retries at the next collection.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
-            usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
-            transactions, and a few hundred when hundreds of sessions wait for the same lock and one of them runs a
-            parallel query. It does not wait when SQL Server has no free memory for queries. The others are heavier:
+            usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold
+            transactions. Sessions that wait for the same lock cost more: about 50 ms with 200 of them, 300 ms with 500
+            and 1 second with 1000. It does not wait when SQL Server has no free memory for queries. The others are heavier:
             `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
             Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan`
             aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of all queries with

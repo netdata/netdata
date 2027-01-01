@@ -308,8 +308,9 @@ session a row waits for, `Parent` holds the `Row ID` of the first one, and
 `Blocked Sessions` counts the sessions nested below the row. A session that
 waits for several others counts only below the first, so use `Blocked By`
 to find every blocker. For a query that waits for memory (`Wait Type`
-`RESOURCE_SEMAPHORE`), the first is the session that holds the most, and
-`Blocked By` names up to five holders and how many more there are.
+`RESOURCE_SEMAPHORE`), the first is the session that holds the most in the
+same queue of SQL Server, and `Blocked By` names up to five holders and how
+many more there are.
 For an idle session, `Query` is only the last one
 it ran and may not be the one that took the locks. SQL Server does not keep
 the earlier ones. `Note` says so, and for how long its transaction is open.
