@@ -173,6 +173,28 @@ WITH (MAX_DISPATCH_LATENCY = 5 SECONDS, STARTUP_STATE = ON)`)
 		rows := tableRows(t, response, "Objects", "Deadlocks", "Victims", "Victim Applications")
 		assert.Contains(t, rows, []any{object("first") + ", " + object("second"), 2, 2, "survivor, victim"})
 	})
+	t.Run("a session waits behind another one that waits", func(t *testing.T) {
+		holder, reader, writer := lab.open(t, "queue-holder"), lab.open(t, "queue-reader"), lab.open(t, "queue-writer")
+		holder.exec("SET DEADLOCK_PRIORITY LOW; BEGIN TRAN; UPDATE dbo.first SET v = 1 WHERE id = 1")
+		writer.exec("BEGIN TRAN; UPDATE dbo.second SET v = 1 WHERE id = 1")
+		reader.start("SELECT v FROM dbo.first WHERE id = 1")
+		lab.waitBlocked(t, reader)
+		writer.start("UPDATE dbo.first SET v = 2 WHERE id = 1; ROLLBACK")
+		lab.waitBlocked(t, writer)
+		_, err := holder.conn.ExecContext(holder.ctx, "UPDATE dbo.second SET v = 2 WHERE id = 1")
+		require.ErrorContains(t, err, "deadlock")
+
+		got := make(map[any][]any)
+		for _, row := range tableRows(t, call(t, DeadlockInfoConfig{}, after), "Application", "Held", "Blocked By") {
+			got[row[0]] = row[1:]
+		}
+		assert.Equal(t, []any{fmt.Sprintf("X key lock on %s (pk_first)", object("first")), writer.spid()}, got["queue-holder"])
+		assert.Equal(t, []any{nil, holder.spid()}, got["queue-reader"])
+		assert.Equal(t, []any{
+			fmt.Sprintf("X key lock on %s (pk_second)", object("second")),
+			reader.spid() + " (ahead in queue)",
+		}, got["queue-writer"])
+	})
 	t.Run("an earlier batch prefix is not the waiting statement", func(t *testing.T) {
 		long := lab.open(t, "long-batch")
 		other := lab.open(t, "other")

@@ -3478,7 +3478,7 @@ modules:
               - name: Blocked By
                 type: string
                 unit: ""
-                description: "Sessions of the deadlock that held what this one waited for."
+                description: "Sessions of the deadlock that held what this one waited for. A session marked `ahead in queue` asked for the same lock earlier and still waited for it. A request waits behind an earlier one that conflicts with it, and SQL Server can name that session instead of the holder."
               - name: Wait Time
                 type: duration
                 unit: "milliseconds"
