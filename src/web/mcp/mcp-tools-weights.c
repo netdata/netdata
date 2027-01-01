@@ -20,7 +20,7 @@ static MCP_RETURN_CODE execute_weights_request(
     if (!mcp_params_parse_time_window(params, &after, &before, 
                                       MCP_DEFAULT_AFTER_TIME, MCP_DEFAULT_BEFORE_TIME, 
                                       false, mcpc->error)) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     time_t baseline_after = 0;
     time_t baseline_before = 0;

@@ -459,7 +459,7 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
         if (!mcp_params_parse_time_window(params, &after, &before, 
                                           MCP_DEFAULT_AFTER_TIME, MCP_DEFAULT_BEFORE_TIME, 
                                           false, mcpc->error)) {
-            return MCP_RC_BAD_REQUEST;
+            return MCP_RC_INVALID_PARAMS;
         }
     }
     

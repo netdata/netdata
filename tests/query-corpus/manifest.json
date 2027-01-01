@@ -772,11 +772,13 @@
   },
   {
     "name": "CASE-023/mcp-invalid-time",
-    "proves": "MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error listing the accepted forms, instead of using its leading digits, the sum of its numbers or the default"
+    "proves": "MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error listing the accepted forms, instead of using its leading digits, the sum of its numbers or the default",
+    "fixed_by": "#26011"
   },
   {
     "name": "CASE-023/mcp-invalid-time-parameter",
-    "proves": "the error for an invalid MCP time names the parameter that holds it"
+    "proves": "the error for an invalid MCP time names the parameter that holds it",
+    "fixed_by": "#26011"
   },
   {
     "name": "CASE-023/mcp-time-accepted-forms",

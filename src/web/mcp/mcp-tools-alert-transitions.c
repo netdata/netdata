@@ -181,7 +181,7 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     if (!mcp_params_parse_time_window(params, &after, &before, 
                                       MCP_DEFAULT_AFTER_TIME, MCP_DEFAULT_BEFORE_TIME, 
                                       false, mcpc->error)) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     // Extract cardinality limit
