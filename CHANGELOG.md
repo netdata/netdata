@@ -962,6 +962,11 @@
 - Build(deps): bump github.com/prometheus/common from 0.74.0 to 0.75.0 in /src/go ([#25972](https://github.com/netdata/netdata/issues/25972))
 - Build(deps): bump github.com/bmatcuk/doublestar/v4 from 4.10.7 to 4.10.9 in /src/go ([#25975](https://github.com/netdata/netdata/issues/25975))
 - Build(deps): bump github.com/aws/aws-sdk-go-v2/service/cloudwatch from 1.79.2 to 1.79.3 in /src/go ([#25974](https://github.com/netdata/netdata/issues/25974))
+- Build(deps): bump github.com/aws/smithy-go from 1.32.1 to 1.33.0 in /src/go ([#25978](https://github.com/netdata/netdata/issues/25978))
+- Feat(go.d/mssql): read the core metrics without memory for queries ([#25976](https://github.com/netdata/netdata/issues/25976))
+- Build(rust): update maxminddb and etherparse to clear RustSec advisories ([#25921](https://github.com/netdata/netdata/issues/25921))
+- Fix(go.d/mssql): show missing samples in one row ([#25982](https://github.com/netdata/netdata/issues/25982))
+- Fix(go.d/sd): keep saved discovery settings when a plugin starts ([#25983](https://github.com/netdata/netdata/issues/25983))
 
 ## [2.13.0] - 2026-11-19
 
