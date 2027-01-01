@@ -542,34 +542,52 @@ void mcp_params_validate_time_window(time_t *after, time_t *before, time_t now) 
     }
 }
 
-// A number without a unit counts as seconds and can only be the last one: duration_parse() would add up the numbers of
-// "2027-01-01" or "01.01.2027", which are dates without a time and a timezone.
-static bool mcp_params_number_without_unit_inside(const char *s) {
+// duration_parse() takes more than a time can be:
+// - it adds up the numbers of "2027-01-01" or "01.01.2027", which are dates without a time and a timezone. A number
+//   without a unit counts as seconds and can only be the last one.
+// - it reads a dot or a sign without digits, "off" and "never" as zero.
+static bool mcp_params_duration_numbers_are_valid(const char *s) {
+    bool found = false;
+
+    if (*s == '-')
+        s++; // the sign of the whole duration
+
     while (*s) {
-        if (isalpha((unsigned char)*s) || isspace((unsigned char)*s) || *s == '-' || *s == '+') {
+        if (isalpha((unsigned char)*s) || isspace((unsigned char)*s)) {
             s++;
             continue;
         }
 
+        const char *digits = (*s == '-' || *s == '+') ? s + 1 : s;
+        if (*digits == '.')
+            digits++;
+        if (!isdigit((unsigned char)*digits))
+            return false;
+
         char *end;
         (void)str2ndd(s, &end);
-        if (end == s)
-            return false; // not a number, duration_parse() refuses it
-
         s = end;
+        found = true;
+
         while (isspace((unsigned char)*s)) s++;
         if (*s && !isalpha((unsigned char)*s))
-            return true;
+            return false;
     }
 
-    return false;
+    return found;
 }
 
-// rfc3339_parse_ut() takes any day up to 31 and moves "2027-02-31" to March.
-static bool mcp_params_date_exists(const char *rfc3339) {
+// rfc3339_parse_ut() takes any day up to 31, so that "2027-02-31" becomes a day in March, and any two digits for the
+// hours and the minutes of the offset.
+static bool mcp_params_datetime_exists(const char *rfc3339) {
     static const int days[] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     struct tm date = { 0 };
-    if (!strptime(rfc3339, "%Y-%m-%d", &date) || date.tm_mday > days[date.tm_mon])
+    const char *rest = strptime(rfc3339, "%Y-%m-%d", &date);
+    if (!rest || date.tm_mday > days[date.tm_mon])
+        return false;
+
+    const char *offset = strpbrk(rest, "+-"); // as +02:00 or -05:30
+    if (offset && (atoi(&offset[1]) > 23 || atoi(&offset[4]) > 59))
         return false;
 
     int year = date.tm_year + 1900;
@@ -587,7 +605,7 @@ static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
     if (rfc3339_parse_ut(val_str, &timestamp_ut, &endptr) && endptr) {
         while (isspace((unsigned char)*endptr)) endptr++;
         if (!*endptr) {
-            if (!mcp_params_date_exists(val_str))
+            if (!mcp_params_datetime_exists(val_str))
                 return false;
 
             // Successfully parsed as RFC3339, convert to seconds
@@ -598,14 +616,15 @@ static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
 
     const char *s = val_str;
     while (isspace((unsigned char)*s)) s++;
-    if (!*s || mcp_params_number_without_unit_inside(s))
-        return false;
 
     // Check for special "now" keyword first
     if (strcasecmp(s, "now") == 0) {
         *t = 0;  // "now" means no offset from current time
         return true;
     }
+
+    if (!mcp_params_duration_numbers_are_valid(s))
+        return false;
 
     // Integers have the range of a JSON integer:
     // - Unix timestamps as strings: "1705318200"

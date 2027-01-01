@@ -1118,6 +1118,8 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 	invalidTimes := []any{
 		"yesterday", "2027-01-01", "01.01.2027", "2027 01 01", "2027-01-01 10:00:00", "2026-13-45T00:00:00Z",
 		"2027-02-31T00:00:00Z", "2027-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+		"2027-01-01T00:00:00+00:60", "2027-01-01T00:00:00-24:00",
+		".", "--", ".s", "1h - 30m", "1h .", "ago", "off", "never",
 		validTime + " junk", validTime + " - 1h", validTime + "\x00junk", "-60\x00", "60x", "   ",
 		true, []any{}, map[string]any{},
 	}
@@ -1165,13 +1167,14 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 				{datetime, at}, {datetime + " ", at}, {strconv.FormatInt(at, 10), at},
 				{float64(at) + 0.25, at}, {float64(at) + 0.75, at + 1},
 				{"-60", -60}, {-60.5, -61}, {"1h ago", -3600}, {"-1d12h", -129600}, {"2h-3h", -3600},
-				{"1h 30m ago", -5400}, {"now", 0},
+				{"1h 30m ago", -5400}, {"-.5h", -1800}, {"now", 0},
 			}
 			if parameter == "after" {
 				times = append(times, acceptedTime{"", -3600})
 			} else {
 				times = append(times, acceptedTime{"", 0}, acceptedTime{"9999999999", 9999999999},
-					acceptedTime{leapDay.Format(time.RFC3339), leapDay.Unix()})
+					acceptedTime{leapDay.Format(time.RFC3339), leapDay.Unix()},
+					acceptedTime{"2024-02-29T23:59:00+23:59", leapDay.Unix()})
 			}
 			for _, accepted := range times {
 				value, err := json.Marshal(accepted.value)
