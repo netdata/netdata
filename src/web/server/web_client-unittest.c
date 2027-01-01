@@ -730,6 +730,27 @@ int web_client_request_size_unittest(void)
                 u,
                 first);
         }
+
+        web_client_reuse_from_cache(w);
+        for (size_t received = 1; received <= length; received++) {
+            bool last = received == length;
+            buffer_memcat(w->response.data, &input[received - 1], 1);
+            HTTP_VALIDATION validation = http_request_validate(w);
+            WEB_CLIENT_TEST(
+                validation == (last ? HTTP_VALIDATION_NOT_SUPPORTED : HTTP_VALIDATION_INCOMPLETE),
+                "unsupported method case %zu received byte by byte returned %d at byte %zu",
+                u,
+                (int)validation,
+                received);
+            WEB_CLIENT_TEST(
+                !web_client_has_wait_receive(w) == last && w->header_parse_tries == (last ? 0 : received) &&
+                    w->header_parse_last_size == (last ? 0 : received),
+                "unsupported method case %zu received byte by byte left tries %zu, last size %zu at byte %zu",
+                u,
+                w->header_parse_tries,
+                w->header_parse_last_size,
+                received);
+        }
     }
 
     // an empty buffer is not a partial method

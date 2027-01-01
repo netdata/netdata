@@ -680,6 +680,22 @@ int web_client_api_request(RRDHOST *host, struct web_client *w, char *url_path_f
 }
 
 
+// The supported methods, each with the space that ends it in the request line.
+#define WEB_CLIENT_METHOD(token, mode) { (token), sizeof(token) - 1, (mode) }
+static const struct web_client_method {
+    const char *token;
+    size_t length;
+    HTTP_REQUEST_MODE mode;
+} web_client_methods[] = {
+    WEB_CLIENT_METHOD("GET ", HTTP_REQUEST_MODE_GET),
+    WEB_CLIENT_METHOD("OPTIONS ", HTTP_REQUEST_MODE_OPTIONS),
+    WEB_CLIENT_METHOD("POST ", HTTP_REQUEST_MODE_POST),
+    WEB_CLIENT_METHOD("PUT ", HTTP_REQUEST_MODE_PUT),
+    WEB_CLIENT_METHOD("DELETE ", HTTP_REQUEST_MODE_DELETE),
+    WEB_CLIENT_METHOD("STREAM ", HTTP_REQUEST_MODE_STREAM),
+};
+#undef WEB_CLIENT_METHOD
+
 /**
  * Valid Method
  *
@@ -691,30 +707,19 @@ int web_client_api_request(RRDHOST *host, struct web_client *w, char *url_path_f
  * @return it returns the next address to parse case the method is valid and NULL otherwise.
  */
 static inline char *web_client_valid_method(struct web_client *w, char *s) {
-    // is is a valid request?
-    if(!strncmp(s, "GET ", 4)) {
-        s = &s[4];
-        w->mode = HTTP_REQUEST_MODE_GET;
+    const struct web_client_method *method = NULL;
+    for(size_t i = 0; i < _countof(web_client_methods) && !method; i++) {
+        if(!strncmp(s, web_client_methods[i].token, web_client_methods[i].length))
+            method = &web_client_methods[i];
     }
-    else if(!strncmp(s, "OPTIONS ", 8)) {
-        s = &s[8];
-        w->mode = HTTP_REQUEST_MODE_OPTIONS;
-    }
-    else if(!strncmp(s, "POST ", 5)) {
-        s = &s[5];
-        w->mode = HTTP_REQUEST_MODE_POST;
-    }
-    else if(!strncmp(s, "PUT ", 4)) {
-        s = &s[4];
-        w->mode = HTTP_REQUEST_MODE_PUT;
-    }
-    else if(!strncmp(s, "DELETE ", 7)) {
-        s = &s[7];
-        w->mode = HTTP_REQUEST_MODE_DELETE;
-    }
-    else if(!strncmp(s, "STREAM ", 7)) {
-        s = &s[7];
 
+    if(!method)
+        return NULL;
+
+    s += method->length;
+    w->mode = method->mode;
+
+    if(method->mode == HTTP_REQUEST_MODE_STREAM) {
         if (!SSL_connection(&w->ssl) && http_is_using_ssl_force(w)) {
             w->header_parse_tries = 0;
             w->header_parse_last_size = 0;
@@ -743,11 +748,6 @@ static inline char *web_client_valid_method(struct web_client *w, char *s) {
             netdata_log_error("The server is configured to always use encrypted connections, please enable the SSL on child with hostname '%s'.",hostname);
             s = NULL;
         }
-
-        w->mode = HTTP_REQUEST_MODE_STREAM;
-    }
-    else {
-        s = NULL;
     }
 
     return s;
@@ -755,13 +755,11 @@ static inline char *web_client_valid_method(struct web_client *w, char *s) {
 
 // The request received so far ends inside the name of a supported method, so more bytes are needed to identify it.
 static bool web_client_method_is_partial(const char *request, size_t length) {
-    static const char *methods[] = { "GET ", "OPTIONS ", "POST ", "PUT ", "DELETE ", "STREAM " };
-
     if(!length)
         return false;
 
-    for(size_t i = 0; i < _countof(methods); i++) {
-        if(length < strlen(methods[i]) && !memcmp(request, methods[i], length))
+    for(size_t i = 0; i < _countof(web_client_methods); i++) {
+        if(length < web_client_methods[i].length && !memcmp(request, web_client_methods[i].token, length))
             return true;
     }
 
