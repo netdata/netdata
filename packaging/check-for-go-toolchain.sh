@@ -136,32 +136,32 @@ install_go_toolchain() {
 
       case "${GOLANG_HOST_MACHINE}" in
         i?86)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-386.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="6ecb45737d2315acb0dbbc97ea8e13e7c19d4c796abe8d68907c40bce6f50bf7"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-386.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="55e419f43a03c4e560658ffc0ba28b4c7c1e0b7b609305bfc3afebf0f996e1c1"
           ;;
         x86_64)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-amd64.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
           ;;
         aarch64)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-arm64.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-arm64.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
           ;;
         armv*)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-armv6l.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="e50964c41c6e187375387939e2f380de7250eba44e2259dfeb75c540d9d585c3"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-armv6l.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="405cb7f96e3be002c3751cff0ee4ac18a64358e3bb7c4a33321e91efbaca8b66"
           ;;
         ppc64le)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-ppc64le.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="f508314644fa6f466d1935f8a34f01e7980092a4730bfb9d7fa3ffde81910d20"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-ppc64le.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="2583e61e6f328806a95eada232b016ef845e8ee0623c71d796873a6da2fe4085"
           ;;
         riscv64)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-riscv64.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="19e9c376178180588954a896baca95f8baa03b69216f18316af4ee2c251cc623"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-riscv64.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="ee1248d3a7674e01d2d28845a7a81c7e8b00d7ce5552043c2ed51363fdb27097"
           ;;
         s390x)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.linux-s390x.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="4e56b1b9f26c649c1f3dc61fd16443d0154bd0860e59a8032b4cb05ac42f283e"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.linux-s390x.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="8c5e9f9734743ec4a34ff91fd3fb6a86343b889d3f28fda409917f1c6e946fa3"
           ;;
         *)
           GOLANG_FAILURE_REASON="Linux ${GOLANG_HOST_MACHINE} platform is not supported out-of-box by Go, you must install a toolchain for it yourself."
@@ -172,20 +172,20 @@ install_go_toolchain() {
     FreeBSD)
       case "$(uname -m)" in
         386)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.freebsd-386.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="a9ab56efddcbfbb27cf4a59264e8fe0ac1612884f9fa84155b833cad73f58529"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.freebsd-386.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="047308bd5196167b2ef6609a5b2eda4e0a6be529b3487c7a1cd427c08c263068"
           ;;
         amd64)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.freebsd-amd64.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="063e079bf195da4bc2a1f424be26f20a57d64e0b7cc951cab943e6341a4ec0d3"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.freebsd-amd64.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="b1df1ca97048c895fd50b3948847fc48a291f7dad477067d2f2ef612411ae368"
           ;;
         arm)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.freebsd-arm.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="3b1b4b0bf4848bf2d95ce02d3fba9fc2c4e7801ec8b1441d19d50b8c446cca76"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.freebsd-arm.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="41c894d43ba39cf0a378c5ecbccb44def2a592c83614408ce68f89c10971f248"
           ;;
         arm64)
-          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.4.freebsd-arm64.tar.gz"
-          GOLANG_ARCHIVE_CHECKSUM="73a3ee5f5e17a67d3ae7ccd8d06c6d4e7d59cfd1bed86427bf2d42c0bd3a6701"
+          GOLANG_ARCHIVE_URL="https://go.dev/dl/go1.27.5.freebsd-arm64.tar.gz"
+          GOLANG_ARCHIVE_CHECKSUM="0e1a965b7762d59a0d4dc76d0b67a22a28ee22d019831d80650df9598714a557"
           ;;
         *)
           GOLANG_FAILURE_REASON="FreeBSD $(uname -m) platform is not supported out-of-box by Go, you must install a toolchain for it yourself."
