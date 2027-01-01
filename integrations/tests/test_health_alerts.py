@@ -53,7 +53,12 @@ HEALTH_REFERENCE = REPO_ROOT / 'src' / 'health' / 'REFERENCE.md'
 # Stock alerts no integration owns yet: no integration documents the proc.plugin charts they target (the
 # `/proc/sys/fs/file-nr` and `/run/reboot_required` modules have no metadata). Remove an entry when its alert gets an
 # owner; the test fails while a listed alert has one.
+# The `java_` alerts: java.plugin exists only in source builds, so its integration isn't published.
 UNOWNED = frozenset({
+    'java_application_no_data',
+    'java_http_requests_1m',
+    'java_http_server_errors_1m',
+    'java_pool_pending_requests',
     'system_file_descriptors_utilization',
     'system_post_update_reboot_status',
 })

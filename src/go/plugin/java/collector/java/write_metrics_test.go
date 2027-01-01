@@ -4,6 +4,7 @@ package java
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,14 @@ func (ct *chartTest) failed() {
 	*p.Sum += .0205
 }
 
+// slow counts a response with status 503 that took 12 seconds, longer than the last limit of the histogram.
+func (ct *chartTest) slow() {
+	p := ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0]
+	p.Count++
+	p.BucketCounts[len(p.BucketCounts)-1]++
+	*p.Sum += 12
+}
+
 // setPool changes an attribute of the only pool.
 func (ct *chartTest) setPool(key, value string) {
 	for _, metric := range ct.scopes()[1].Metrics {
@@ -168,14 +177,42 @@ func (ct *chartTest) setPool(key, value string) {
 }
 
 // noStatus counts two responses without a status code.
-func (ct *chartTest) noStatus() {
+func (ct *chartTest) noStatus() { ct.firstResponses(nil, 2) }
+
+// refused counts the first responses with status 404.
+func (ct *chartTest) refused(responses uint64) {
+	status := proto.CloneOf(ct.scopes()[0].Metrics[0].GetHistogram().DataPoints[0].Attributes[0])
+	status.Value = &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: 404}}
+	ct.firstResponses([]*commonv1.KeyValue{status}, responses)
+}
+
+func (ct *chartTest) firstResponses(attributes []*commonv1.KeyValue, responses uint64) {
 	h := ct.scopes()[0].Metrics[0].GetHistogram()
-	missing := proto.CloneOf(h.DataPoints[0])
-	missing.Attributes = nil
-	missing.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
-	missing.BucketCounts = make([]uint64, len(missing.BucketCounts))
-	missing.Count, missing.BucketCounts[0], missing.Sum = 2, 2, proto.Float64(.002)
-	h.DataPoints = append(h.DataPoints, missing)
+	first := proto.CloneOf(h.DataPoints[0])
+	first.Attributes = attributes
+	first.StartTimeUnixNano = uint64(ct.now.Add(-time.Millisecond).UnixNano())
+	first.BucketCounts = make([]uint64, len(first.BucketCounts))
+	first.Count, first.BucketCounts[0], first.Sum = responses, responses, proto.Float64(.001*float64(responses))
+	h.DataPoints = append(h.DataPoints, first)
+}
+
+// setActive reports the requests in progress, as the current version of the agent does.
+func (ct *chartTest) setActive(requests int64) {
+	const name = "netdata.http.active"
+	scope := ct.scopes()[0]
+	scope.Metrics = slices.DeleteFunc(scope.Metrics, func(m *metricsv1.Metric) bool { return m.Name == name })
+	scope.Metrics = append(scope.Metrics, &metricsv1.Metric{
+		Name: name,
+		Unit: "{requests}",
+		Data: &metricsv1.Metric_Sum{
+			Sum: &metricsv1.Sum{
+				AggregationTemporality: metricsv1.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+				DataPoints: []*metricsv1.NumberDataPoint{{
+					Value: &metricsv1.NumberDataPoint_AsInt{AsInt: requests},
+				}},
+			},
+		},
+	})
 }
 
 // end stops the monitoring of a JVM. The next cycle learns about it.
@@ -207,6 +244,7 @@ func assertOneFailure(t *testing.T, got values) {
 	t.Helper()
 	assert.Equal(t, 1., got["java.http_requests"]["requests"])
 	assert.Equal(t, 1., got["java.http_server_errors"]["5xx"])
+	assert.Equal(t, 0., got["java.http_client_errors"]["4xx"])
 	assert.InDelta(t, 20.5, got["java.http_latency"]["average"], 1e-9)
 	assert.InDelta(t, 20.5, got["java.http_latency"]["95th percentile"], 1e-9)
 	assert.Contains(t, got["java.http_request_duration"], "0.025")
@@ -251,6 +289,7 @@ func TestIntervalCharts(t *testing.T) {
 	idle := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 0.}, idle["java.http_requests"], "a measured zero")
 	assert.Equal(t, map[string]any{"5xx": 0.}, idle["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"4xx": 0.}, idle["java.http_client_errors"])
 	assertGap(t, idle["java.http_latency"], "no request has no duration")
 
 	// Silence alone lets the Agent interpolate the missing seconds on recovery.
@@ -316,8 +355,12 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	ct.failed()
 	got := ct.send(testInstance)
 	assert.Equal(t, map[string]any{"requests": 3.}, got["java.http_requests"])
-	assert.Equal(t, map[string]any{"5xx": nil}, got["java.http_server_errors"],
-		"an unknown status is not a measured zero")
+	for context, status := range map[string]string{
+		"java.http_server_errors": "5xx",
+		"java.http_client_errors": "4xx",
+	} {
+		assert.Equal(t, map[string]any{status: nil}, got[context], "an unknown status is not a measured zero")
+	}
 	assert.Equal(t, map[string]any{"unclassified": nil}, got[context])
 
 	got = ct.send(testInstance)
@@ -325,6 +368,84 @@ func TestResponsesWithoutStatusCode(t *testing.T) {
 	assert.Equal(t, map[string]any{"unclassified": 2.}, got[context])
 	assert.Equal(t, map[string]any{"unclassified": 0.}, ct.tick()[context])
 	assert.Equal(t, map[string]any{"unclassified": nil}, ct.tick()[context], "nothing arrived in the previous second")
+}
+
+func TestRefusedRequests(t *testing.T) {
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.refused(3)
+	ct.failed()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 4.}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"4xx": 3.}, got["java.http_client_errors"])
+	assert.Equal(t, map[string]any{"5xx": 1.}, got["java.http_server_errors"], "not a server error")
+}
+
+func TestRequestsInProgress(t *testing.T) {
+	const context = "java.http_active_requests"
+	ct := newChartTest(t)
+	ct.setActive(80)
+	assertGap(t, ct.send(testInstance)[context], "the chart can continue an earlier one")
+	assert.Equal(t, map[string]any{"in progress": 80.}, ct.send(testInstance)[context])
+	ct.setActive(0)
+	assert.Equal(t, map[string]any{"in progress": 0.}, ct.send(testInstance)[context])
+	assertGap(t, ct.tick()[context], "no export tells their number")
+
+	// The first requests can hang before any response exists.
+	ct = newChartTest(t)
+	ct.setActive(80)
+	scope := ct.scopes()[0]
+	scope.Metrics = scope.Metrics[1:]
+	ct.export.ResourceMetrics[0].ScopeMetrics = ct.scopes()[:1]
+	ct.send(testInstance)
+	assert.Equal(t, values{context: {"in progress": 80.}}, ct.send(testInstance))
+
+	ct = newChartTest(t)
+	for range 3 {
+		assert.NotContains(t, ct.send(testInstance), context, "an earlier version of the agent doesn't report them")
+	}
+}
+
+// An application without enough CPU exports late. The charts show the average rate since the
+// last export and not all requests at once.
+func TestLateExport(t *testing.T) {
+	ct := newChartTest(t)
+	ct.setActive(7)
+	ct.send(testInstance)
+	ct.send(testInstance)
+	for range 9 {
+		ct.assertGaps(ct.tick())
+	}
+	for range 5 {
+		ct.failed()
+	}
+	ct.refused(20)
+	ct.slow()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": 2.6}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"5xx": .6}, got["java.http_server_errors"])
+	assert.Equal(t, map[string]any{"4xx": 2.}, got["java.http_client_errors"])
+	assert.Equal(t, map[string]any{"in progress": 7.}, got["java.http_active_requests"])
+	assert.InDelta(t, (5*.0205+20*.001+12)/26*1000, got["java.http_latency"]["average"], 1e-9)
+	duration := got["java.http_request_duration"]
+	assert.Equal(t, .5, duration["0.025"])
+	assert.Equal(t, 2., duration["0.005"])
+	assert.Equal(t, .1, duration["+Inf"])
+	assertOpenPool(t, got)
+}
+
+func TestLateExportWithoutStatusCode(t *testing.T) {
+	const context = "java.http_unclassified_responses"
+	ct := newChartTest(t)
+	ct.send(testInstance)
+	ct.send(testInstance)
+	for range 3 {
+		ct.tick()
+	}
+	ct.noStatus()
+	got := ct.send(testInstance)
+	assert.Equal(t, map[string]any{"requests": .5}, got["java.http_requests"])
+	assert.Equal(t, map[string]any{"unclassified": .5}, ct.send(testInstance)[context])
 }
 
 // A JVM can end in the second in which its last responses wait for their late chart. The
@@ -426,7 +547,15 @@ func TestLatency(t *testing.T) {
 		},
 		"above the last bound": {
 			requests: map[int]float64{0: 10, 14: 90}, sum: 2700,
-			average: 27, p95: 10,
+			average: 27, p95: 27,
+		},
+		"few requests above the last bound": {
+			requests: map[int]float64{0: 90, 14: 10}, sum: 120,
+			average: 1.2, p95: 10,
+		},
+		"5 % above the last bound": {
+			requests: map[int]float64{0: 95, 14: 5}, sum: 5000,
+			average: 50, p95: .005,
 		},
 		"one request above the last bound": {
 			requests: map[int]float64{14: 1}, sum: 30,

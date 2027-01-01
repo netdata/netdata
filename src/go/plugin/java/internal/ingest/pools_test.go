@@ -18,6 +18,10 @@ import (
 
 func TestBadPoolSnapshotPreservesHTTP(t *testing.T) {
 	for name, change := range map[string]func(*metricsv1.ScopeMetrics){
+		"start in the future": func(s *metricsv1.ScopeMetrics) {
+			p := s.Metrics[0].GetGauge().DataPoints[0]
+			p.StartTimeUnixNano = p.TimeUnixNano + uint64(time.Minute)
+		},
 		"scope":          func(s *metricsv1.ScopeMetrics) { s.Scope.Name = "unknown" },
 		"version":        func(s *metricsv1.ScopeMetrics) { s.Scope.Version = "unknown" },
 		"unit":           func(s *metricsv1.ScopeMetrics) { s.Metrics[0].Unit = "pool" },
@@ -70,6 +74,18 @@ func addPool(scope, template *metricsv1.ScopeMetrics, n int) {
 			g.DataPoints = append(g.DataPoints, row)
 		}
 	}
+}
+
+func TestLatePoolMetric(t *testing.T) {
+	s := admittedStore()
+	req := readFixture(t)
+	pools := req.ResourceMetrics[0].ScopeMetrics[1]
+	late := proto.Clone(pools.Metrics[2]).(*metricsv1.Metric)
+	late.GetGauge().DataPoints[0].TimeUnixNano -= uint64(maxDelay)
+	pools.Metrics = append(pools.Metrics, late)
+	_, err := s.Ingest(fixtureInstance, req, observed)
+	require.Error(t, err)
+	assert.Equal(t, "Skipped late data", s.Snapshot(observed, maxAge)[0].Pools)
 }
 
 func TestPoolRegistrationBudgetAndReplacement(t *testing.T) {

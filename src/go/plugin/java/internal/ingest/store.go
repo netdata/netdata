@@ -16,11 +16,15 @@ import (
 	metricsv1 "go.opentelemetry.io/proto/otlp/metrics/v1"
 )
 
-// exportWindow is how long an export stays current, and the longest distance
-// between two comparable ones. The SDK exports every second. Round elapsed time
-// to the nearest tick. A delayed export cannot be placed in a historical slot by
-// a V2 job.
-const exportWindow = 1500 * time.Millisecond
+const (
+	// maxDelay limits how much older than its second in the charts an export can be. A V2 job writes only the
+	// current second, so it cannot add a delayed export to the second that it belongs to.
+	maxDelay = 2500 * time.Millisecond
+
+	// maxDistance limits the time that an average covers. Working applications that lacked CPU were silent for
+	// up to 42 seconds. The alert for server errors looks back a minute, too.
+	maxDistance = time.Minute
+)
 
 // Result counts the data points of one export.
 type Result struct {
@@ -42,6 +46,8 @@ type Application struct {
 
 	// Set by Collect.
 	Interval *Interval
+	// ActiveRequests is nil without a measurement.
+	ActiveRequests *int64
 	// PoolSamples has the pools of the export. A pool without a chart is announced
 	// while HTTPBoundary holds the export back.
 	PoolSamples []Pool
@@ -53,10 +59,14 @@ type Application struct {
 }
 
 type appState struct {
-	name    string
-	http    httpState
-	pools   poolState
-	pending [2]frame
+	name   string
+	http   httpState
+	active activeState
+	pools  poolState
+	// pending has the frames that wait for collection, the oldest first.
+	pending []frame
+	// rest is a frame whose first second has been published. It covers one more.
+	rest *frame
 	// presence is the time of the newest presence measurement.
 	presence uint64
 	// Set until the signal's first sample since the admission.
@@ -120,7 +130,7 @@ func (s *Store) Snapshot(now time.Time, maxAge time.Duration) []Application {
 }
 
 // Collect transfers ownership of at most one new export per JVM. Never
-// replay the last gauge or a previous second's growth to keep a chart alive.
+// replay the last gauge or publish growth twice to keep a chart alive.
 // It leaves the exports of the excepted instances for a later call.
 func (s *Store) Collect(now time.Time, maxAge time.Duration, except ...string) []Application {
 	var out []Application
@@ -141,7 +151,7 @@ func (s *Store) Collect(now time.Time, maxAge time.Duration, except ...string) [
 		if len(app.PoolSamples) != 0 {
 			a.resumePools = false
 		}
-		if app.HTTPBoundary || app.Interval != nil || len(app.PoolSamples) > 0 {
+		if app.HTTPBoundary || app.Interval != nil || app.ActiveRequests != nil || len(app.PoolSamples) > 0 {
 			out = append(out, app)
 		}
 	}
@@ -156,6 +166,15 @@ func current(stamp uint64, now time.Time, maxAge time.Duration) bool {
 	elapsed := now.Sub(time.Unix(0, int64(stamp)))
 	return elapsed >= 0 && elapsed < maxAge
 }
+
+// delayed reports whether an export came too late to be shown.
+func delayed(stamp uint64, now time.Time) bool {
+	return stamp != 0 && stamp <= math.MaxInt64 && now.Sub(time.Unix(0, int64(stamp))) >= maxDelay
+}
+
+// started reports whether something began before the arrival of its export. It can begin after the stamp,
+// because the JVM takes the stamp first and then collects the values.
+func started(start uint64, now time.Time) bool { return start <= uint64(now.UnixNano()) }
 
 // Ingest validates complete snapshots independently. A missing HTTP stream
 // makes the aggregate ambiguous, but cannot invalidate pool measurements.
@@ -173,12 +192,15 @@ func (s *Store) Ingest(
 		return result, fmt.Errorf("unexpected Java resource")
 	}
 	var http httpExport
+	var active activeExport
 	var pools poolExport
 	for _, scope := range req.ResourceMetrics[0].GetScopeMetrics() {
 		for _, metric := range scope.GetMetrics() {
 			switch metric.GetName() {
 			case metricHTTPSummary:
 				http.add(scope, metric, now)
+			case metricActive:
+				active.add(scope, metric, now)
 			case metricPoolConnections, metricPoolLimit, metricPoolPending:
 				pools.add(scope, metric, now)
 			case metricPresence:
@@ -194,10 +216,11 @@ func (s *Store) Ingest(
 	// A new baseline governs later comparisons. It cannot retroactively
 	// invalidate a complete interval in a preceding export.
 	app.enqueue(frame{
-		interval:  app.http.update(http, &result),
-		pools:     app.pools.update(pools, &result),
-		poolStamp: pools.stamp,
-	}, now)
+		growth: app.http.update(http, &result),
+		active: app.active.update(active, &result),
+		pools:  app.pools.update(pools, &result),
+		stamp:  max(active.stamp, pools.stamp),
+	})
 	if result.Rejected != 0 {
 		return result, fmt.Errorf("rejected %d unsupported or inconsistent Java data points", result.Rejected)
 	}

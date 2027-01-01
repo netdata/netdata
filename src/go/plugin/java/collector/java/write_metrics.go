@@ -23,6 +23,7 @@ const poolRetirementExports = int(host.SourceMaxAge / time.Second)
 type observedJVM struct {
 	labels    metrix.LabelSet
 	http      bool
+	active    bool
 	durations bool
 	// unclassified is set after the first response without a status code. This chart is
 	// one second late, so the gap before its first value hides no response.
@@ -57,7 +58,10 @@ func (m *collectorMetrics) contexts() map[string][]string {
 func (seen *observedJVM) contexts() []string {
 	var contexts []string
 	if seen.http {
-		contexts = append(contexts, "java.http_requests", "java.http_server_errors")
+		contexts = append(contexts, "java.http_requests", "java.http_server_errors", "java.http_client_errors")
+	}
+	if seen.active {
+		contexts = append(contexts, "java.http_active_requests")
 	}
 	if seen.unclassified {
 		contexts = append(contexts, "java.http_unclassified_responses")
@@ -88,6 +92,7 @@ func (m *collectorMetrics) writeCycle(exports []host.Export) {
 	for instance, seen := range m.observed {
 		app := exported[instance]
 		m.writeHTTP(seen, app)
+		m.writeActive(seen, app.ActiveRequests)
 		m.writePools(seen, app)
 	}
 }
@@ -141,21 +146,36 @@ func (m *collectorMetrics) writeHTTP(seen *observedJVM, app ingest.Application) 
 	m.observeRequests(seen.labels, interval)
 	m.writeUnclassified(seen, interval)
 
-	var duration *metrix.HistogramPoint
-	if interval != nil && seen.durations {
-		duration = interval.Duration
+	known := interval
+	if !seen.durations {
+		known = nil
 	}
 	seen.durations = seen.durations || app.HasDurations
 	if seen.durations {
-		m.observeLatency(seen.labels, duration)
-		m.observeDuration(seen.labels, duration)
+		m.observeLatency(seen.labels, known)
+		m.observeDuration(seen.labels, known)
+	}
+}
+
+// writeActive creates no chart for a JVM with an earlier version of the agent, which doesn't
+// report these requests.
+func (m *collectorMetrics) writeActive(seen *observedJVM, active *int64) {
+	requests := math.NaN()
+	if active != nil && seen.active {
+		requests = float64(*active)
+	}
+	seen.active = seen.active || active != nil
+	if seen.active {
+		m.active.ObserveFields(map[string]metrix.SampleValue{
+			"requests": requests,
+		}, seen.labels)
 	}
 }
 
 func (m *collectorMetrics) writeUnclassified(seen *observedJVM, interval *ingest.Interval) {
 	responses := math.NaN()
 	if interval != nil {
-		responses = float64(interval.Unclassified)
+		responses = perSecond(interval.Unclassified, interval)
 	}
 	if !seen.unclassified {
 		if interval == nil || interval.Unclassified == 0 {
@@ -200,21 +220,30 @@ func (m *collectorMetrics) writePools(seen *observedJVM, app ingest.Application)
 // observeRequests writes a gap when there is no interval. An unknown status is not a
 // measured zero, so it leaves a gap in the errors.
 func (m *collectorMetrics) observeRequests(labels metrix.LabelSet, interval *ingest.Interval) {
-	requests, serverErrors := math.NaN(), math.NaN()
+	requests, clientErrors, serverErrors := math.NaN(), math.NaN(), math.NaN()
 	if interval != nil {
-		requests = float64(interval.Requests)
+		requests = perSecond(interval.Requests, interval)
 		if interval.Unclassified == 0 {
-			serverErrors = float64(interval.Errors)
+			clientErrors = perSecond(interval.ClientErrors, interval)
+			serverErrors = perSecond(interval.ServerErrors, interval)
 		}
 	}
 	m.http.ObserveFields(map[string]metrix.SampleValue{
 		"requests":      requests,
+		"client_errors": clientErrors,
 		"server_errors": serverErrors,
 	}, labels)
 }
 
-func (m *collectorMetrics) observeLatency(labels metrix.LabelSet, h *metrix.HistogramPoint) {
-	average, p95 := latency(h)
+func perSecond(count uint64, interval *ingest.Interval) float64 {
+	return float64(count) / interval.Seconds
+}
+
+func (m *collectorMetrics) observeLatency(labels metrix.LabelSet, interval *ingest.Interval) {
+	average, p95 := math.NaN(), math.NaN()
+	if interval != nil {
+		average, p95 = latency(interval.Duration)
+	}
 	m.latency.ObserveFields(map[string]metrix.SampleValue{
 		"average": 1000 * average,
 		"p95":     1000 * p95,
@@ -227,10 +256,12 @@ func latency(h *metrix.HistogramPoint) (average, p95 float64) {
 	if h == nil || h.Count == 0 {
 		return math.NaN(), math.NaN()
 	}
+	average = h.Sum / h.Count
+	p95, limited := percentile95(h)
 	// No request takes longer than all of them together.
-	average, p95 = h.Sum/h.Count, min(percentile95(h), h.Sum)
-	if h.Count < 20 {
-		// It is the slowest request then, so it cannot be below the average.
+	p95 = min(p95, h.Sum)
+	if h.Count < 20 || !limited {
+		// It is the slowest request then, or only its lower limit is known. An average above it is closer.
 		p95 = max(p95, average)
 	}
 	return average, p95
@@ -238,35 +269,36 @@ func latency(h *metrix.HistogramPoint) (average, p95 float64) {
 
 // percentile95 estimates the duration that 95 % of the requests do not exceed. It assumes
 // that the requests are spread evenly over their range. The last range has no upper bound,
-// so its lower one stands for it.
-func percentile95(h *metrix.HistogramPoint) float64 {
+// so its lower one stands for it, and limited is false.
+func percentile95(h *metrix.HistogramPoint) (duration float64, limited bool) {
 	rank := 0.95 * h.Count
 	var lower, below float64
 	for _, b := range h.Buckets {
 		if b.CumulativeCount >= rank {
-			return lower + (b.UpperBound-lower)*(rank-below)/(b.CumulativeCount-below)
+			return lower + (b.UpperBound-lower)*(rank-below)/(b.CumulativeCount-below), true
 		}
 		lower, below = b.UpperBound, b.CumulativeCount
 	}
-	return lower
+	return lower, false
 }
 
 // observeDuration writes a gap when there is no histogram. Snapshot histograms
 // cannot carry missing values. Use the same fixed field order as HttpViews,
 // converting cumulative buckets to disjoint counts.
-func (m *collectorMetrics) observeDuration(labels metrix.LabelSet, h *metrix.HistogramPoint) {
+func (m *collectorMetrics) observeDuration(labels metrix.LabelSet, interval *ingest.Interval) {
 	values := make([]metrix.SampleValue, m.durationFields)
-	if h == nil {
+	if interval == nil || interval.Duration == nil {
 		for i := range values {
 			values[i] = math.NaN()
 		}
 	} else {
+		h := interval.Duration
 		var previous float64
 		for i, b := range h.Buckets {
-			values[i] = b.CumulativeCount - previous
+			values[i] = (b.CumulativeCount - previous) / interval.Seconds
 			previous = b.CumulativeCount
 		}
-		values[len(values)-1] = h.Count - previous
+		values[len(values)-1] = (h.Count - previous) / interval.Seconds
 	}
 	m.duration.ObservePoint(metrix.MeasureSetPoint{
 		Values: values,

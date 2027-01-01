@@ -41,7 +41,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	require.Len(t, rows, 1)
 	got := rows[0].Interval
 	require.NotNil(t, got)
-	assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, got.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 1, ServerErrors: 1}, got.httpTotals)
 	require.NotNil(t, got.Duration)
 	assert.Equal(t, 1.0, got.Duration.Count)
 	assert.Equal(t, .02, got.Duration.Sum)
@@ -72,7 +72,7 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, Result{Accepted: 3, Rejected: 1}, result)
 	got = s.Collect(now, maxAge)[0].Interval
-	assert.Equal(t, httpTotals{Requests: 2, Errors: 2}, got.httpTotals)
+	assert.Equal(t, httpTotals{Requests: 2, ServerErrors: 2}, got.httpTotals)
 	assert.Nil(t, got.Duration)
 	status := s.Snapshot(now, maxAge)[0].HTTP
 	assert.Contains(t, status, "other HTTP servers are not counted")
@@ -93,6 +93,34 @@ func TestHTTPIntervalOwnership(t *testing.T) {
 	assert.Equal(t, httpTotals{Requests: 2, Unclassified: 2}, got.httpTotals)
 	require.NotNil(t, got.Duration)
 	assert.Equal(t, 2.0, got.Duration.Count)
+}
+
+// The JVM takes the stamp of an export first and then collects the values. What begins in between starts after the stamp.
+func TestStartDuringExport(t *testing.T) {
+	req := readFixture(t)
+	s := collectingStore(t, req)
+	hist := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram()
+	first := proto.CloneOf(hist.DataPoints[0])
+	first.Attributes[0].Value.Value = &commonv1.AnyValue_IntValue{IntValue: 500}
+	hist.DataPoints = append(hist.DataPoints, first)
+	now := observed.Add(time.Second)
+	at(req, now)
+	during := uint64(now.Add(2 * time.Millisecond).UnixNano())
+	first.StartTimeUnixNano = during
+	for _, m := range req.ResourceMetrics[0].ScopeMetrics[1].Metrics {
+		m.GetGauge().DataPoints[0].StartTimeUnixNano = during
+	}
+	for _, requests := range []uint64{first.Count, 0} {
+		_, err := s.Ingest(fixtureInstance, req, now.Add(10*time.Millisecond))
+		require.NoError(t, err)
+		rows := s.Collect(now.Add(100*time.Millisecond), maxAge)
+		require.Len(t, rows, 1)
+		require.NotNil(t, rows[0].Interval)
+		assert.Equal(t, requests, rows[0].Interval.Requests)
+		assert.Len(t, rows[0].PoolSamples, 1)
+		now = now.Add(time.Second)
+		at(req, now)
+	}
 }
 
 // The build pins the agent. JVMs with earlier bundles keep running, so an update of
@@ -142,6 +170,12 @@ func TestRejectHTTPWithoutAffectingPools(t *testing.T) {
 		},
 		"reversed": func(o observation) {
 			o.point.StartTimeUnixNano = o.point.TimeUnixNano + 1
+		},
+		"new stream without start": func(o observation) {
+			first := proto.CloneOf(o.point)
+			first.Attributes[0].Value.Value = &commonv1.AnyValue_IntValue{IntValue: 500}
+			first.StartTimeUnixNano = 0
+			o.hist.DataPoints = append(o.hist.DataPoints, first)
 		},
 		"future": func(o observation) {
 			o.point.TimeUnixNano++
@@ -207,50 +241,14 @@ func TestRejectHTTPWithoutAffectingPools(t *testing.T) {
 	}
 }
 
-func TestGapsAndRecovery(t *testing.T) {
-	for name, change := range map[string]struct {
-		delay time.Duration
-		reset bool
-	}{
-		"lost export":     {delay: 2 * time.Second},
-		"gap threshold":   {delay: 1500 * time.Millisecond},
-		"source too fast": {delay: 100 * time.Millisecond},
-		"new epoch":       {delay: time.Second, reset: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			req := httpOnly(t)
-			s := collectingStore(t, req)
-			now := observed.Add(change.delay)
-			at(req, now)
-			p := req.ResourceMetrics[0].ScopeMetrics[0].Metrics[0].GetHistogram().DataPoints[0]
-			if change.reset {
-				p.StartTimeUnixNano = uint64(now.Add(-time.Millisecond).UnixNano())
-			}
-			p.Count += 5
-			p.BucketCounts[0] += 5
-			*p.Sum += .01
-			_, err := s.Ingest(fixtureInstance, req, now)
-			require.NoError(t, err)
-			assert.Empty(t, s.Collect(now, maxAge))
-			now = now.Add(time.Second)
-			at(req, now)
-			p.Count++
-			p.BucketCounts[0]++
-			*p.Sum += .002
-			_, err = s.Ingest(fixtureInstance, req, now)
-			require.NoError(t, err)
-			got := s.Collect(now, maxAge)[0].Interval
-			assert.Equal(t, httpTotals{Requests: 1, Errors: 1}, got.httpTotals)
-			assert.Equal(t, 1.0, got.Duration.Count)
-		})
-	}
-}
-
 func TestLateAndDisorderedSamplesCannotReplay(t *testing.T) {
-	for name, offset := range map[string]time.Duration{
-		"prior export":   -time.Second,
-		"clock rollback": time.Second,
-		"late delivery":  -2 * time.Second,
+	for name, test := range map[string]struct {
+		offset time.Duration
+		status string
+	}{
+		"prior export":   {offset: -time.Millisecond, status: "Skipped late data"},
+		"clock rollback": {offset: time.Second, status: "Skipped invalid data"},
+		"late delivery":  {offset: -maxDelay, status: "Skipped late data"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := admittedStore()
@@ -258,16 +256,18 @@ func TestLateAndDisorderedSamplesCannotReplay(t *testing.T) {
 			_, err := s.Ingest(fixtureInstance, req, observed)
 			require.NoError(t, err)
 			require.Len(t, s.Collect(observed, maxAge), 1)
-			at(req, observed.Add(offset))
+			at(req, observed.Add(test.offset))
 			_, err = s.Ingest(fixtureInstance, req, observed)
 			require.Error(t, err)
 			assert.Empty(t, s.Collect(observed, maxAge))
+			status := s.Snapshot(observed, maxAge)[0]
+			assert.Contains(t, status.HTTP, test.status)
+			assert.Equal(t, test.status, status.Pools)
 			now := observed.Add(time.Second)
 			at(req, now)
 			_, err = s.Ingest(fixtureInstance, req, now)
 			require.NoError(t, err)
-			assert.Empty(t, s.Collect(now.Add(2*time.Second), maxAge), "a delayed collection cannot backfill a missed slot")
-			assert.Empty(t, s.Collect(now, maxAge), "rolling back the job clock cannot revive pending samples")
+			assert.Empty(t, s.Collect(now.Add(maxDelay), maxAge), "a delayed collection cannot backfill a missed slot")
 		})
 	}
 }

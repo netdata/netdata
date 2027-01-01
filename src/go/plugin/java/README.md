@@ -372,15 +372,44 @@ gets a part of its ID, too.
 
 - The Agent draws a line across seconds in which a chart got nothing. So a chart gets an explicit gap for each second
   without data for as long as its JVM is monitored, and it begins with one, because it can continue an earlier chart.
+- An application without enough CPU exports late, and one export can contain the requests of many seconds. The charts
+  then show the average rate over the [time between the two exports](internal/ingest/frames.go), once, when the export
+  arrives. A job writes only the current second, so the seconds before stay empty. The rate is right, but the sum over
+  such a time is too low.
+  - A distance of up to 1.5 seconds is one second with jitter, and its counts are shown unchanged. One of up to 2.5
+    seconds is two seconds. The second in which the export arrives and the next one show half of the counts each, so a
+    single lost second changes no sum. A late export and the one that follows it in time are often two seconds together.
+    An export that is already 1.5 seconds old when it is collected is too old for the next second. Then only one second
+    shows its average, and the sum is too low.
+  - Each second shows one export. When a collection is missed, or a JVM reports before Netdata has listed it, exports
+    wait, and the charts of this JVM can stay up to 2.5 seconds behind.
+  - An export that arrives 2.5 seconds or more after it was made is too old for the current second. The next one
+    contains its requests. The same applies to one that follows the last one within half a second.
+  - After a minute, the counting starts again. In tests with 5 % of a CPU, working applications were silent for up to 42
+    seconds. The alerts for server errors and missing data look back a minute, too.
+  - Requests in progress and pools have only the values from the moment of an export. Nobody knows the values between
+    two exports, so there is a gap.
 - HTTP loses no request at the beginning, because the first export only starts the counting. Durations lose nothing
-  either when they begin together with it. A pool usually loses its first values to the gap.
+  either when they begin together with it. Pools and requests in progress usually lose their first value to the gap.
+- A JVM keeps its agent until it restarts. One with the agent of an earlier build doesn't report requests in progress,
+  so it gets no chart for them.
 - The chart of responses without a status code begins with the first one. It is always one second late, so the gap at
   its beginning doesn't hide this response. It gets its last value one second after its JVM has ended.
 - The average duration is exact. The 95th percentile is interpolated within a range of the heatmap. No request takes
   longer than all of them together, so this is its limit. With less than 20 requests in a second, it stands for the
-  slowest one, so it is never shown below the average.
+  slowest one, so it is never shown below the average. The last range has no upper limit, so there it is 10 seconds or
+  the average, if this is longer.
 - Durations need the Tomcat instrumentation. An application that reports only the Servlet instrumentation has no
   charts of the duration, because a part of each request can be missing there.
+
+## Alerts
+
+The [alerts](../../../health/health.d/java.conf) tell about server errors, a pool without free connections and JVMs that
+send no data. A window without any value makes an alert undefined instead of clear, because a frozen application has not
+recovered. The alert for errors compares average rates instead of sums, because the sum of a chart is too low when an
+application exports late. It needs more than two requests per second. When Netdata was stopped for more than a minute
+and an application reports only some seconds after the start, the alert for missing data is raised until then. Its
+notification waits a minute, longer than any working application was silent in the tests.
 
 ## When something fails or ends
 
@@ -417,6 +446,10 @@ secret exists. The receiver recognizes the sender in two steps.
 
 An account can therefore send false values only for its own monitored JVMs. It can also start a process with such a
 thread name, which gives it nothing more than that.
+
+The agent starts an export every second, also when the last one is still on its way. By default it would then overwrite
+the data that is being sent, and print an exception to the output of the application. The setting `memory_mode` prevents
+this.
 
 The receiver accepts [every version of the agent](internal/ingest/http.go) that Netdata has installed so far, so running
 JVMs keep sending after an update. It decodes four exports at a time, because the decoded data of one can need 32 MiB.

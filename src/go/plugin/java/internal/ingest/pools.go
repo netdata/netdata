@@ -55,6 +55,7 @@ type poolExport struct {
 	stamp    uint64
 	rows     int
 	invalid  bool
+	late     bool
 	overflow bool
 }
 
@@ -72,7 +73,11 @@ func (e *poolExport) add(scope *metricsv1.ScopeMetrics, m *metricsv1.Metric, now
 		return
 	}
 	for _, p := range m.GetGauge().GetDataPoints() {
-		if !current(p.GetTimeUnixNano(), now, exportWindow) || p.Flags != 0 || p.StartTimeUnixNano > p.TimeUnixNano ||
+		if delayed(p.GetTimeUnixNano(), now) {
+			e.late = true
+			return
+		}
+		if !current(p.GetTimeUnixNano(), now, maxDelay) || p.Flags != 0 || !started(p.StartTimeUnixNano, now) ||
 			e.stamp != 0 && e.stamp != p.TimeUnixNano || !e.record(m.Name, p) {
 			e.invalid = true
 			return
@@ -194,14 +199,17 @@ func (s *poolState) update(e poolExport, result *Result) []Pool {
 	samples := make([]Pool, 0, len(e.pools))
 	for _, pool := range e.pools {
 		if !pool.complete() {
-			e.invalid = true
+			e.invalid = !e.late
 			break
 		}
 		samples = append(samples, *pool)
 	}
-	if e.invalid || e.stamp <= s.stamp {
+	if e.invalid || e.late || e.stamp <= s.stamp {
 		result.Rejected += e.rows
-		s.reason = "Skipped invalid data"
+		s.reason = reasonLate
+		if e.invalid {
+			s.reason = reasonInvalid
+		}
 		return nil
 	}
 	result.Accepted += e.rows
