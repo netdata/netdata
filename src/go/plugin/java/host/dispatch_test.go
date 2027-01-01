@@ -256,7 +256,7 @@ func TestLogOfARestartWithoutTheAgent(t *testing.T) {
 			change: func(f *fakehost.Host, next jvm.Process) { f.Proc.StartThread(next.PID, "netdata-stack") },
 			want:   ended + protocol.RefusalDetail("STACK"),
 		},
-		"Netdata loads it again": {load: LoadRuntime, age: agentDelay},
+		"Netdata loads it again": {load: LoadRuntime, age: agentDelay, want: "Netdata has loaded the agent"},
 		"six other JVMs are loaded": {
 			load: LoadRuntime, age: agentDelay,
 			change: func(f *fakehost.Host, _ jvm.Process) {
@@ -287,8 +287,11 @@ func TestLogOfARestartWithoutTheAgent(t *testing.T) {
 			}
 			for range 2 {
 				h.refresh(t.Context())
-				if test.load == LoadStartup {
-					runChecks(t, h)
+				if load := h.dispatch(); load != nil && load.loads() {
+					f.Load(load.process.ID)
+					h.settle(load, protocol.Result{Status: protocol.Attached}, false)
+				} else if load != nil {
+					h.settle(load, h.sys.Check(t.Context(), load.request()), false)
 				}
 			}
 			lines := 1

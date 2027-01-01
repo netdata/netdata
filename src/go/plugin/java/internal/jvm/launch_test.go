@@ -106,6 +106,7 @@ func TestOptionsWithValue(t *testing.T) {
 		"--add-modules\x00ALL-SYSTEM":                         "",
 		"--enable-native-access\x00ALL-UNNAMED":               "",
 		"--limit-modules\x00secret":                           "flag --limit-modules",
+		"-\u202esecret":                                       "flag",
 		"-cp\x00/secret":                                      "flag -cp",
 		"--add-modules\x00ALL-SYSTEM\x00-javaagent:other.jar": "other other.jar",
 	} {

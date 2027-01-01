@@ -123,6 +123,7 @@ public final class NetdataAttachTest {
         }
         requireAnswer(null, Eligibility.refuseOptions(List.of("--add-opens", "java.base/java.lang=ALL-UNNAMED"), null, null));
         requireAnswer("FLAG -", Eligibility.refuseOptions(List.of("--enable-preview", "x"), null, null));
+        requireAnswer("FLAG -", Eligibility.refuseOptions(List.of("-\u202esecret"), null, null));
         // A low limit counts, also when a later one replaces it.
         requireAnswer("CLASSES -XX:MaxMetaspaceSize", Eligibility.refuseOptions(
                 List.of("-XX:MaxMetaspaceSize=1g", "-XX:MaxMetaspaceSize=64m", "-XX:MaxMetaspaceSize=1g"), null, null));
