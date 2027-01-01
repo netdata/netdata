@@ -183,10 +183,11 @@
                  ends the Windows Installer service: msiexec fails with 1601. An upgrade also runs InstallValidate of the
                  old package, which this package can not change, so stop the Agent before all of that.
                  The condition is an upgrade, or the service being removed or repaired. Installing a version that is
-                 already installed does none of these. Without the rights to stop it, the installation goes on as is. -->
+                 already installed does none of these. Without the rights to stop it, the installation goes on as is.
+                 The wait is longer than the 135 seconds after which the Agent ends a shutdown that hangs. -->
             <SetProperty
                 Id="WixQuietExecCmdLine"
-                Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$ErrorActionPreference='Stop'; $s=Get-Service Netdata; $s.Stop(); $s.WaitForStatus('Stopped','00:02:00')&quot;"
+                Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$ErrorActionPreference='Stop'; $s=Get-Service Netdata; $s.Stop(); $s.WaitForStatus('Stopped','00:02:30')&quot;"
                 Before="NDStopAgent"
                 Sequence="execute"
             />
