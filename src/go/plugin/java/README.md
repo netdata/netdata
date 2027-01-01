@@ -445,5 +445,6 @@ option.
 Removing Netdata needs no order. The removal deletes `start.env` first, so services with the option start without
 it from then on. It keeps the launcher while a running process still has the option.
 
-Run `java.plugin --status` as root or as the Netdata account to list the applications that still have the agent, with
-their PID and owner. This works after monitoring stops. Use `--help` or `--version` for command information.
+Run `java.plugin --status` as root or as the Netdata account to list the applications that have or may have the agent,
+with their PID and owner. An application may have it when Netdata does not know how a load ended. This works after
+monitoring stops. Use `--help` or `--version` for command information.

@@ -346,8 +346,8 @@ modules:
 
                 1. Set `load` to `never` in the service discovery `jvm` and in all jobs that you have edited or added.
                 2. Remove the launch option from services and start scripts, as described above.
-                3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the applications that still
-                   have the agent, and restart them. Adjust the installation prefix if necessary.
+                3. Run `sudo /usr/libexec/netdata/plugins.d/java.plugin --status` to list the applications that
+                   have or may have the agent, and restart them. Adjust the installation prefix if necessary.
 
                 An update of Netdata needs none of these steps. When you remove Netdata, applications with the launch
                 option in one of the forms above also start afterwards, without the agent.
