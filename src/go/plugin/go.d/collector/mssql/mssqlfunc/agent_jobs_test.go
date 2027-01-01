@@ -145,6 +145,8 @@ func TestAgentJobNames_AreReadLast(t *testing.T) {
 		},
 		"Running Queries": func(t *testing.T, expectNames func(sqlmock.Sqlmock)) []string {
 			db, mock := newMockDB(t)
+			blocked := blocked
+			blocked.waits = [][]driver.Value{} // it asks for every blocker
 			blocked.expect(mock)
 			expectSessionDetails(mock)
 			expectNames(mock)

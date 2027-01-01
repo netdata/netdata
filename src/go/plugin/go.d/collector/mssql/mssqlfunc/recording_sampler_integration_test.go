@@ -101,25 +101,22 @@ OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 		assert.Equal(t, holder.spid(), got["parallel"].BlockedBy)
 
 		// The same query as a sample treats it when hundreds of sessions wait.
-		another := lab.open(t, "another")
-		another.start("UPDATE dbo.big SET v = 3 WHERE id = 150000")
-		lab.waitBlocked(t, another)
-		rows, err := sessionReader{
-			db:           granted.db,
-			server:       lab.info,
-			maxLockWaits: 1,
-		}.readSessions(t.Context(), false)
-		require.NoError(t, err)
-		tree, err := linkBlockingTree(t.Context(), rows)
-		require.NoError(t, err)
-		var heads []string
-		sampled, _ := newSampledSessions(rows, tree)
-		for _, s := range sampled {
-			if s.head != "" {
-				heads = append(heads, fmt.Sprintf("%s: %s, %s", s.row.session.application, s.head, s.row.wait.waitType))
-			}
+		r := sessionReader{
+			db:     granted.db,
+			server: lab.info,
 		}
-		assert.Contains(t, heads, "parallel: unknown session, LCK_M_S")
+		read, err := r.readRequests(t.Context())
+		require.NoError(t, err)
+		read.parallel.lockWaits = maxLockWaitsToName + 1
+		waits, err := r.readLockWaits(t.Context(), read)
+		require.NoError(t, err)
+		blockers := waits[requestID{session: reader.id}]
+		require.NotEmpty(t, blockers)
+		for _, b := range blockers {
+			assert.Equal(t, unknownBlocker, b.sessionID)
+			assert.Equal(t, "LCK_M_S", b.wait.waitType)
+			assert.Positive(t, b.wait.time)
+		}
 	})
 
 	t.Run("a parallel query that uses the CPU", func(t *testing.T) {

@@ -16,6 +16,89 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/internal/sessionhistory"
 )
 
+func TestSessionReader_LockWaits(t *testing.T) {
+	serial := fixtureRequest{
+		id: 57, status: "suspended", command: "UPDATE", blockedBy: 60, waitType: "LCK_M_X", waitMs: 5000,
+		task: []byte("serial"),
+	}
+	parallel := fixtureRequest{
+		id: 58, status: "suspended", command: "SELECT", waitType: "CXCONSUMER", waitMs: 4000, task: []byte("main"),
+	}
+	waits := func(task string, session, blocker, ms int) []driver.Value {
+		return []driver.Value{[]byte(task), session, blocker, "LCK_M_X", ms, "KEY: 1"}
+	}
+	tests := map[string]struct {
+		everyBlocker bool
+		requests     []fixtureRequest
+		workers      []fixtureWorker
+		waits        [][]driver.Value
+		notFound     bool
+		want         map[int]string // Blocked By
+	}{
+		"every session that holds the lock": {
+			everyBlocker: true,
+			requests:     []fixtureRequest{serial},
+			waits: [][]driver.Value{
+				waits("serial", 57, 62, 5000),
+				waits("serial", 57, 61, 5000),
+				waits("serial", 57, 60, 5000),
+			},
+			want: map[int]string{57: "60, 61, 62"},
+		},
+		"a sample has the reported one": {
+			requests: []fixtureRequest{serial},
+			want:     map[int]string{57: "60"},
+		},
+		"a sample asks because of a parallel query": {
+			requests: []fixtureRequest{serial, parallel},
+			workers:  []fixtureWorker{{"worker", 58, 0, "LCK_M_X", 4000}},
+			waits: [][]driver.Value{
+				waits("serial", 57, 60, 5000),
+				waits("serial", 57, 61, 5000),
+				waits("worker", 58, 62, 4000),
+			},
+			want: map[int]string{57: "60, 61", 58: "62"},
+		},
+		"a wait of another task": {
+			everyBlocker: true,
+			requests:     []fixtureRequest{serial},
+			waits:        [][]driver.Value{waits("other", 57, 61, 5000), waits("serial", 59, 62, 5000)},
+			notFound:     true,
+			want:         map[int]string{57: "60"},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			fixture := sessionFixture{
+				workers:       test.workers,
+				waits:         test.waits,
+				notAskedLater: test.notFound,
+			}
+			for _, r := range test.requests {
+				fixture.requests = append(fixture.requests, r.values())
+			}
+			for id := 57; id <= 62; id++ {
+				fixture.sessions = append(fixture.sessions, fixtureSession(id, true, "app", 0))
+			}
+			db, mock := newMockDB(t)
+			fixture.expect(mock)
+
+			rows, err := (sessionReader{
+				db:           db,
+				everyBlocker: test.everyBlocker,
+			}).readSessions(t.Context(), false)
+			require.NoError(t, err)
+			got := make(map[int]string)
+			for _, row := range rows {
+				if len(row.blockers) > 0 {
+					got[row.sessionID] = row.blockedBy()
+				}
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
 func TestSessionReader_MemoryWaits(t *testing.T) {
 	const (
 		small = 1 // the queue for queries that need little memory
@@ -108,6 +191,18 @@ func TestSessionReader_MemoryWaits(t *testing.T) {
 				51: "62: RESOURCE_SEMAPHORE 7s",
 				52: "60: RESOURCE_SEMAPHORE 7s",
 			},
+		},
+		"a request that is not the first of its session": {
+			requests: []fixtureRequest{
+				{id: 51, request: 1, status: "suspended", command: "SELECT", waitType: "RESOURCE_SEMAPHORE", waitMs: 7000},
+			},
+			grants: []grant{
+				holds(60, 5000, time.Second),
+				{session: 61, pool: 2, queue: small, kb: 1000, held: time.Second},
+				{session: 51, request: 1, pool: 2, queue: small},
+				waits(51),
+			},
+			want: map[int]string{51: "61: RESOURCE_SEMAPHORE 7s"},
 		},
 		"more holders than names": {
 			requests: []fixtureRequest{waiter(51)},

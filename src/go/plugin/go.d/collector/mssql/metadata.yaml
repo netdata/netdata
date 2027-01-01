@@ -253,7 +253,7 @@ modules:
             `functions.<name>.disabled: yes` for Functions you do not need.
 
             Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 20 ms with 1000
-            open connections or with 200 sessions that wait for a lock, and up to 80 ms with 1000 that wait. No sample
+            open connections, 20 to 45 ms with 200 sessions that wait for a lock, and 70 ms with 1000 that wait. No sample
             needs a memory grant, so recording goes on when queries wait for memory. The Functions `query-waits`,
             `blocking-history` and `session-history` read only the disk of the Agent. The disk space depends on how many sessions are active:
 
@@ -2749,7 +2749,8 @@ modules:
 
             The blocker of a query that waits for memory is the session whose queries hold the most memory in the same queue
             of SQL Server. Each wait counts once, also when several sessions hold memory. The other holders are under `Blocked By`
-            in Session History.
+            in Session History. When that session itself waits for a lock, the blocker is the one that holds the lock, and
+            `Waited For` shows `Lock`.
 
             To see which application, host or login blocked others most, select it in `View By`:
 
@@ -2866,7 +2867,7 @@ modules:
               - name: Blocker
                 type: string
                 unit: ""
-                description: "The session that blocked others and waited for nobody. For queries that wait for memory, the session that holds the most. When the blocker is not a session, this tells what it is."
+                description: "The session that blocked others and waited for nobody. For queries that wait for memory, the session that holds the most, or the one that blocks it. When the blocker is not a session, this tells what it is."
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
@@ -2878,7 +2879,7 @@ modules:
               - name: Waited For
                 type: string
                 unit: ""
-                description: "What the sessions directly behind the blocker waited for: `Lock`, `Memory`, `Latch`, `Buffer Latch`, or several. Empty when only an earlier version of Netdata recorded them."
+                description: "What the sessions directly behind the blocker waited for, such as `Lock`, `Memory` or `Buffer Latch`, or several of them. Empty when only an earlier version of Netdata recorded them."
               - name: Application
                 type: string
                 unit: ""
@@ -3237,7 +3238,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_BLOCKED_BY`: every session that this one waits for. For memory, the five sessions that hold the most, and how many more there are."
+                description: "Field `MSSQL_BLOCKED_BY`: what this session waits for. When several sessions hold the lock, usually only one of them. For memory, the five sessions that hold the most, and how many more there are."
               - name: Blocked Sessions
                 type: integer
                 unit: ""

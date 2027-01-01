@@ -353,8 +353,9 @@ set `view` to `application`, `host` or `login`: rows of single blockers add
 up to less. `application` selects one, with an ID from the options in a
 data response. `Waited For` tells what the blocked sessions waited for, such
 as `Lock` or `Memory`. The blocker of a query that waits for memory is the
-session that holds the most. The row `unsampled` tells how much of the timeframe has
-neither samples nor SQL Server reports, so it can say less than in
+session that holds the most, or the one that blocks it. The row `unsampled`
+tells how much of the timeframe has neither samples nor SQL Server reports,
+so it can say less than in
 `mssql:query-waits`. The row `blockers_missing` means that samples lack
 some blockers, so the ranking can be wrong. `Note` marks blockers that were
 idle in their last sample, as in `mssql:running-queries`: do not take their

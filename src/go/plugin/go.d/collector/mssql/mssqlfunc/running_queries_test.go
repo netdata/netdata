@@ -88,6 +88,7 @@ func TestRunningQueries_Response(t *testing.T) {
 				databaseID: 8,
 			}.values(),
 		},
+		waits: [][]driver.Value{},
 		transactions: [][]driver.Value{
 			{57, serverNow.Add(-6 * time.Second), 1000 + 57},
 			{60, serverNow.Add(-10 * time.Second), 1000 + 60},
@@ -455,6 +456,7 @@ func TestRunningQueries_BlockerResumed(t *testing.T) {
 				waitType: "LCK_M_X", waitMs: 950, blockedBy: 63,
 			}.values(),
 		},
+		waits:        [][]driver.Value{},
 		transactions: [][]driver.Value{{63, serverNow.Add(-time.Minute), 1000 + 63}},
 		sessions:     [][]driver.Value{fixtureSessionStatus(57, true, "running", "worker", 0), blocker},
 	}.expect(mock)

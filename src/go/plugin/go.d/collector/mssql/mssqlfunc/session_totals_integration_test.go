@@ -110,11 +110,12 @@ func TestIntegration_SessionTotals(t *testing.T) {
 
 	// The blocker IDs that a test cannot cause go through the statement as rows of the view.
 	t.Run("blocker IDs", func(t *testing.T) {
-		const session, view = 51, "sys.dm_exec_requests AS r"
+		// No real session has this number. The statement leaves out its own session and those of the system.
+		const session, view = 30_000, "sys.dm_exec_requests AS r"
 		require.Equal(t, 1, strings.Count(QuerySessionActivity, view))
 		for blocker, blocks := range map[string]bool{
 			"60": true, "-2": true, "-3": true, "-4": true,
-			"-5": false, "51": false, "0": false, "NULL": false,
+			"-5": false, "30000": false, "0": false, "NULL": false,
 		} {
 			var id sql.NullInt64
 			activity, err := ReadSessionActivity(t.Context(), replacingQueryer{

@@ -630,7 +630,7 @@ var blockingHistoryColumns = func() []valueColumn[*blockerLine] {
 			textColumnMeta(
 				"Blocker",
 				"The session that blocked others and waited for nobody. For queries that wait for memory, the session that "+
-					"holds the most. When the blocker is not a session, this tells what it is.",
+					"holds the most, or the one that blocks it. When the blocker is not a session, this tells what it is.",
 			),
 			func(l *blockerLine) any { return l.name },
 		),

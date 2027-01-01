@@ -34,11 +34,12 @@ type requestWaits struct {
 }
 
 // readWaits returns what the requests of a read wait for when their rows do not name it:
+//   - Several sessions hold the lock.
 //   - The workers of a parallel query wait for a lock.
 //   - A query waits for memory.
 //
-// Other waits have no blocker. Of a query that waits for memory to compile, SQL Server names every session that compiles,
-// but not how much memory each one holds.
+// Other waits have no blocker. Of a query that waits for memory to compile, SQL Server names every session that
+// compiles, but not how much memory each one holds.
 func (r sessionReader) readWaits(ctx context.Context, read *requestsRead) (map[requestKey]requestWaits, error) {
 	found := make(map[requestID]requestWaits)
 	for id, activity := range read.parallel.activities() {
@@ -46,7 +47,7 @@ func (r sessionReader) readWaits(ctx context.Context, read *requestsRead) (map[r
 			workers: activity,
 		}
 	}
-	locks, err := r.readParallelLockWaits(ctx, &read.parallel)
+	locks, err := r.readLockWaits(ctx, read)
 	if err != nil {
 		return nil, fmt.Errorf("reading waiting tasks: %w", err)
 	}
@@ -96,19 +97,16 @@ FROM sys.dm_os_waiting_tasks AS w
 WHERE w.blocking_session_id <> w.session_id AND w.wait_type LIKE N'LCK[_]%';
 `
 
-// readParallelLockWaits returns the blockers of parallel queries whose workers wait for a lock, the longest wait first.
-// With too many waits to look them up it returns unknownBlocker for each.
-func (r sessionReader) readParallelLockWaits(
-	ctx context.Context,
-	parallel *parallelQueries,
-) (map[requestID][]sessionBlocker, error) {
+// readLockWaits returns the blockers of queries that wait for a lock, the longest wait first. With too many waits to
+// look them up it returns unknownBlocker for each worker of a parallel query.
+func (r sessionReader) readLockWaits(ctx context.Context, read *requestsRead) (map[requestID][]sessionBlocker, error) {
 	type task struct {
 		session int
 		address string
 	}
 	waits := make(map[requestID][]sessionBlocker)
 	tasks := make(map[task]requestID)
-	for _, w := range parallel.workers {
+	for _, w := range read.parallel.workers {
 		tasks[task{w.session, w.task}] = w.requestID
 		if w.waitsForLock() {
 			waits[w.requestID] = append(waits[w.requestID], sessionBlocker{
@@ -120,7 +118,14 @@ func (r sessionReader) readParallelLockWaits(
 			})
 		}
 	}
-	if len(waits) > 0 && (r.maxLockWaits == 0 || parallel.lockWaits <= r.maxLockWaits) {
+	lookUp := len(waits) > 0 && (r.everyBlocker || read.parallel.lockWaits <= maxLockWaitsToName)
+	for _, req := range read.requests {
+		if isLockWait(req.wait.waitType) {
+			tasks[task{req.sessionID, req.key.task}] = req.key.requestID
+			lookUp = lookUp || r.everyBlocker
+		}
+	}
+	if lookUp {
 		clear(waits)
 		err := forEachRow(ctx, r.db, func(rows *sql.Rows) error {
 			var t task
@@ -130,7 +135,6 @@ func (r sessionReader) readParallelLockWaits(
 			if err := rows.Scan(&t.address, &t.session, &blocker.sessionID, &waitType, &waitMs, &resource); err != nil {
 				return err
 			}
-			// The requests name the blockers of all other tasks.
 			if id, ok := tasks[t]; ok {
 				blocker.wait = sessionWait{
 					waitType: waitType.String,
@@ -154,8 +158,10 @@ func (r sessionReader) readParallelLockWaits(
 }
 
 const queryMemoryGrants = `
-SELECT g.session_id, g.request_id, g.pool_id, g.resource_semaphore_id, COALESCE(g.granted_memory_kb, 0), g.grant_time
-FROM sys.dm_exec_query_memory_grants AS g;
+SELECT g.session_id, COALESCE(g.request_id, 0), COALESCE(g.pool_id, 0), COALESCE(g.resource_semaphore_id, 0),
+  COALESCE(g.granted_memory_kb, 0), g.grant_time
+FROM sys.dm_exec_query_memory_grants AS g
+WHERE g.session_id IS NOT NULL;
 `
 
 // readMemoryWaits adds the blockers of the requests that wait for memory: the sessions whose queries hold memory in the

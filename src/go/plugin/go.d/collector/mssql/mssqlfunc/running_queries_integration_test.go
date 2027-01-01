@@ -89,6 +89,23 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		assert.Less(t, rows.position("middle"), rows.position("leaf"))
 	})
 
+	t.Run("several sessions hold the lock", func(t *testing.T) {
+		readers := []*labSession{lab.open(t, "reader 1"), lab.open(t, "reader 2"), lab.open(t, "reader 3")}
+		for _, reader := range readers {
+			reader.exec("BEGIN TRAN; SELECT v FROM dbo.t WITH (HOLDLOCK) WHERE id = 1")
+		}
+		writer := lab.open(t, "writer")
+		writer.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, writer)
+
+		blockedBy := fmt.Sprint(lab.call(t, "").byApp["writer"]["Blocked By"])
+		assert.ElementsMatch(
+			t,
+			[]string{readers[0].spid(), readers[1].spid(), readers[2].spid()},
+			strings.Split(blockedBy, ", "),
+		)
+	})
+
 	t.Run("a parallel waiter starts another request between reads", func(t *testing.T) {
 		root, waiter := lab.open(t, "root"), lab.open(t, "waiter")
 		root.exec("BEGIN TRAN; UPDATE dbo.big SET v = 1 WHERE id = 150000")

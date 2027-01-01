@@ -133,9 +133,8 @@ func (s *SessionSampler) Read(ctx context.Context) (sessionhistory.Sample, []ses
 		return fail(fmt.Errorf("reading the state of the server: %w", err))
 	}
 	reader := sessionReader{
-		db:           conn,
-		server:       server.info,
-		maxLockWaits: maxLockWaitsToName,
+		db:     conn,
+		server: server.info,
 	}
 	rows, err := reader.readSessions(ctx, false)
 	if err != nil {

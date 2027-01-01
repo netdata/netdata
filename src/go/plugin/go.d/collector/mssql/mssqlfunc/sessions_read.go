@@ -28,9 +28,10 @@ import (
 type sessionReader struct {
 	db     Queryer
 	server ServerInfo
-	// maxLockWaits is the highest number of tasks waiting for a lock with which the blockers of parallel queries are
-	// looked up. Zero means no limit.
-	maxLockWaits int
+	// everyBlocker looks up all sessions that hold the lock a query waits for. That can take hundreds of milliseconds
+	// when hundreds of tasks wait for one lock. Without it a query has the one blocker that its request reports. The
+	// request of a parallel query reports none, so these are looked up as long as at most maxLockWaitsToName tasks wait.
+	everyBlocker bool
 }
 
 // DMV datetimes carry no offset. Convert display values on the server, keeping

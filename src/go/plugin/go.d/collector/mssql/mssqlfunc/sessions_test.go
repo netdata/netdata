@@ -144,7 +144,7 @@ func (f sessionFixture) expectRequests(mock sqlmock.Sqlmock) {
 	if f.grants != nil {
 		mock.ExpectQuery("dm_exec_query_memory_grants").WillReturnRows(rowsOf(6, f.grants))
 	}
-	if (f.workers != nil || f.grants != nil) && !f.notAskedLater {
+	if (f.workers != nil || len(f.waits) > 0 || f.grants != nil) && !f.notAskedLater {
 		later := f.later
 		if later == nil {
 			later = f.requests
