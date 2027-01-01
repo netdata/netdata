@@ -1344,8 +1344,8 @@ done:
     return (rc != SQLITE_DONE);
 }
 
-// A dimension in memory may have no retention yet: its row must stay, because it is stored only once, and without it the
-// samples that follow cannot be found after a restart. Scans of the stored rows need keep_referenced to skip these.
+// A dimension in memory may have no retention yet: its row must stay, because it is not stored again unless it changes, and
+// without it the samples that follow cannot be found after a restart. Scans of the stored rows need keep_referenced.
 // The uuids queued when a dimension is freed must not use it: they are queued before the dimension releases its metrics.
 static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3_stmt **res __maybe_unused, bool keep_referenced __maybe_unused)
 {
@@ -1355,6 +1355,11 @@ static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3
         for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
             if (!multidb_ctx[tier])
                 continue;
+            if (keep_referenced) {
+                if (rrdeng_metric_is_used_by_uuid((void *) multidb_ctx[tier], dim_uuid))
+                    return false;
+                continue;
+            }
             time_t first_time_t = 0, last_time_t = 0;
             if (rrdeng_metric_retention_by_uuid((void *) multidb_ctx[tier], dim_uuid, &first_time_t, &last_time_t)) {
                 if (first_time_t > 0) {
@@ -1363,15 +1368,7 @@ static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3
                 }
             }
         }
-        if (!no_retention)
-            return false;
-
-        for (size_t tier = 0; keep_referenced && tier < nd_profile.storage_tiers; tier++) {
-            if (multidb_ctx[tier] && rrdeng_metric_is_referenced_by_uuid((void *) multidb_ctx[tier], dim_uuid))
-                return false;
-        }
-
-        return true;
+        return no_retention;
     }
     else
         return false;

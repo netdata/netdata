@@ -238,7 +238,8 @@ bool mrg_metric_release(MRG *mrg, METRIC *metric) {
 }
 
 REFCOUNT mrg_metric_references(MRG *mrg __maybe_unused, METRIC *metric) {
-    return refcount_references(&metric->refcount);
+    // acquire: when the other references are gone, what their owners wrote to the metric is visible too
+    return __atomic_load_n(&metric->refcount, __ATOMIC_ACQUIRE);
 }
 
 // The PGC main/open cache key for a metric.
