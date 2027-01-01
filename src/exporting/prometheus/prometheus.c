@@ -80,7 +80,7 @@ struct prometheus_server {
 struct prometheus_server_list {
     struct prometheus_server *root;
     size_t entries;
-    size_t max_entries; // at least 1
+    size_t max_entries; // one entry is kept even when this is 0
     time_t min_idle_s;
 };
 
@@ -156,7 +156,7 @@ static time_t prometheus_server_list_access(
         DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
     }
     else {
-        if (list->entries < list->max_entries) {
+        if (!list->root || list->entries < list->max_entries) {
             ps = callocz(1, sizeof(*ps));
             list->entries++;
         }
@@ -261,6 +261,16 @@ int prometheus_server_list_unittest(void) {
         fprintf(stderr, "prometheus server list: not empty after the cleanup\n");
         errors++;
     }
+
+    struct prometheus_server_list zero = { .max_entries = 0, .min_idle_s = 20 };
+    if (prometheus_server_list_access(&zero, hash_a, host1, 10, 10) != 0 ||
+        prometheus_server_list_access(&zero, hash_a, host1, 20, 20) != 10 ||
+        prometheus_server_list_access(&zero, hash_b, host1, 50, 50) != 0 ||
+        zero.entries != 1) {
+        fprintf(stderr, "prometheus server list: a zero limit does not keep exactly one entry\n");
+        errors++;
+    }
+    prometheus_server_list_clean(&zero);
 
     fprintf(stderr, "prometheus server list: %s\n", errors ? "FAILED" : "OK");
     return errors;
