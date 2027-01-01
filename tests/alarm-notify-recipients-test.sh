@@ -33,8 +33,12 @@ check() {
     write_config "$@"
     [ "${status}" = "CRITICAL" ] && old_status=WARNING
     : > "${test_dir}/sent"
-    bash "${notify}" dba host 1 1 1 1700000000 alert chart "${status}" "${old_status}" 1 0 src 0 0 "%" info 1 0 "" "" 0 0 "" "" \
-        class "cmd=1=host" guid "" summary context component type > /dev/null 2>&1 || true
+    if ! bash "${notify}" dba host 1 1 1 1700000000 alert chart "${status}" "${old_status}" 1 0 src 0 0 "%" info 1 0 "" "" 0 0 "" "" \
+        class "cmd=1=host" guid "" summary context component type > "${test_dir}/log" 2>&1; then
+        printf '%s: alarm-notify.sh failed\n' "${name}" >&2
+        cat "${test_dir}/log" >&2
+        exit 1
+    fi
     sent=$(grep -oE 'to-[^ "&]*' "${test_dir}/sent" | sort | paste -sd ' ' -) || true
     [ "${sent}" = "${expected}" ] || {
         printf '%s: sent to "%s", expected "%s"\n' "${name}" "${sent}" "${expected}" >&2
@@ -57,7 +61,11 @@ done
 
 # a method without recipients is not reported as configured
 write_config "role_recipients_pd[dba]=''" "role_recipients_pd[webmaster]='disabled'"
-if bash "${notify}" dump_methods | grep SEND_PD >&2; then
+methods=$(bash "${notify}" dump_methods) || {
+    printf 'alarm-notify.sh dump_methods failed\n' >&2
+    exit 1
+}
+if grep SEND_PD <<< "${methods}" >&2; then
     printf 'PagerDuty is reported as configured without recipients\n' >&2
     exit 1
 fi
