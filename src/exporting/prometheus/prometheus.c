@@ -71,6 +71,7 @@ struct prometheus_server {
     XXH128_hash_t name_hash;
     char machine_guid[GUID_LEN + 1];
     time_t last_access;
+    time_t last_used_monotonic_s; // for idleness, not affected by clock changes
     struct prometheus_server *prev, *next;
 };
 
@@ -141,7 +142,7 @@ void prometheus_clean_server_root()
 
 // Returns the previous access time of the server for this host, or 0 when it is not in the list.
 static time_t prometheus_server_list_access(
-    struct prometheus_server_list *list, XXH128_hash_t name_hash, const char *machine_guid, time_t now)
+    struct prometheus_server_list *list, XXH128_hash_t name_hash, const char *machine_guid, time_t now, time_t now_monotonic_s)
 {
     struct prometheus_server *ps;
     for (ps = list->root; ps; ps = ps->next) {
@@ -162,8 +163,7 @@ static time_t prometheus_server_list_access(
         else {
             ps = list->root->prev; // the last entry
 
-            // an access time in the future means the clock went back: do not wait for it
-            if (ps->last_access <= now && now - ps->last_access < list->min_idle_s)
+            if (now_monotonic_s - ps->last_used_monotonic_s < list->min_idle_s)
                 return 0;
 
             DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
@@ -174,6 +174,7 @@ static time_t prometheus_server_list_access(
     }
 
     ps->last_access = now;
+    ps->last_used_monotonic_s = now_monotonic_s;
     DOUBLE_LINKED_LIST_PREPEND_ITEM_UNSAFE(list->root, ps, prev, next);
     return last;
 }
@@ -194,7 +195,8 @@ static inline time_t prometheus_server_last_access(const char *server, RRDHOST *
     XXH128_hash_t name_hash = XXH3_128bits(server, strlen(server));
 
     netdata_mutex_lock(&prometheus_servers_mutex);
-    time_t last = prometheus_server_list_access(&prometheus_servers, name_hash, host->machine_guid, now);
+    time_t last = prometheus_server_list_access(
+        &prometheus_servers, name_hash, host->machine_guid, now, now_monotonic_sec());
     netdata_mutex_unlock(&prometheus_servers_mutex);
 
     return last;
@@ -216,30 +218,36 @@ int prometheus_server_list_unittest(void) {
         XXH128_hash_t name_hash;
         const char *machine_guid;
         time_t now;
+        time_t now_monotonic_s;
         time_t expected;
         size_t expected_entries;
     } steps[] = {
-        { "first server",                             hash_a, host1, 10,  0, 1 },
-        { "second server",                            hash_b, host1, 20,  0, 2 },
-        { "first server again",                       hash_a, host1, 30, 10, 2 },
-        { "first server, other host, evicts second",  hash_a, host2, 40,  0, 2 },
-        { "the reused entry is found",                hash_a, host2, 50, 40, 2 },
-        { "first server was kept",                    hash_a, host1, 60, 30, 2 },
-        { "second server was evicted",                hash_b, host1, 70,  0, 2 },
-        { "first server was kept again",              hash_a, host1, 80, 60, 2 },
-        { "first server, other host was evicted",     hash_a, host2, 90,  0, 2 },
-        { "all are active, second is not remembered", hash_b, host1, 99,  0, 2 },
-        { "first server was not evicted",             hash_a, host1, 99, 80, 2 },
-        { "first server, other host was not evicted", hash_a, host2, 99, 90, 2 },
-        { "the clock went back, second is added",     hash_b, host1, 50,  0, 2 },
-        { "second server is found",                   hash_b, host1, 60, 50, 2 },
+        { "first server",                               hash_a, host1,   10,  10,    0, 1 },
+        { "second server",                              hash_b, host1,   20,  20,    0, 2 },
+        { "first server again",                         hash_a, host1,   30,  30,   10, 2 },
+        { "first server, other host, evicts second",    hash_a, host2,   40,  40,    0, 2 },
+        { "the reused entry is found",                  hash_a, host2,   50,  50,   40, 2 },
+        { "first server was kept",                      hash_a, host1,   60,  60,   30, 2 },
+        { "second server was evicted",                  hash_b, host1,   70,  70,    0, 2 },
+        { "first server was kept again",                hash_a, host1,   80,  80,   60, 2 },
+        { "first server, other host was evicted",       hash_a, host2,   90,  90,    0, 2 },
+        { "all are active, second is not remembered",   hash_b, host1,   99,  99,    0, 2 },
+        { "first server was not evicted",               hash_a, host1,   99,  99,   80, 2 },
+        { "first server, other host was not evicted",   hash_a, host2,   99,  99,   90, 2 },
+        { "the clock went back, all are active",        hash_b, host1,   50, 110,    0, 2 },
+        { "first server was not evicted again",         hash_a, host1,   51, 110,   99, 2 },
+        { "the clock went forward, all are active",     hash_b, host1, 5000, 115,    0, 2 },
+        { "first server, other host is still there",    hash_a, host2, 5001, 115,   99, 2 },
+        { "second server evicts the idle one",          hash_b, host1, 5002, 130,    0, 2 },
+        { "second server is found",                     hash_b, host1, 5003, 131, 5002, 2 },
     };
 
     struct prometheus_server_list list = { .max_entries = 2, .min_idle_s = 20 };
     int errors = 0;
 
     for (size_t i = 0; i < _countof(steps); i++) {
-        time_t last = prometheus_server_list_access(&list, steps[i].name_hash, steps[i].machine_guid, steps[i].now);
+        time_t last = prometheus_server_list_access(
+            &list, steps[i].name_hash, steps[i].machine_guid, steps[i].now, steps[i].now_monotonic_s);
         if (last != steps[i].expected || list.entries != steps[i].expected_entries) {
             fprintf(stderr, "prometheus server list: %s: got %lld with %zu entries, expected %lld with %zu\n",
                     steps[i].description, (long long)last, list.entries,
