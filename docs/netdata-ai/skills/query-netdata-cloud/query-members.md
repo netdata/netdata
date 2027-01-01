@@ -32,7 +32,7 @@ Verified live -- response is a JSON array, each entry:
 | `name` | Display name |
 | `email` | Email |
 | `avatarURL` | Avatar image URL (may be empty) |
-| `role` | One of: `admin`, `manager`, `troubleshooter`, `observer`, `member`, `billing`, ... |
+| `role` | One of: `admin`, `manager`, `organizer`, `troubleshooter`, `observer`, `member`, `billing`, ... |
 | `joinMethod` | How they joined: `invite`, `auto`, `sso`, ... |
 | `joinedAt` | RFC3339 timestamp |
 | `deactivated` | `true` if the membership has been deactivated (cannot view space until reactivated) |

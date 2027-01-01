@@ -4,7 +4,7 @@ Annotations let you pin a note to a specific moment on a chart. Use them to mark
 
 :::note
 
-Annotations are a Netdata Cloud feature. They are stored in your Space and are not available on Agent dashboards that are not connected to Netdata Cloud. Only Space **Admins** can create, edit, or delete annotations. Managers, Troubleshooters, and Observers see them read-only. The Billing role has no dashboard access and does not see them. See [Role-Based Access](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md).
+Annotations are a Netdata Cloud feature. They are stored in your Space and are not available on Agent dashboards that are not connected to Netdata Cloud. Only Space **Admins** can create, edit, or delete annotations. Managers, Organizers, Troubleshooters, and Observers see them read-only. The Billing role has no dashboard access and does not see them. See [Role-Based Access](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md).
 
 :::
 

@@ -99,26 +99,26 @@ Each node belongs to one Space but can be a member of **multiple Rooms** within 
 
 To move a node out of a Room, remove it from that Room's **Nodes** tab. A node's membership in one Room is independent of its membership in any other Room, so removing it from the source Room does not affect the destination Room.
 
-Only **Admins** and **Managers** can add existing nodes to a Room and remove nodes from a Room. See the [Room Management table in the RBAC reference](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions matrix.
+Only **Admins**, **Managers**, and **Organizers** can add existing nodes to a Room and remove nodes from a Room. Organizers can do so in the Rooms they belong to. See the [Room Management table in the RBAC reference](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions matrix.
 
 A node's Room membership can be **STATIC** (added manually), **RULE** (added automatically by label-based rules), or both. For automated assignment based on host labels instead of manual moves, see [Node Rule-Based Room Assignment](/docs/netdata-cloud/node-rule-based-room-assignment.md).
 
 ### Leaving a Room
 
-Any user with Room access — **Admin**, **Manager**, **Troubleshooter**, or **Observer** — can leave a Room. **Billing** users do not have Room access and cannot leave a Room.
+Any user with Room access — **Admin**, **Manager**, **Organizer**, **Troubleshooter**, or **Observer** — can leave a Room. **Billing** users do not have Room access and cannot leave a Room.
 
 Leaving a Room removes your access to that Room's nodes, dashboards, metrics, and functions. It does not delete the Room or affect other members.
 
 Rejoining a Room depends on your role:
 
 - **Admins** and **Managers** can rejoin any Room at any time on their own.
-- **Troubleshooters** and **Observers** cannot rejoin on their own and must be re-added to the Room by an Admin or Manager.
+- **Organizers**, **Troubleshooters**, and **Observers** cannot rejoin on their own and must be re-added to the Room by an Admin, a Manager, or an Organizer who belongs to that Room.
 
 For the full permission breakdown, see the [Room Management table in the RBAC reference](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md).
 
 ### Delete a Room
 
-Only **Admins** and **Managers** can delete a Room. See the [Room Management table in the RBAC reference](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions matrix.
+Only **Admins**, **Managers**, and **Organizers** can delete a Room. Organizers can delete the Rooms they belong to. See the [Room Management table in the RBAC reference](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions matrix.
 
 :::warning
 

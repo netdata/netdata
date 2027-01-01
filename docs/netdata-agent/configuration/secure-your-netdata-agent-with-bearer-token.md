@@ -150,7 +150,7 @@ Example combining bearer token with IP restrictions:
     bearer token protection = no
 ```
 
-Or via API (requires Admin/Manager role via Cloud):
+Or via API (requires Admin/Manager/Organizer role via Cloud):
 
 ```
 POST /api/v3/bearer_protection

@@ -62,10 +62,11 @@ These events log alert state transitions for node metrics:
 
 ## Who Can Access Events?
 
-| **User Role**                            | **Event Domains Accessible**                    |
-|------------------------------------------|-------------------------------------------------|
-| Admin, Manager, Troubleshooter, Observer | All event domains (Auditing, Topology, Alerts). |
-| Billing                                  | None.                                           |
+| **User Role**                     | **Event Domains Accessible**                    |
+|-----------------------------------|-------------------------------------------------|
+| Admin, Organizer                  | All event domains (Auditing, Topology, Alerts). |
+| Manager, Troubleshooter, Observer | Topology and Alerts.                            |
+| Billing                           | None.                                           |
 
 :::note
 

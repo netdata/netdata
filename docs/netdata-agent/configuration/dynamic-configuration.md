@@ -4,7 +4,7 @@
 
 :::important
 
-Netdata Cloud paid plan is required for creating, editing, testing, enabling, disabling, or removing configurations. On Community plans, you can still list configurable items.
+Netdata Cloud paid plan is required for creating, editing, testing, enabling, disabling, or removing configurations. On Community plans, you can still list configurable items and view their configuration in Netdata Cloud.
 
 :::
 
@@ -305,7 +305,7 @@ In Netdata, HTTP 412 is used to indicate that an authorization bearer token was 
 1. **Verify claim and Cloud connection**: Check `http://IP:19999/api/v3/info` and inspect the `cloud` section. Use `cloud.status` to verify whether the Agent is connected to Netdata Cloud, and if it is not `online`, inspect `cloud.reason` for the failure details.
 2. **Re-authenticate**: Log out and log back into Netdata Cloud to refresh your bearer token.
 3. **Verify bearer token protection setting**: If enabled in `netdata.conf`, ensure you're accessing the Agent through a Cloud-authenticated session.
-4. **Check permissions only if you get HTTP 403**: If the request changes from HTTP 412 to HTTP 403 after re-authenticating, ensure you have Admin or Manager role in the space containing the Agent.
+4. **Check permissions only if you get HTTP 403**: If the request changes from HTTP 412 to HTTP 403 after re-authenticating, ensure you have Admin, Manager, or Organizer role in the space containing the Agent.
 
 For more information, see [Secure Your Netdata Agent with Bearer Token Protection](/docs/netdata-agent/configuration/secure-your-netdata-agent-with-bearer-token.md).
 
@@ -315,19 +315,19 @@ If you see **"forbidden"** (HTTP 403) when opening configuration details or crea
 
 :::important
 
-Only users with an **Admin** or **Manager** role on a **paid plan** can perform Dynamic Configuration actions beyond listing. Users without Dynamic Configuration permissions and all users on the Community plan will receive **"forbidden"** for those actions.
+In Netdata Cloud, only users with an **Admin**, **Manager**, or **Organizer** role can use the Dynamic Configuration Manager. Changing configurations also requires a **paid plan**: on the Community plan you can list and view them, and every other action returns **"forbidden"**.
 
 :::
 
 **Common causes:**
 
-1. **Insufficient role** — Only Admin and Manager roles can perform Dynamic Configuration actions such as **View**, **Add**, **Update**, **Enable/Disable**, **Remove**, and **Test**. Troubleshooters, Observers, and Billing users can still use **List All**, but they will receive **"forbidden"** for actions beyond listing.
-2. **Community (free) plan limitation** — A paid plan is required for all Dynamic Configuration Manager actions except **List All**. Users on the Community plan will see **"forbidden"** when attempting any action beyond listing.
+1. **Insufficient role** — Only Admin, Manager, and Organizer roles can perform Dynamic Configuration actions such as **View**, **Add**, **Update**, **Enable/Disable**, **Remove**, and **Test**. In Netdata Cloud, the other roles cannot use **List All** either. On a local Agent dashboard, anyone who can view the dashboard can use **List All**, but the other roles receive **"forbidden"** for actions beyond listing.
+2. **Community (free) plan limitation** — A paid plan is required for all Dynamic Configuration Manager actions except **List All** and **View**. Users on the Community plan will see **"forbidden"** when attempting any other action.
 
 **Resolution steps:**
 
-1. **Check your assigned role**: Go to **Space Settings → Users** and verify your role. If you are not an Admin or Manager, ask a Space Admin to upgrade your role. See the [Role-Based Access Model documentation](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions table.
-2. **Verify your subscription plan**: If you are on the Community plan, [upgrade to a paid plan](https://www.netdata.cloud/pricing/) or ask a Space Admin to do so. A paid plan is required for all Dynamic Configuration actions except **List All**.
+1. **Check your assigned role**: Go to **Space Settings → Users** and verify your role. If you are not an Admin, Manager, or Organizer, ask a Space Admin to upgrade your role. See the [Role-Based Access Model documentation](/docs/netdata-cloud/authentication-and-authorization/role-based-access-model.md) for the full permissions table.
+2. **Verify your subscription plan**: If you are on the Community plan, [upgrade to a paid plan](https://www.netdata.cloud/pricing/) or ask a Space Admin to do so. A paid plan is required for all Dynamic Configuration actions except **List All** and **View**.
 
 ### Disabled Alert Template Still Appears on Nodes
 
