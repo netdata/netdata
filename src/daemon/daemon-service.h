@@ -12,7 +12,6 @@ typedef enum {
     SERVICE_REPLICATION           = (1 << 3),
     SERVICE_WEB_SERVER            = (1 << 4),
     SERVICE_ACLK                  = (1 << 5),
-    SERVICE_HEALTH                = (1 << 6),
     SERVICE_STREAMING             = (1 << 7),
     SERVICE_STREAMING_CONNECTOR   = (1 << 8),
     SERVICE_CONTEXT               = (1 << 9),

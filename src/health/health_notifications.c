@@ -2,9 +2,29 @@
 
 #include "health_internals.h"
 #include "health-alert-entry.h"
+#include "health_event_loop_uv.h"
 
 // the queue of executed alarm notifications that haven't been waited for yet
+// Protected by alarm_notifications_spinlock since multiple UV worker threads
+// can call enqueue/unlink concurrently via health_send_notification()
+static SPINLOCK alarm_notifications_spinlock = SPINLOCK_INITIALIZER;
 static ALARM_ENTRY *alarm_notifications_in_progress = NULL;
+// Slots reserved or in flight -- NOT the list length. A slot is reserved before the spawn
+// and released when the notification is reaped, so between those points this runs ahead of
+// alarm_notifications_in_progress. Guarded by alarm_notifications_spinlock.
+static size_t alarm_notifications_active = 0;
+
+// Upper bound on notification processes alive at once. A restart-time alert burst would
+// otherwise spawn one process per pending transition and exhaust memory or the process
+// table. When at the cap, a spawning worker reaps the oldest notification first, which
+// bounds the process population without a durable queue or any change to delivery order.
+#define HEALTH_MAX_CONCURRENT_NOTIFICATIONS 16
+
+// Serializes only the reap step of the cap gate below, so over-cap workers queue instead of
+// all piling onto the same entry. It is not what makes concurrent reaping safe -- that is the
+// popen_instance claim in health_alarm_wait_for_execution(). Command formatting, the
+// last-executed-event lookup and summary rendering stay parallel across health workers.
+static netdata_mutex_t health_notification_reap_mutex;
 
 // how often the notification wait loop wakes up to re-check shutdown and the deadline
 #define HEALTH_NOTIFICATION_WAIT_SLICE_MS 1000
@@ -21,7 +41,13 @@ struct health_raised_summary {
     } active_alerts;
 };
 
-void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
+void health_notifications_init(void) {
+    if (netdata_mutex_init(&health_notification_reap_mutex) != 0)
+        fatal("HEALTH: failed to initialize notification reap mutex");
+}
+
+// Wait for the child of an entry whose popen_instance the caller has taken (see health_alarm_wait_for_execution()).
+static void health_alarm_reap_claimed(ALARM_ENTRY *ae, POPEN_INSTANCE *pi) {
     // this has to ALWAYS remove the given alarm entry from the queue
 
     int code = 0;
@@ -33,14 +59,8 @@ void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
         goto cleanup;
     }
 
-    if(!ae->popen_instance) {
-        nd_log(NDLS_DAEMON, NDLP_ERR, "attempted to wait for the execution of alert that has not spawn a notification");
-        code = 128;
-        goto cleanup;
-    }
-
     // bound the wait so a hung notification process (seen on Windows, where msys children can
-    // wedge during startup) cannot block the single health thread - and with it all health
+    // wedge during startup) cannot block a health worker - and with it all health
     // evaluation. Each slice is always bounded; the overall wait is bounded only when a non-zero
     // timeout is configured. timeout == 0 means "wait forever" - the loop then breaks only on
     // child exit or shutdown. The deadline is monotonic, so a wall-clock jump cannot extend it.
@@ -48,7 +68,7 @@ void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
     usec_t deadline_ut = now_monotonic_usec() + (usec_t)timeout * USEC_PER_SEC;
 
     while(true) {
-        SPAWN_TIMEDWAIT_RESULT r = spawn_popen_timedwait(ae->popen_instance, HEALTH_NOTIFICATION_WAIT_SLICE_MS, &code);
+        SPAWN_TIMEDWAIT_RESULT r = spawn_popen_timedwait(pi, HEALTH_NOTIFICATION_WAIT_SLICE_MS, &code);
         if(r == SPAWN_TIMEDWAIT_EXITED)
             break;
 
@@ -56,19 +76,18 @@ void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
         // looped on (it would spin forever at timeout == 0), so always fall through to the kill.
         // re-check shutdown every slice, so a slow notification cannot block agent exit.
         bool deadline_reached = (timeout > 0 && now_monotonic_usec() >= deadline_ut);
-        if(r == SPAWN_TIMEDWAIT_ERROR || unlikely(!service_running(SERVICE_HEALTH)) || deadline_reached) {
+        if(r == SPAWN_TIMEDWAIT_ERROR || unlikely(health_should_stop()) || deadline_reached) {
             nd_log(NDLS_DAEMON, NDLP_ERR,
                    "HEALTH: alert notification '%s' (pid %d) %s - killing it",
-                   ae_name(ae), (int)spawn_popen_pid(ae->popen_instance),
+                   ae_name(ae), (int)spawn_popen_pid(pi),
                    (r == SPAWN_TIMEDWAIT_ERROR) ? "could not be waited for (status channel error)"
                                                 : "is still running past its execution timeout");
 
-            spawn_popen_kill(ae->popen_instance, 0);
+            spawn_popen_kill(pi, 0);
             code = 128;
             break;
         }
     }
-    ae->popen_instance = NULL;
 
 cleanup:
     if (in_process)
@@ -84,26 +103,126 @@ cleanup:
         atomic_flags_clear(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
 }
 
-void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up(void) {
-    ALARM_ENTRY *ae;
-    while (NULL != (ae = alarm_notifications_in_progress)) {
-        if(unlikely(!service_running(SERVICE_HEALTH)))
-            break;
+void health_alarm_wait_for_execution(ALARM_ENTRY *ae) {
+    // Claim the reap first. Three reapers can target the same entry: the per-host drain in
+    // health_alarm_log_send_notifications(), the shutdown drain, and the concurrency-cap gate --
+    // and the gate reaps across hosts, so it can pick an entry another host's worker is already
+    // draining. Ownership is decided by atomically taking popen_instance: the winner waits on the
+    // child, records the exit code and unlinks; losers return at once, possibly before the winner
+    // is done with ae. Without this, two reapers would wait on the same child and unlink the same
+    // entry twice. The caller MUST keep ae alive (it is pinned, or the caller owns it).
+    POPEN_INSTANCE *pi = __atomic_exchange_n(&ae->popen_instance, NULL, __ATOMIC_ACQ_REL);
+    if (pi)
+        health_alarm_reap_claimed(ae, pi);
+}
 
-        health_alarm_wait_for_execution(ae);
+// Claim the oldest notification in progress that nobody reaps yet. The claim is taken under the queue lock: a queued
+// entry has not been unlinked by its reaper, so EXEC_IN_PROGRESS is still set and nothing can free the entry, and
+// once claimed only the claimer can unlink it.
+static ALARM_ENTRY *health_alarm_claim_oldest_unsafe(POPEN_INSTANCE **pi) {
+    for (ALARM_ENTRY *ae = alarm_notifications_in_progress; ae; ae = ae->next_in_progress) {
+        *pi = __atomic_exchange_n(&ae->popen_instance, NULL, __ATOMIC_ACQ_REL);
+        if (*pi)
+            return ae;
+    }
+    return NULL;
+}
+
+// Called from the health event loop main thread at shutdown.
+void wait_for_all_notifications_to_finish_before_allowing_health_to_be_cleaned_up(void) {
+    while (true) {
+        POPEN_INSTANCE *pi = NULL;
+
+        spinlock_lock(&alarm_notifications_spinlock);
+        ALARM_ENTRY *ae = health_alarm_claim_oldest_unsafe(&pi);
+        bool empty = !alarm_notifications_in_progress;
+        spinlock_unlock(&alarm_notifications_spinlock);
+
+        if (ae)
+            health_alarm_reap_claimed(ae, pi);
+        else if (empty)
+            break;
+        else
+            sleep_usec(USEC_PER_MS); // a worker is reaping what is left
     }
 }
 
 void unlink_alarm_notify_in_progress(ALARM_ENTRY *ae)
 {
+    spinlock_lock(&alarm_notifications_spinlock);
     fatal_assert(ae->prev_in_progress || ae->next_in_progress);
     DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(alarm_notifications_in_progress, ae, prev_in_progress, next_in_progress);
+    if (alarm_notifications_active)
+        alarm_notifications_active--;
+    spinlock_unlock(&alarm_notifications_spinlock);
 }
 
 static inline void enqueue_alarm_notify_in_progress(ALARM_ENTRY *ae)
 {
+    spinlock_lock(&alarm_notifications_spinlock);
     fatal_assert(!ae->prev_in_progress && !ae->next_in_progress);
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(alarm_notifications_in_progress, ae, prev_in_progress, next_in_progress);
+    // no count change here: the slot was already reserved by health_notification_slot_acquire()
+    spinlock_unlock(&alarm_notifications_spinlock);
+}
+
+// Reserve one of HEALTH_MAX_CONCURRENT_NOTIFICATIONS slots, reaping the oldest in-flight
+// notification when the cap is already taken.
+//
+// The reservation is taken under the same lock that reports the count. Checking the count and
+// returning, then spawning later, would let every worker observe the same free slot and each
+// spawn -- overshooting the cap by up to one process per health worker.
+//
+// A reserved slot is released either by unlink_alarm_notify_in_progress() once the
+// notification is reaped, or by health_notification_slot_release() if the spawn never
+// happened.
+//
+// Safe to call while holding host->health_log.spinlock as a reader: the reap path takes
+// only health_notification_reap_mutex, alarm_notifications_spinlock and the spawn wait --
+// never the health-log lock -- so it cannot invert lock order against alert-log cleanup.
+static void health_notification_slot_acquire(void) {
+    while (true) {
+        spinlock_lock(&alarm_notifications_spinlock);
+        if (alarm_notifications_active < HEALTH_MAX_CONCURRENT_NOTIFICATIONS) {
+            alarm_notifications_active++;
+            spinlock_unlock(&alarm_notifications_spinlock);
+            return;
+        }
+        spinlock_unlock(&alarm_notifications_spinlock);
+
+        netdata_mutex_lock(&health_notification_reap_mutex);
+
+        // Re-read under the reap lock: another worker may have released a slot since the
+        // check above, in which case there is nothing for us to reap.
+        spinlock_lock(&alarm_notifications_spinlock);
+        POPEN_INSTANCE *pi = NULL;
+        ALARM_ENTRY *oldest = (alarm_notifications_active >= HEALTH_MAX_CONCURRENT_NOTIFICATIONS)
+                                  ? health_alarm_claim_oldest_unsafe(&pi)
+                                  : NULL;
+        spinlock_unlock(&alarm_notifications_spinlock);
+
+        // This waits for the child, unlinks the entry and releases its slot. Correctness against
+        // a concurrent reaper comes from the claim, not from this mutex; the mutex only makes
+        // over-cap workers reap one at a time.
+        if (oldest)
+            health_alarm_reap_claimed(oldest, pi);
+
+        netdata_mutex_unlock(&health_notification_reap_mutex);
+
+        if (!oldest) {
+            // A slot was released meanwhile, or every slot is taken but there is nothing to claim:
+            // the holders are between reserving and spawning, or are already being reaped by
+            // their own worker. Yield instead of spinning.
+            sleep_usec(USEC_PER_MS);
+        }
+    }
+}
+
+static void health_notification_slot_release(void) {
+    spinlock_lock(&alarm_notifications_spinlock);
+    if (alarm_notifications_active)
+        alarm_notifications_active--;
+    spinlock_unlock(&alarm_notifications_spinlock);
 }
 
 static bool prepare_command(BUFFER *wb,
@@ -381,10 +500,10 @@ static const char *health_raised_summary_my_expression_error(struct health_raise
     return "";
 }
 
-void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm) {
+void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_raised_summary *hrm, struct health_stmt_set *stmts) {
 
     // The entry is published in the health log and no health-log lock is held here: other threads set
-    // UPDATED (a newer transition) and SAVED (the metadata worker) on it concurrently, so every flag change
+    // UPDATED (a newer transition) and SAVED (the health event loop) on it concurrently, so every flag change
     // is atomic. The flags tested below are set when the entry is created and never change.
     uint32_t flags = atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
 
@@ -409,7 +528,7 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     // exception: alarms with HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION set
     RRDCALC_STATUS last_executed_status = -3;
     if(likely(!(flags & HEALTH_ENTRY_FLAG_NO_CLEAR_NOTIFICATION))) {
-        int ret = sql_health_get_last_executed_event(host, ae, &last_executed_status);
+        int ret = sql_health_get_last_executed_event(host, ae, &last_executed_status, stmts);
 
         if (likely(ret == 1)) {
             // we have executed this alarm notification in the past
@@ -508,15 +627,21 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
         __atomic_store_n(&ae->exec_run_timestamp, now_realtime_sec(), __ATOMIC_RELAXED);
         atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_RUN);
 
+        // reserve a slot first, so the number of notification processes alive at once stays
+        // bounded even when several workers reach this point together
+        health_notification_slot_acquire();
+
         ae->popen_instance = spawn_popen_run(command_to_run);
         if(ae->popen_instance) {
             atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS);
             enqueue_alarm_notify_in_progress(ae);
         }
-        else
+        else {
+            health_notification_slot_release();
             netdata_log_error("Failed to execute alarm notification");
+        }
 
-        health_alarm_log_save(host, ae, false);
+        health_alarm_log_save(host, ae, false, stmts);
     }
     else
         netdata_log_error("Failed to format command arguments");
@@ -528,11 +653,11 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
 
     return; //health_alarm_wait_for_execution
 done:
-    health_alarm_log_save(host, ae, false);
+    health_alarm_log_save(host, ae, false, stmts);
 }
 
 // The entries due for a notification, collected under the health-log lock and sent after it is released.
-// Only the health thread runs the notification pass, so one buffer is reused across passes.
+// Each health worker runs the notification pass of one host at a time, so one buffer per thread is reused.
 static __thread struct {
     ALARM_ENTRY **array;
     size_t size;
@@ -554,7 +679,7 @@ static __thread struct {
 // lock would also invert that lock order.
 //
 // So the due entries are collected under the read lock, and each is pinned with pending_save_count: retention cleanup
-// skips pinned entries, and freeing a pinned entry is deferred to the metadata worker until the count drops to zero.
+// skips pinned entries, and freeing a pinned entry is deferred to the health event loop until the count drops to zero.
 // The pin is taken while the lock still protects the pointer, and dropped after the entry's last use.
 //
 // An entry that a newer transition marks UPDATED is not collected, and that newer transition is notified instead.
@@ -599,12 +724,12 @@ bool health_alarm_log_notifications_collected(void) {
     return health_due_notifications.collected;
 }
 
-static void health_alarm_log_unpin_collected(RRDHOST *host, struct health_raised_summary *hrm) {
+static void health_alarm_log_unpin_collected(RRDHOST *host, struct health_raised_summary *hrm, struct health_stmt_set *stmts) {
     for(size_t i = 0; i < health_due_notifications.used; i++) {
         ALARM_ENTRY *ae = health_due_notifications.array[i];
 
         if(hrm)
-            health_send_notification(host, ae, hrm);
+            health_send_notification(host, ae, hrm, stmts);
 
         // release: this entry's last use above happens before whoever frees it sees the pin drop
         __atomic_sub_fetch(&ae->pending_save_count, 1, __ATOMIC_RELEASE);
@@ -617,16 +742,47 @@ static void health_alarm_log_unpin_collected(RRDHOST *host, struct health_raised
 // Drop the collected entries without sending them (shutdown, or the host stopped running health). They were not
 // marked PROCESSED, and the watermark is not advanced, so a later pass finds them again.
 void health_alarm_log_discard_notifications(void) {
-    health_alarm_log_unpin_collected(NULL, NULL);
+    health_alarm_log_unpin_collected(NULL, NULL, NULL);
 }
 
 // Send the collected entries, then free the log entries nothing needs any more.
-void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_summary *hrm) {
+void health_alarm_log_send_notifications(RRDHOST *host, struct health_raised_summary *hrm, struct health_stmt_set *stmts) {
     uint32_t first_waiting = health_due_notifications.first_waiting;
-    health_alarm_log_unpin_collected(host, hrm);
+    health_alarm_log_unpin_collected(host, hrm, stmts);
 
     // remember this for the next iteration
     host->health_last_processed_id = first_waiting;
+
+    // Drain this host's in-flight notifications before returning.
+    // Each worker reaps its own notifications so the event loop never has to
+    // barrier globally to protect health log cleanup from in-flight execs.
+    // Collect under read-lock to avoid holding it across spawn_popen_wait().
+    {
+        ALARM_ENTRY **waiters = NULL;
+        size_t waiter_count = 0, waiter_cap = 0;
+
+        rw_spinlock_read_lock(&host->health_log.spinlock);
+        for (ALARM_ENTRY *w = host->health_log.alarms; w; w = w->next) {
+            if (!atomic_flags_check(&w->flags, HEALTH_ENTRY_FLAG_EXEC_IN_PROGRESS))
+                continue;
+
+            if (waiter_count == waiter_cap) {
+                waiter_cap = waiter_cap ? waiter_cap * 2 : 16;
+                waiters = reallocz(waiters, waiter_cap * sizeof(*waiters));
+            }
+            // pinned: another worker at the notification cap can reap it, and then it could be freed
+            __atomic_add_fetch(&w->pending_save_count, 1, __ATOMIC_RELAXED);
+            waiters[waiter_count++] = w;
+        }
+        rw_spinlock_read_unlock(&host->health_log.spinlock);
+
+        for (size_t i = 0; i < waiter_count; i++) {
+            health_alarm_wait_for_execution(waiters[i]);
+            __atomic_sub_fetch(&waiters[i]->pending_save_count, 1, __ATOMIC_RELEASE);
+        }
+
+        freez(waiters);
+    }
 
     //delete those that are updated, no in progress execution, and is not repeating
     rw_spinlock_write_lock(&host->health_log.spinlock);

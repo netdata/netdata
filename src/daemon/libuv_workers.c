@@ -3,6 +3,9 @@
 #include <daemon/main.h>
 #include "libuv_workers.h"
 
+_Static_assert(UV_EVENT_MAX <= WORKER_UTILIZATION_MAX_JOB_TYPES,
+               "event_loop_job ids must fit in WORKER_UTILIZATION_MAX_JOB_TYPES");
+
 static void register_libuv_worker_jobs_internal(void) {
     signals_block_all_except_deadly();
 
@@ -67,9 +70,7 @@ void register_libuv_worker_job_names(void) {
     worker_register_job_name(UV_EVENT_METADATA_ML_LOAD, "metadata load ml models");
     worker_register_job_name(UV_EVENT_CTX_CLEANUP_SCHEDULE, "metadata ctx cleanup schedule");
     worker_register_job_name(UV_EVENT_CTX_CLEANUP, "metadata ctx cleanup");
-    worker_register_job_name(UV_EVENT_STORE_ALERT_TRANSITIONS, "metadata store alert transitions");
     worker_register_job_name(UV_EVENT_CHART_LABEL_CLEANUP, "metadata chart label cleanup");
-    worker_register_job_name(UV_EVENT_HEALTH_LOG_CLEANUP, "alert transitions cleanup");
     worker_register_job_name(UV_EVENT_UUID_DELETION, "metadata dimension deletion");
     worker_register_job_name(UV_EVENT_DIMENSION_CLEANUP, "metadata dimension cleanup");
     worker_register_job_name(UV_EVENT_CHART_CLEANUP, "metadata chart cleanup");
@@ -101,6 +102,18 @@ void register_libuv_worker_job_names(void) {
 
     // netdatacli
     worker_register_job_name(UV_EVENT_SCHEDULE_CMD, "schedule command");
+
+    // health (per-host alert processing on worker threads)
+    worker_register_job_name(UV_EVENT_HEALTH_HOST_LOCK, "health host lock");
+    worker_register_job_name(UV_EVENT_HEALTH_DB_QUERY, "health db lookup");
+    worker_register_job_name(UV_EVENT_HEALTH_CALC_EVAL, "health calc eval");
+    worker_register_job_name(UV_EVENT_HEALTH_WARNING_EVAL, "health warning eval");
+    worker_register_job_name(UV_EVENT_HEALTH_CRITICAL_EVAL, "health critical eval");
+    worker_register_job_name(UV_EVENT_HEALTH_ALARM_LOG_ENTRY, "health alert log entry");
+    worker_register_job_name(UV_EVENT_HEALTH_ALARM_LOG_PROCESS, "health alert log process");
+    worker_register_job_name(UV_EVENT_HEALTH_ALARM_LOG_QUEUE, "health alert log queue");
+    worker_register_job_name(UV_EVENT_HEALTH_DELAYED_INIT_RRDSET, "health rrdset init");
+    worker_register_job_name(UV_EVENT_HEALTH_CLEANUP, "health log cleanup");
 
     // maintenance
     worker_register_job_name(UV_EVENT_CLEANUP_OBSOLETE_CHARTS, "cleanup obsolete charts");

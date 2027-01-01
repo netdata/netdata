@@ -39,6 +39,16 @@ typedef struct health {
     uint64_t evloop_iteration;                      // the last health iteration that evaluated this host
     time_t alert_queue_next_due_s;                  // earliest time an alert_queue row of this host can be due
                                                     // (0 = not known yet, check; nd_time_t_max() = nothing queued)
+
+    // Per-host scheduling for parallel health processing
+    time_t next_run;                                // when this host should next be processed
+    bool processing;                                // true while health work is queued/running for this host
+
+    // Host registration with the health event loop. Set/cleared on the
+    // health loop thread by the ENABLE/DISABLE opcode handlers. Read by
+    // the main thread while building each tick's batch, so reads use
+    // acquire/release ordering.
+    bool evloop_registered;
 } HEALTH;
 
 #endif //NETDATA_HEALTH_ALERT_LOG_H

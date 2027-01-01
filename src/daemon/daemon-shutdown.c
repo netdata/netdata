@@ -6,6 +6,7 @@
 #include "daemon/daemon-shutdown-watcher.h"
 #include "static_threads.h"
 #include "common.h"
+#include "health/health_event_loop_uv.h"
 #include "web/api/queries/weights.h"
 
 #include <curl/curl.h>
@@ -227,15 +228,15 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     service_wait_exit(SERVICE_SYSTEM_INFO, 5 * USEC_PER_SEC);
     service_signal_exit(ABILITY_WEB_REQUESTS | SERVICE_ACLK | ABILITY_STREAMING_CONNECTIONS | SERVICE_SYSTEMD);
 
-    service_signal_exit(SERVICE_EXPORTERS | SERVICE_HEALTH | SERVICE_WEB_SERVER | SERVICE_HTTPD);
+    service_signal_exit(SERVICE_EXPORTERS | SERVICE_WEB_SERVER | SERVICE_HTTPD);
 
     watcher_step_complete(WATCHER_STEP_ID_DISABLE_MAINTENANCE_NEW_QUERIES_NEW_WEB_REQUESTS_NEW_STREAMING_CONNECTIONS);
 
     service_wait_exit(SERVICE_SYSTEMD, 5 * USEC_PER_SEC);
     watcher_step_complete(WATCHER_STEP_ID_STOP_MAINTENANCE_THREAD);
 
-    service_wait_exit(SERVICE_EXPORTERS | SERVICE_HEALTH | SERVICE_WEB_SERVER | SERVICE_HTTPD, 3 * USEC_PER_SEC);
-    watcher_step_complete(WATCHER_STEP_ID_STOP_EXPORTERS_HEALTH_AND_WEB_SERVERS_THREADS);
+    service_wait_exit(SERVICE_EXPORTERS | SERVICE_WEB_SERVER | SERVICE_HTTPD, 3 * USEC_PER_SEC);
+    watcher_step_complete(WATCHER_STEP_ID_STOP_EXPORTERS_AND_WEB_SERVERS_THREADS);
 
     // Drain websocket threads while data substrates are still alive. Websocket
     // message dispatch (e.g. MCP) is synchronous on the websocket thread; an
@@ -244,6 +245,10 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // MCP request that needs them never returns and the watchdog aborts.
     websocket_threads_join();
     watcher_step_complete(WATCHER_STEP_ID_STOP_WEBSOCKET_THREADS);
+
+    // Shutdown health event loop before streaming threads are cancelled
+    // to ensure health operations complete cleanly while data structures are still valid
+    bool health_stopped = health_event_loop_shutdown(); (void)health_stopped;
 
     stream_threads_cancel();
     service_wait_exit(SERVICE_COLLECTORS | SERVICE_STREAMING, 20 * USEC_PER_SEC);
@@ -396,21 +401,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
     // still be using it - and where we cannot establish that, say so and let the teardown
     // suppress itself rather than free memory out from under a running thread.
     //
-    // HEALTH is the thread that matters here. It caches prepared statements (the
-    // SQLITE_ACQUIRE_STATEMENT(is_health_thread, ...) sites in sqlite_health.c /
-    // sqlite_aclk_alert.c) and nothing above
-    // joins it: service_wait_exit() at the top of this function is bounded and proceeds
-    // regardless, and nd_thread_join_threads() only drains threads that have ALREADY exited.
-    // Ask the service registry directly - a thread leaves it from its per-thread cleanup,
-    // which runs after its own cleanup handlers, so "gone" means health finished finalizing
-    // its statements.
-    //
-    // Do NOT try to infer this from the service_wait_exit() call above: it was given a mask of
-    // four services and returns a single bool for all of them, so a slow HTTPD would look
-    // exactly like a live HEALTH and we would suppress teardown on every ordinary shutdown.
-    if (service_is_running(SERVICE_HEALTH))
-        sqlite_mark_teardown_unsafe(
-            "the health thread is still running and may be using its cached SQL statements");
+    // Health is covered by health_event_loop_shutdown() above: it joins the event loop thread
+    // and suppresses the teardown itself if a health worker outlived its shutdown wait.
 
     // An abnormal exit skipped the whole block above: metadata_sync_shutdown() and ml_fini()
     // never ran, so the metadata thread and its libuv workers were never asked to stop and are
@@ -475,8 +467,8 @@ static void netdata_cleanup_and_exit(EXIT_REASON reason, bool abnormal, bool exi
 #if defined(FSANITIZE_ADDRESS)
     // a worker still running would use what the teardown frees. Health waits for notifications
     // without the alert dictionary lock, and rrdhost_free_all() does not take the host pin health
-    // holds, so a health thread that has not exited yet can still be using a host.
-    if(!dbengine_drained || !weights_drained || !sysmem_sampler_stopped || service_is_running(SERVICE_HEALTH))
+    // holds, so a health worker that has not finished yet can still be using a host.
+    if(!dbengine_drained || !weights_drained || !sysmem_sampler_stopped || !health_stopped)
         fprintf(stderr, "\nWARNING: dbengine, weights, health or the system memory sampler may still be running, skipping the teardown.\n");
     else {
         fprintf(stderr, "\n");
