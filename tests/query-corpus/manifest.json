@@ -1431,6 +1431,10 @@
     "proves": "MCP weights preserve caller default and minimum limits and descending raw scores while reporting exact-boundary truncation truthfully"
   },
   {
+    "name": "W/mcp-baseline",
+    "proves": "MCP find_correlated_metrics compares the query window with the requested baseline_after and baseline_before, absolute or relative to the query window, or with the preceding window when they are omitted, and refuses an inverted baseline"
+  },
+  {
     "name": "CASE-040/inverted-tier-retention",
     "proves": "automatic selection preserves constant-valued history when a coarse tier is enabled after retained fine-tier history; forced-tier queries independently check storage"
   },

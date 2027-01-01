@@ -27,16 +27,26 @@ static MCP_RETURN_CODE execute_weights_request(
     
     // For correlation methods (KS2, VOLUME), parse baseline times
     if (method == WEIGHTS_METHOD_MC_KS2 || method == WEIGHTS_METHOD_MC_VOLUME) {
-        if (!mcp_params_parse_time_window(params, &baseline_after, &baseline_before, 
-                                           0, 0, true, mcpc->error)) {
+        // A relative baseline is relative to the query window, so the query window must be absolute first
+        rrdr_relative_window_to_absolute_query(&after, &before, NULL, false);
+
+        // If not specified, the baseline ends where the query window starts
+        baseline_before = mcp_params_parse_time(params, "baseline_before", 0);
+        if (rrdr_relative_window_value_is_relative(baseline_before))
+            baseline_before = after - ABS(baseline_before);
+
+        // If not specified, the baseline is 4x the query window
+        baseline_after = mcp_params_parse_time(params, "baseline_after", 0);
+        if (baseline_after == 0)
+            baseline_after = baseline_before - (before - after) * 4;
+        else if (rrdr_relative_window_value_is_relative(baseline_after))
+            baseline_after = baseline_before - ABS(baseline_after);
+
+        if (baseline_after >= baseline_before) {
+            buffer_sprintf(mcpc->error, "Invalid baseline: 'baseline_after' (%" PRId64 ") must be earlier than "
+                                        "'baseline_before' (%" PRId64 ").",
+                           (int64_t)baseline_after, (int64_t)baseline_before);
             return MCP_RC_BAD_REQUEST;
-        }
-        
-        // If baseline not specified, auto-calculate as 4x the query window before the query window
-        if (baseline_after == 0 && baseline_before == 0) {
-            time_t window = before - after;
-            baseline_before = after;
-            baseline_after = baseline_before - (window * 4);
         }
     }
     
