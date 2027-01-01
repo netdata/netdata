@@ -771,6 +771,10 @@
     "proves": "MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names"
   },
   {
+    "name": "CASE-023/mcp-invalid-time",
+    "proves": "MCP time parameters refuse a value that is not an RFC3339 datetime, a duration or a number of seconds, naming the parameter, instead of using its leading digits or the default"
+  },
+  {
     "name": "CASE-023/weights-invalid-options",
     "proves": "the public weights endpoint rejects a malformed expression instead of silently executing the default ==0 condition"
   },

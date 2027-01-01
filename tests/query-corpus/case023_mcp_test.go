@@ -585,6 +585,7 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 		"CASE-023/mcp-invalid-aggregation",
 		"CASE-023/mcp-aggregation-null-missing",
 		"CASE-023/mcp-aggregation-accepted-names",
+		"CASE-023/mcp-invalid-time",
 	} {
 		registerContract(t, contract)
 	}
@@ -1080,4 +1081,33 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("invalid-time", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-invalid-time")
+		id := 700
+		call := func(t *testing.T, parameter string, value any) map[string]any {
+			t.Helper()
+			id++
+			arguments := baseArguments(standardContext, "bool", fixture.T0, standard.LastT())
+			arguments[parameter] = value
+			return c023MCPCall(t, id, session(t).Session, arguments).Document
+		}
+		for _, parameter := range []string{"after", "before"} {
+			for _, value := range []any{"yesterday", "2027-01-01", "2026-13-45T00:00:00Z", "2027-01-01 10:00:00", 1.5, true, []any{}} {
+				errorObject, ok := call(t, parameter, value)["error"].(map[string]any)
+				if !ok {
+					t.Errorf("MCP accepted %s = %v", parameter, value)
+					continue
+				}
+				if message, _ := errorObject["message"].(string); !strings.Contains(message, "parameter '"+parameter+"'") {
+					t.Errorf("MCP %s = %v error = %q, want it to name the parameter", parameter, value, message)
+				}
+			}
+		}
+		for _, value := range []any{"now", "", "-60", "1h ago", strconv.FormatInt(standard.LastT(), 10), time.Unix(standard.LastT(), 0).UTC().Format(time.RFC3339)} {
+			if response := call(t, "before", value); response["error"] != nil {
+				t.Errorf("MCP refused before = %q: %v", value, response["error"])
+			}
+		}
+	})
 }

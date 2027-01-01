@@ -542,6 +542,72 @@ void mcp_params_validate_time_window(time_t *after, time_t *before, time_t now) 
     }
 }
 
+// Parse a time given as a string. Returns false when the string is not a time.
+static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
+    // Try to parse as RFC3339 first
+    char *endptr = NULL;
+    usec_t timestamp_ut = 0;
+    bool parsed_rfc3339 = rfc3339_parse_ut(val_str, &timestamp_ut, &endptr);
+
+    // Check if RFC3339 parsing was successful
+    // Note: We check endptr to see if the entire string was consumed
+    // We don't check timestamp_ut > 0 because dates before 1970 are valid
+    if (parsed_rfc3339 && endptr && (*endptr == '\0' || isspace((unsigned char)*endptr))) {
+        // Successfully parsed as RFC3339, convert to seconds
+        *t = (time_t)(timestamp_ut / USEC_PER_SEC);
+        return true;
+    }
+
+    // Check for special "now" keyword first
+    if (strcasecmp(val_str, "now") == 0) {
+        *t = 0;  // "now" means no offset from current time
+        return true;
+    }
+
+    // A '-' after the first character is a date without a time or a timezone, like "2027-01-01".
+    // duration_parse() would add its numbers up, as seconds.
+    const char *s = val_str;
+    while (isspace((unsigned char)*s)) s++;
+    if (*s && strchr(s + 1, '-'))
+        return false;
+
+    // Try duration parsing for human-readable durations
+    // This handles human-readable durations like:
+    // - "7d", "7 days", "2h", "30m"
+    // - "7 days ago", "2h ago" (negative)
+    // - Complex expressions: "1d12h", "2h30m ago"
+    // and integers:
+    // - Unix timestamps as strings: "1705318200"
+    // - Relative times as strings: "-3600", "-86400"
+    int64_t duration_seconds;
+    if (duration_parse(val_str, &duration_seconds, "s", "s")) {
+        *t = (time_t)duration_seconds;
+        return true;
+    }
+
+    return false;
+}
+
+// Refuse a value that mcp_params_parse_time() would replace with its default
+static bool mcp_params_check_time(struct json_object *params, const char *name, BUFFER *error) {
+    struct json_object *obj = NULL;
+    if (!params || !json_object_object_get_ex(params, name, &obj) || !obj || json_object_is_type(obj, json_type_int))
+        return true;
+
+    time_t t;
+    const char *val_str = json_object_is_type(obj, json_type_string) ? json_object_get_string(obj) : NULL;
+    if (val_str && (!*val_str || mcp_params_parse_time_string(val_str, &t)))
+        return true;
+
+    if (error) {
+        buffer_flush(error);
+        buffer_sprintf(error, "Invalid value for parameter '%s'. Use an RFC3339 datetime with a time and a timezone "
+                              "(e.g. \"2024-01-15T10:30:00Z\"), a Unix epoch timestamp in seconds, or a number of "
+                              "seconds relative to now (e.g. -3600).", name);
+    }
+    return false;
+}
+
 // Parse and validate time window parameters (after and before) together
 // This ensures consistent parsing and validation across all MCP tools
 bool mcp_params_parse_time_window(
@@ -561,6 +627,9 @@ bool mcp_params_parse_time_window(
         return false;
     }
     
+    if (!mcp_params_check_time(params, "after", error) || !mcp_params_check_time(params, "before", error))
+        return false;
+
     // Parse both time parameters
     *after = mcp_params_parse_time(params, "after", default_after);
     *before = mcp_params_parse_time(params, "before", default_before);
@@ -613,39 +682,8 @@ time_t mcp_params_parse_time(struct json_object *params, const char *name, time_
         if (!val_str || !*val_str)
             return default_value;
 
-        // Try to parse as RFC3339 first
-        char *endptr = NULL;
-        usec_t timestamp_ut = 0;
-        bool parsed_rfc3339 = rfc3339_parse_ut(val_str, &timestamp_ut, &endptr);
-
-        // Check if RFC3339 parsing was successful
-        // Note: We check endptr to see if the entire string was consumed
-        // We don't check timestamp_ut > 0 because dates before 1970 are valid
-        if (parsed_rfc3339 && endptr && (*endptr == '\0' || isspace((unsigned char)*endptr))) {
-            // Successfully parsed as RFC3339, convert to seconds
-            return (time_t)(timestamp_ut / USEC_PER_SEC);
-        }
-
-        // Check for special "now" keyword first
-        if (strcasecmp(val_str, "now") == 0) {
-            return 0;  // "now" means no offset from current time
-        }
-        
-        // Try duration parsing for human-readable durations
-        // This handles human-readable durations like:
-        // - "7d", "7 days", "2h", "30m"
-        // - "7 days ago", "2h ago" (negative)
-        // - Complex expressions: "1d12h", "2h30m ago"
-        int64_t duration_seconds;
-        if (duration_parse(val_str, &duration_seconds, "s", "s")) {
-            return (time_t)duration_seconds;
-        }
-        
-        // Duration parsing failed, fall back to parsing as integer
-        // This handles:
-        // - Unix timestamps as strings: "1705318200"
-        // - Relative times as strings: "-3600", "-86400"
-        return str2l(val_str);
+        time_t t;
+        return mcp_params_parse_time_string(val_str, &t) ? t : default_value;
     }
 
     return default_value;
