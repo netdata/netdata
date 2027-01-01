@@ -802,7 +802,8 @@ func TestAuthorityShutdownWaitsForItsEvents(t *testing.T) {
 				for _, event := range diagnostics.Snapshot() {
 					events = append(events, event.Name)
 				}
-				require.Equal(t, test.events, events)
+				// The cut and the worker log from two goroutines, so their events have no fixed order.
+				require.ElementsMatch(t, test.events, events)
 			})
 		})
 	}
