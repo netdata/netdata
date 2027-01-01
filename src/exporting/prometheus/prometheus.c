@@ -60,13 +60,25 @@ inline int can_send_rrdset(struct instance *instance, RRDSET *st, SIMPLE_PATTERN
     return 1;
 }
 
-static struct prometheus_server {
-    const char *server;
-    uint32_t hash;
+// A parent scraped once per child needs one entry per child, for each Prometheus server.
+#define PROMETHEUS_SERVERS_MAX 16384
+
+// The name comes from the request, so only its hash is kept: every entry has the same size.
+struct prometheus_server {
+    XXH128_hash_t name_hash;
     char machine_guid[GUID_LEN + 1];
     time_t last_access;
-    struct prometheus_server *next;
-} *prometheus_server_root = NULL;
+    struct prometheus_server *prev, *next;
+};
+
+// The most recently used entry is first. When the list is full, the last one is reused.
+struct prometheus_server_list {
+    struct prometheus_server *root;
+    size_t entries;
+    size_t max_entries;
+};
+
+static struct prometheus_server_list prometheus_servers = { .max_entries = PROMETHEUS_SERVERS_MAX };
 
 static struct prometheus_unit_alias {
     const char *newunit;
@@ -87,37 +99,70 @@ static struct prometheus_unit_alias {
     { NULL, 0, NULL },
 };
 
-static netdata_mutex_t prometheus_server_root_mutex;
+static netdata_mutex_t prometheus_servers_mutex;
 
 static void __attribute__((constructor)) init_prometheus(void) {
-    netdata_mutex_init(&prometheus_server_root_mutex);
+    netdata_mutex_init(&prometheus_servers_mutex);
 
     for(size_t i = 0; prometheus_unit_aliases[i].newunit; i++)
         prometheus_unit_aliases[i].hash = simple_hash(prometheus_unit_aliases[i].newunit);
 }
 
 static void __attribute__((destructor)) destroy_mutex(void) {
-    netdata_mutex_destroy(&prometheus_server_root_mutex);
+    netdata_mutex_destroy(&prometheus_servers_mutex);
 }
+
+static void prometheus_server_list_clean(struct prometheus_server_list *list) {
+    while(list->root) {
+        struct prometheus_server *ps = list->root;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
+        freez(ps);
+    }
+    list->entries = 0;
+}
+
 /**
  * Clean server root local structure
  */
 void prometheus_clean_server_root()
 {
-    netdata_mutex_lock(&prometheus_server_root_mutex);
-    if (prometheus_server_root) {
-        struct prometheus_server *ps;
-        for (ps = prometheus_server_root; ps; ) {
-            struct prometheus_server *current = ps;
-            ps = ps->next;
-            if(current->server)
-                freez((void *)current->server);
+    netdata_mutex_lock(&prometheus_servers_mutex);
+    prometheus_server_list_clean(&prometheus_servers);
+    netdata_mutex_unlock(&prometheus_servers_mutex);
+}
 
-            freez(current);
-        }
-        prometheus_server_root = NULL;
+// Returns the previous access time of the server for this host, or 0 when it is not in the list.
+static time_t prometheus_server_list_access(
+    struct prometheus_server_list *list, XXH128_hash_t name_hash, const char *machine_guid, time_t now)
+{
+    struct prometheus_server *ps;
+    for (ps = list->root; ps; ps = ps->next) {
+        if (XXH128_isEqual(name_hash, ps->name_hash) && !strcmp(machine_guid, ps->machine_guid))
+            break;
     }
-    netdata_mutex_unlock(&prometheus_server_root_mutex);
+
+    time_t last = 0;
+    if (ps) {
+        last = ps->last_access;
+        DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
+    }
+    else {
+        if (list->entries < list->max_entries) {
+            ps = callocz(1, sizeof(*ps));
+            list->entries++;
+        }
+        else {
+            ps = list->root->prev; // the last entry
+            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(list->root, ps, prev, next);
+        }
+
+        ps->name_hash = name_hash;
+        strncpyz(ps->machine_guid, machine_guid, sizeof(ps->machine_guid) - 1);
+    }
+
+    ps->last_access = now;
+    DOUBLE_LINKED_LIST_PREPEND_ITEM_UNSAFE(list->root, ps, prev, next);
+    return last;
 }
 
 /**
@@ -133,32 +178,65 @@ static inline time_t prometheus_server_last_access(const char *server, RRDHOST *
 #ifdef UNIT_TESTING
     return 0;
 #endif
-    uint32_t hash = simple_hash(server);
+    XXH128_hash_t name_hash = XXH3_128bits(server, strlen(server));
 
-    netdata_mutex_lock(&prometheus_server_root_mutex);
+    netdata_mutex_lock(&prometheus_servers_mutex);
+    time_t last = prometheus_server_list_access(&prometheus_servers, name_hash, host->machine_guid, now);
+    netdata_mutex_unlock(&prometheus_servers_mutex);
 
-    struct prometheus_server *ps;
-    for (ps = prometheus_server_root; ps; ps = ps->next) {
-        if (hash == ps->hash &&
-            !strcmp(server, ps->server) &&
-            !strcmp(host->machine_guid, ps->machine_guid)) {
-            time_t last = ps->last_access;
-            ps->last_access = now;
-            netdata_mutex_unlock(&prometheus_server_root_mutex);
-            return last;
+    return last;
+}
+
+int prometheus_server_list_unittest(void) {
+    static const char host1[] = "11111111-1111-1111-1111-111111111111";
+    static const char host2[] = "22222222-2222-2222-2222-222222222222";
+
+    // long names that differ only in their last character
+    char a[4096], b[4096];
+    memset(a, 'x', sizeof(a));
+    memset(b, 'x', sizeof(b));
+    b[sizeof(b) - 1] = 'y';
+    XXH128_hash_t hash_a = XXH3_128bits(a, sizeof(a)), hash_b = XXH3_128bits(b, sizeof(b));
+
+    const struct {
+        const char *description;
+        XXH128_hash_t name_hash;
+        const char *machine_guid;
+        time_t now;
+        time_t expected;
+        size_t expected_entries;
+    } steps[] = {
+        { "first server",                             hash_a, host1, 10,  0, 1 },
+        { "second server",                            hash_b, host1, 20,  0, 2 },
+        { "first server again",                       hash_a, host1, 30, 10, 2 },
+        { "first server, other host, evicts second",  hash_a, host2, 40,  0, 2 },
+        { "first server was kept",                    hash_a, host1, 50, 30, 2 },
+        { "second server was evicted",                hash_b, host1, 60,  0, 2 },
+        { "first server was kept again",              hash_a, host1, 70, 50, 2 },
+        { "first server, other host was evicted",     hash_a, host2, 80,  0, 2 },
+    };
+
+    struct prometheus_server_list list = { .max_entries = 2 };
+    int errors = 0;
+
+    for (size_t i = 0; i < _countof(steps); i++) {
+        time_t last = prometheus_server_list_access(&list, steps[i].name_hash, steps[i].machine_guid, steps[i].now);
+        if (last != steps[i].expected || list.entries != steps[i].expected_entries) {
+            fprintf(stderr, "prometheus server list: %s: got %lld with %zu entries, expected %lld with %zu\n",
+                    steps[i].description, (long long)last, list.entries,
+                    (long long)steps[i].expected, steps[i].expected_entries);
+            errors++;
         }
     }
 
-    ps = callocz(1, sizeof(struct prometheus_server));
-    ps->server = strdupz(server);
-    ps->hash = hash;
-    strncpyz(ps->machine_guid, host->machine_guid, sizeof(ps->machine_guid) - 1);
-    ps->last_access = now;
-    ps->next = prometheus_server_root;
-    prometheus_server_root = ps;
+    prometheus_server_list_clean(&list);
+    if (list.root || list.entries) {
+        fprintf(stderr, "prometheus server list: not empty after the cleanup\n");
+        errors++;
+    }
 
-    netdata_mutex_unlock(&prometheus_server_root_mutex);
-    return 0;
+    fprintf(stderr, "prometheus server list: %s\n", errors ? "FAILED" : "OK");
+    return errors;
 }
 
 /**

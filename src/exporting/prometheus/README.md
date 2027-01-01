@@ -264,6 +264,8 @@ Or append `&prefix=netdata` to the URL.
 
 When using `average` or `sum` sources, Netdata remembers each client's last access time to calculate values for the period since last access. This prevents data loss regardless of scrape frequency.
 
+Netdata remembers the 16384 most recently seen combinations of server and scraped node. A server that is no longer remembered is treated as new: its next scrape covers only the default update interval.
+
 Server identification:
 
 | Scenario                  | Method                          |
