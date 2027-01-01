@@ -50,6 +50,7 @@ const (
 	FieldRootHost         = "MSSQL_ROOT_HOST"
 	FieldRootLogin        = "MSSQL_ROOT_LOGIN"
 	FieldLongestWait      = "MSSQL_LONGEST_WAIT_MS"
+	FieldWaitedFor        = "MSSQL_WAITED_FOR"
 	FieldRequestStart     = "MSSQL_REQUEST_START"
 	FieldDuration         = "MSSQL_DURATION_MS"
 	FieldCPUTime          = "MSSQL_CPU_TIME_MS"
@@ -197,6 +198,9 @@ type Session struct {
 	GroupBlockedSessions int
 	// LongestWait is the longest wait in the tree. Only its top row has it.
 	LongestWait time.Duration
+	// WaitedFor has the wait categories of the sessions directly behind the blocker, joined with WaitedForSeparator. Only
+	// the top row of a tree has it, and no row that earlier versions stored.
+	WaitedFor string
 
 	// Duration is the time since the request started or, for an idle session, since its last request ended.
 	Duration time.Duration
@@ -209,6 +213,9 @@ type Session struct {
 	Query            string
 	QueryHash        string
 }
+
+// WaitedForSeparator is between the values of Session.WaitedFor.
+const WaitedForSeparator = ", "
 
 // BlockerID identifies the blocker of the tree that has the row at its top. All rows that wait for the blocker store
 // it, so Blocking History can link to them. Users see it in both Functions.
@@ -371,6 +378,7 @@ func (s *Session) encode(f *eventjournal.Fields) {
 	if s.Head != "" {
 		f.AddString(FieldHead, string(s.Head))
 		addDuration(f, FieldLongestWait, s.LongestWait)
+		addText(f, FieldWaitedFor, s.WaitedFor)
 		if s.Head != HeadSession {
 			f.AddInt(FieldGroupBlockedSessions, int64(s.GroupBlockedSessions))
 		}

@@ -193,6 +193,9 @@ modules:
             - The blocking and open transaction charts show the moment of each collection. A block that starts and ends
               between two collections is not seen, and a session that waits again starts from 0. The age of a transaction
               that was open during a clock change is off by the size of the change.
+            - `mssql.blocked_processes` and `mssql.longest_block_duration` count sessions that wait for a lock or a latch.
+              Queries that wait for a memory grant are in `mssql.memory_pending_grants`. The Functions show both as
+              blocked, so they can list more blocked sessions than the chart.
             - A session that waits by design, such as for an application lock (`sp_getapplock`) that another session keeps,
               counts as blocked. On such a server, raise the thresholds of the blocking alert or silence it.
             - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
@@ -238,18 +241,21 @@ modules:
             an hour. If a cleanup locks the history, the collector retries at the next collection.
 
             Functions run only when requested. `running-queries` is light: a few small reads of in-memory system views,
-            usually a few milliseconds in total, tens of milliseconds when hundreds of sessions run queries or hold
-            transactions, and a few hundred when hundreds of sessions wait for the same lock. The others are heavier:
-            `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history` aggregates
-            Query Store over the selected timeframe and searches the plans of the queries it returns, `query-plan`
-            aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of all queries with
-            multiple plans to the Agent, and `error-info` and `deadlock-info` read Extended Events files, which for the
-            built-in `system_health` session can hold about 1 GB. They do not use the metrics connection but
-            compete with your workload for SQL Server CPU and I/O. Lower `functions.top_queries.time_window_days`, or set
-            `functions.<name>.disabled: yes` for Functions you do not need.
+            usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold
+            transactions. Sessions that wait for the same lock cost more: about 50 ms with 200 of them, 300 ms with 500
+            and 1 second with 1000. It does not wait when SQL Server has no free memory for queries. The others are
+            heavier: `top-queries` aggregates Query Store runtime statistics or scans the plan cache, `query-history`
+            aggregates Query Store over the selected timeframe and searches the plans of the queries it returns,
+            `query-plan` aggregates everything that Query Store keeps, `plan-history` sends the runtime statistics of
+            all queries with multiple plans to the Agent, and `error-info` and `deadlock-info` read Extended Events
+            files, which for the built-in `system_health` session can hold about 1 GB. They do not use the metrics
+            connection but compete with your workload for SQL Server CPU and I/O. Lower
+            `functions.top_queries.time_window_days`, or set `functions.<name>.disabled: yes` for Functions you do not
+            need.
 
-            Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 25 ms with 200
-            sessions that wait for a lock, and 80 ms with 1000. The Functions `query-waits`,
+            Session history is off by default. When it is on, every sample takes SQL Server about 10 ms, 20 ms with 1000
+            open connections, 20 to 45 ms with 200 sessions that wait for a lock, and 70 ms with 1000 that wait. No sample
+            needs a memory grant, so recording goes on when queries wait for memory. The Functions `query-waits`,
             `blocking-history` and `session-history` read only the disk of the Agent. The disk space depends on how many sessions are active:
 
             | Active sessions, all day | Per day | 2 GB hold |
@@ -1001,7 +1007,9 @@ modules:
               main reason. Click on the row to see `Gaps`, with the single times and their reasons. The causes in both
               Functions are:
 
-              - The Agent or the job did not run, or the sample failed.
+              - The Agent or the job did not run.
+              - The sample failed, for example because SQL Server did not answer within 5 seconds: it had no memory or no
+                worker thread left. Earlier versions also lost samples when only queries waited for memory.
               - The time is before session history was turned on, or its history was deleted to stay within the limits.
               - The history could not be written, for example because the disk was full. The Netdata log has the reason.
                 Recording goes on by itself when there is free space.
@@ -1011,8 +1019,8 @@ modules:
                 file. Until the file can be read again, or you delete it, nothing is recorded, and old rows stay longer
                 than `functions.session_history.retention.max_duration`.
 
-              Blocking History can fill such a time with lock waits that SQL Server reported. There, `Note` and `Gaps` say
-              whether reports can be missing. These causes are only there:
+              Blocking History can fill such a time with lock waits that SQL Server reported. It does not report waits for
+              memory. There, `Note` and `Gaps` say whether reports can be missing. These causes are only there:
 
               - The Extended Events session does not exist, does not run, or started after that time.
               - The blocked process threshold is 0, so SQL Server writes no reports. That is the default.
@@ -2273,8 +2281,11 @@ modules:
               says so in the row, and for how long the transaction has been open.
             - Sessions that wait for the same lock form a queue. SQL Server can name a session that waits ahead in the queue
               as the blocker of the others, so look for the cause at the top of the tree.
-            - A session can wait for several others. `Blocked By` lists them all. It is nested under the first, and
+            - A session can wait for several others. `Blocked By` lists them. It is nested under the first, and
               `Blocked Sessions` counts it only there, so the others can show 0.
+            - A query that waits for memory is nested under the session whose queries hold the most memory in the same queue
+              of SQL Server. `Blocked By` lists up to five holders, the largest first, and tells how many more there are.
+              A query that waits for memory to compile has no blocker here: SQL Server does not tell who holds how much.
             - Sessions are nested in the default order only. Every other order is a flat list, where `Blocked By` still
               names the blockers.
             - The Function reads several system views in sequence. A blocker can disappear between reads. If it starts
@@ -2365,7 +2376,7 @@ modules:
               - name: Blocked By
                 type: string
                 unit: ""
-                description: "Every session that this one waits for. It is nested under the first. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction."
+                description: "Every session that this one waits for. It is nested under the first. For a query that waits for memory, the five sessions that hold the most, and how many more there are. When SQL Server cannot name the session, it tells why, such as an orphaned distributed transaction."
               - name: Wait Type
                 type: string
                 unit: ""
@@ -2448,7 +2459,7 @@ modules:
                 visibility: hidden
                 description: "Hash that queries with the same logic share. Top Queries and Query History show it too."
           performance: |
-            A few small reads of in-memory system views per request, on a connection of its own: usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold transactions. Idle connections add no rows or text lookups unless they block another session or hold a transaction. Limited by `functions.running_queries.timeout`.
+            A few small reads of in-memory system views per request, on a connection of its own: usually a few milliseconds in total, and tens of milliseconds when hundreds of sessions run queries or hold transactions. None of them needs a memory grant, so the Function also works when queries wait for memory. Idle connections add no rows or text lookups unless they block another session or hold a transaction. Limited by `functions.running_queries.timeout`.
           security: |
             Query text can hold literal values, such as personal data in conditions or inserted values, and each row names the login, application and client of a session. Restrict access to authorized people, or turn the Function off with `functions.running_queries.disabled`.
           prerequisites:
@@ -2585,7 +2596,7 @@ modules:
               - name: Main Blocker
                 type: string
                 unit: ""
-                description: "The root blocker that the sessions waited for the longest. Session numbers are reused."
+                description: "The root blocker that the sessions waited for the longest. For memory, the session that held the most, or the one that blocked it. Session numbers are reused."
               - name: Database
                 type: string
                 unit: ""
@@ -2734,7 +2745,13 @@ modules:
             `functions.session_history.enabled`.
 
             Each row is one session at the top of a blocking chain: it blocked others and waited for nobody itself. The row
-            has the application, host and login to contact, and what the session ran.
+            has the application, host and login to contact, and what the session ran. `Waited For` tells whether the others
+            waited for a lock, for memory or for a latch.
+
+            The blocker of a query that waits for memory is the session whose queries hold the most memory in the same queue
+            of SQL Server. Each wait counts once, also when several sessions hold memory. The other holders are under `Blocked By`
+            in Session History. When that session itself waits for a lock, the blocker is the one that holds the lock, and
+            `Waited For` shows `Lock`.
 
             To see which application, host or login blocked others most, select it in `View By`:
 
@@ -2764,7 +2781,9 @@ modules:
               whole wait.
             - `Seen In` tells how much the times rest on: a few samples can be far off, and many are close.
             - Only time within the selection counts. Where reports and samples overlap, it counts once.
-            - SQL Server reports can miss lock waits and underestimate their duration.
+            - SQL Server reports can miss lock waits and underestimate their duration. They have no waits for memory.
+            - Earlier versions of Netdata recorded only some of the waits for memory, with any of the holders as the blocker.
+              `Waited For` is empty for what they recorded.
             - Blocks that end between two samples are missing. With many short blocks, the rows add up to much less than all
               sessions waited. For the time that all sessions waited for locks, see [Query Waits](#query-waits), or use another
               `View By`.
@@ -2849,7 +2868,7 @@ modules:
               - name: Blocker
                 type: string
                 unit: ""
-                description: "The session that blocked others and waited for nobody. When the blocker is not a session, this tells what it is."
+                description: "The session that blocked others and waited for nobody. For queries that wait for memory, the session that holds the most, or the one that blocks it. When the blocker is not a session, this tells what it is."
               - name: Total Wait
                 type: duration
                 unit: "milliseconds"
@@ -2858,6 +2877,10 @@ modules:
                 type: integer
                 unit: ""
                 description: "Highest number of sessions that waited for the blocker at one time, directly or through another session. In the other views, for all blockers of the row together."
+              - name: Waited For
+                type: string
+                unit: ""
+                description: "What the sessions directly behind the blocker waited for, such as `Lock`, `Memory` or `Buffer Latch`, or several of them. Empty when only an earlier version of Netdata recorded them."
               - name: Application
                 type: string
                 unit: ""
@@ -3216,7 +3239,7 @@ modules:
                 type: string
                 unit: ""
                 visibility: hidden
-                description: "Field `MSSQL_BLOCKED_BY`: every session that this one waits for."
+                description: "Field `MSSQL_BLOCKED_BY`: what this session waits for. When several sessions hold the lock, usually only one of them. For memory, the five sessions that hold the most, and how many more there are."
               - name: Blocked Sessions
                 type: integer
                 unit: ""
@@ -3237,6 +3260,11 @@ modules:
                 unit: "milliseconds"
                 visibility: hidden
                 description: "Field `MSSQL_LONGEST_WAIT_MS`: for the first row of a blocking chain, the longest wait in it."
+              - name: Waited For
+                type: string
+                unit: ""
+                visibility: hidden
+                description: "Field `MSSQL_WAITED_FOR`: for the first row of a blocking chain, what the sessions directly behind the blocker waited for, such as `Lock` or `Lock, Memory`. Empty in rows stored by earlier versions."
               - name: Root Blocker
                 type: string
                 unit: ""

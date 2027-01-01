@@ -66,6 +66,16 @@ func linkBlockingTree(ctx context.Context, rows []*sessionRow) (blockingTree, er
 	return tree, ctx.Err()
 }
 
+// circle returns the rows that wait for each other, given the one at the top of their tree. linkBlockingTree removed its
+// parent, and the parents of the others lead back to it.
+func (t blockingTree) circle(top *sessionRow) map[*sessionRow]bool {
+	members := map[*sessionRow]bool{top: true}
+	for row := t.bySession[top.parentSessionID()].row; row != top; row = row.parent {
+		members[row] = true
+	}
+	return members
+}
+
 // Count each row once, as soon as its last child is counted. Move the smaller set
 // into the larger one so a long chain passes a single set up to its root.
 func countFromLeaf(ctx context.Context, node *blockingNode) error {

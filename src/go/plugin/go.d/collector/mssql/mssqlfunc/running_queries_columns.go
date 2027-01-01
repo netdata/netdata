@@ -127,8 +127,8 @@ var runningQueriesColumns = slices.Concat(shown(
 	),
 	textColumn(
 		"Blocked By",
-		"Every session that this one waits for. It is nested under the first. When SQL Server cannot name the "+
-			"session, this tells why.",
+		"Every session that this one waits for. It is nested under the first. For memory, the sessions that hold the "+
+			"most. When SQL Server cannot name the session, this tells why.",
 		(*sessionRow).blockedBy,
 	),
 	textColumn(

@@ -6,7 +6,6 @@ package mssqlfunc
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -102,26 +101,22 @@ OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 		assert.Equal(t, holder.spid(), got["parallel"].BlockedBy)
 
 		// The same query as a sample treats it when hundreds of sessions wait.
-		waits, err := sessionReader{
+		r := sessionReader{
 			db:     granted.db,
 			server: lab.info,
-		}.readParallelLockWaits(t.Context())
-		require.NoError(t, err)
-		rows, err := sessionReader{
-			db:     granted.db,
-			server: lab.info,
-		}.readSessionRows(t.Context(), waits, nil, false)
-		require.NoError(t, err)
-		tree, err := linkBlockingTree(t.Context(), rows)
-		require.NoError(t, err)
-		var heads []string
-		sampled, _ := newSampledSessions(rows, tree)
-		for _, s := range sampled {
-			if s.head != "" {
-				heads = append(heads, fmt.Sprintf("%s: %s, %s", s.row.session.application, s.head, s.row.wait.waitType))
-			}
 		}
-		assert.Equal(t, []string{"parallel: unknown session, LCK_M_S"}, heads)
+		read, err := r.readRequests(t.Context())
+		require.NoError(t, err)
+		read.parallel.lockWaits = maxLockWaitsToName + 1
+		waits, err := r.readLockWaits(t.Context(), read)
+		require.NoError(t, err)
+		blockers := waits[requestID{session: reader.id}]
+		require.NotEmpty(t, blockers)
+		for _, b := range blockers {
+			assert.Equal(t, unknownBlocker, b.sessionID)
+			assert.Equal(t, "LCK_M_S", b.wait.waitType)
+			assert.Positive(t, b.wait.time)
+		}
 	})
 
 	t.Run("a parallel query that uses the CPU", func(t *testing.T) {
@@ -150,35 +145,5 @@ OPTION (` + hint + ")")
 		require.Error(t, err)
 		reason, _ := ReadFailure(err)
 		assert.Equal(t, "the login has no permission", reason)
-	})
-
-	t.Run("the longest wait and its type come from one worker", func(t *testing.T) {
-		// Serve a mixed set of lock waits to the real query. Independent
-		// maxima would return LCK_M_X with the duration of LCK_M_S.
-		query := strings.NewReplacer(
-			"sys.dm_os_tasks", `(SELECT *, worker_address AS exec_context_id
-				FROM (VALUES (51, 0, 1), (51, 0, 2), (51, 1, 3), (52, 0, 4))
-				AS tasks(session_id, request_id, worker_address))`,
-			"sys.dm_os_workers", `(SELECT *, 'SUSPENDED' AS state
-				FROM (VALUES (1, 'LCK_M_X', 9500), (2, 'LCK_M_S', 6000), (3, 'LCK_M_S', 9000), (4, 'LCK_M_X', 8500))
-				AS workers(worker_address, last_wait_type, wait_started_ms_ticks))`,
-			"sys.dm_exec_requests", `(SELECT *, GETDATE() AS start_time, 0x01 AS connection_id, 0x02 AS task_address
-				FROM (VALUES (51, 0), (51, 1), (52, 0)) AS requests(session_id, request_id))`,
-			"sys.dm_os_sys_info", "(SELECT 10000 AS ms_ticks)",
-		).Replace(queryParallelLockWaits)
-		rows, err := granted.db.QueryContext(t.Context(), query)
-		require.NoError(t, err)
-		defer rows.Close()
-		var waits []string
-		for rows.Next() {
-			var session, request, waitMs int
-			var waitType string
-			var start time.Time
-			var connection, task []byte
-			require.NoError(t, rows.Scan(&session, &request, &waitType, &waitMs, &start, &connection, &task))
-			waits = append(waits, fmt.Sprintf("%d/%d %s %d", session, request, waitType, waitMs))
-		}
-		require.NoError(t, rows.Err())
-		assert.ElementsMatch(t, []string{"51/0 LCK_M_S 4000", "51/1 LCK_M_S 1000", "52/0 LCK_M_X 1500"}, waits)
 	})
 }

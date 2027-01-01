@@ -5,6 +5,7 @@ package mssqlfunc
 import (
 	"cmp"
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"slices"
 	"strings"
@@ -26,12 +27,14 @@ type blockerGroup struct {
 	blockedSessions int             // in the sample with the most
 	blockingTime    time.Duration
 	longestWait     time.Duration
+	waitedFor       waitCategories
 	samples         int
 
 	blockers blockerLines
 	queries  tally[string] // of blockers that are sessions
-	// idleQueries has the keys of queries that an idle blocker ran last. It can have some that queries dropped.
-	idleQueries map[string]bool
+	// idleQueries has every query that an idle blocker ran last, also those that are not in queries any more, because
+	// they can come back. Hashes are enough, and much smaller than the texts.
+	idleQueries map[uint64]bool
 	older       bool // has rows without FieldRootBlocker
 
 	lastSample        string // ID of the one added last
@@ -63,6 +66,8 @@ func (b *blockerGroups) add(row *sessionhistory.StoredSession, selected time.Dur
 			last:     row.Time,
 			byBar:    make([]time.Duration, b.bars.count),
 			blockers: make(blockerLines),
+
+			waitedFor: make(waitCategories),
 		}
 		b.groups[id] = group
 	}
@@ -87,31 +92,24 @@ func (g *blockerGroup) add(row *sessionhistory.StoredSession, selected time.Dura
 		g.byBar[part.bar] += time.Duration(blocked) * part.time
 	}
 	g.longestWait = max(g.longestWait, row.LongestWait)
+	g.waitedFor.addStored(row.WaitedFor)
 	g.first, g.last = earlier(g.first, row.Time), later(g.last, row.Time)
 	g.older = g.older || row.RootBlocker == ""
 	g.blockers.add(row, selected)
 	if row.Head == sessionhistory.HeadSession && row.Query != "" {
 		g.queries.add(row.Query, time.Duration(blocked)*selected, g.samples, mainValueLimit, strings.Compare)
 		if row.Session.Idle() {
-			g.addIdleQuery(row.Query)
+			if g.idleQueries == nil {
+				g.idleQueries = make(map[uint64]bool)
+			}
+			g.idleQueries[hashQuery(row.Query)] = true
 		}
 	}
 }
 
-// addIdleQuery takes a query that was just added to queries. To stay within the same limit, it forgets those that are no
-// longer there and so cannot be the main one.
-func (g *blockerGroup) addIdleQuery(query string) {
-	if !g.idleQueries[query] && len(g.idleQueries) == mainValueLimit {
-		maps.DeleteFunc(g.idleQueries, func(known string, _ bool) bool {
-			_, ok := g.queries.times[known]
-			return !ok
-		})
-	}
-	if g.idleQueries == nil {
-		g.idleQueries = make(map[string]bool)
-	}
-	g.idleQueries[query] = true
-}
+var querySeed = maphash.MakeSeed()
+
+func hashQuery(query string) uint64 { return maphash.String(querySeed, query) }
 
 // mainQuery returns the query of the blockers that caused the most waiting, if it is known.
 func (g *blockerGroup) mainQuery() string {
@@ -125,7 +123,7 @@ func (g *blockerGroup) mainQuery() string {
 // shows. The timeframe ends at end.
 func (g *blockerGroup) note(end time.Time, mainQuery string) string {
 	var notes []string
-	if g.idleQueries[mainQuery] {
+	if g.idleQueries[hashQuery(mainQuery)] {
 		notes = append(notes, "For idle blockers, Main Query is the last one that they ran, which may not be the one "+
 			"that took the locks")
 	}
@@ -458,6 +456,7 @@ func blockerGroupColumns(view *blockersView) []valueColumn[*blockerGroupRow] {
 			countColumnMeta("Most Blocked", "Highest number of sessions that waited for these blockers at one time"),
 			group(func(g *blockerGroup) any { return g.blockedSessions }),
 		),
+		column(waitedForColumnMeta(), group(func(g *blockerGroup) any { return optional(g.waitedFor.String()) })),
 		column(
 			durationColumnMeta(
 				"Longest Wait",

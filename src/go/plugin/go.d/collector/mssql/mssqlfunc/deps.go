@@ -22,23 +22,18 @@ type Queryer interface {
 
 // forEachRow runs a statement and calls scan for each row of its result.
 func forEachRow(ctx context.Context, db Queryer, scan func(*sql.Rows) error, statement string, args ...any) error {
-	rows, err := db.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	return forEachResult(ctx, db, []func(*sql.Rows) error{scan}, statement, args...)
 }
 
 // forEachResult runs a batch and calls the function of each result for its rows. The batch can leave out the last ones.
-func forEachResult(ctx context.Context, db Queryer, statement string, scans ...func(*sql.Rows) error) error {
-	rows, err := db.QueryContext(ctx, statement)
+func forEachResult(
+	ctx context.Context,
+	db Queryer,
+	scans []func(*sql.Rows) error,
+	statement string,
+	args ...any,
+) error {
+	rows, err := db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return err
 	}

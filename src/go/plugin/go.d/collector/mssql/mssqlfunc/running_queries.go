@@ -72,8 +72,9 @@ func (f *funcRunningQueries) Handle(
 	err := r.deps.WithSession(queryCtx, func(db Queryer, server ServerInfo) {
 		var readErr error
 		rows, readErr = f.readRows(queryCtx, sessionReader{
-			db:     db,
-			server: server,
+			db:           db,
+			server:       server,
+			everyBlocker: true,
 		}, sortCol)
 		if readErr != nil {
 			failure = f.errorResponse(queryCtx, timeout, db, server, readErr)
@@ -93,7 +94,7 @@ func (f *funcRunningQueries) readRows(
 	reader sessionReader,
 	sortCol runningQueriesColumn,
 ) ([]*sessionRow, error) {
-	rows, err := reader.readSessions(ctx)
+	rows, err := reader.readSessions(ctx, true)
 	if err != nil {
 		return nil, err
 	}

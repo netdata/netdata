@@ -20,6 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const idleNotePattern = "^Idle, transaction open for .+\\. Query is its last one, " +
+	"which may not be the one that took the locks$"
+
 // Creates its own database and logins and drops them. Run with MSSQL_DSN of a sysadmin login and
 // go test -tags=integration -run TestIntegration_RunningQueries.
 func TestIntegration_RunningQueries(t *testing.T) {
@@ -62,11 +65,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				Query:        "UPDATE dbo.t SET v = 3 WHERE id = 2 OPTION (RECOMPILE)",
 			},
 		}, rows.blocking("root", "middle", "leaf"))
-		assert.Regexp(
-			t,
-			`^Idle, transaction open for .+\. Query is its last one, which may not be the one that took the locks$`,
-			rows.byApp["root"]["Note"],
-		)
+		assert.Regexp(t, idleNotePattern, rows.byApp["root"]["Note"])
 		assert.Nil(t, rows.byApp["middle"]["Note"])
 		assert.Nil(t, rows.byApp["leaf"]["Note"])
 
@@ -89,21 +88,38 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		assert.Less(t, rows.position("middle"), rows.position("leaf"))
 	})
 
-	t.Run("the waiter starts another request between reads", func(t *testing.T) {
+	t.Run("several sessions hold the lock", func(t *testing.T) {
+		readers := []*labSession{lab.open(t, "reader 1"), lab.open(t, "reader 2"), lab.open(t, "reader 3")}
+		for _, reader := range readers {
+			reader.exec("BEGIN TRAN; SELECT v FROM dbo.t WITH (HOLDLOCK) WHERE id = 1")
+		}
+		writer := lab.open(t, "writer")
+		writer.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		lab.waitBlocked(t, writer)
+
+		blockedBy := fmt.Sprint(lab.call(t, "").byApp["writer"]["Blocked By"])
+		assert.ElementsMatch(
+			t,
+			[]string{readers[0].spid(), readers[1].spid(), readers[2].spid()},
+			strings.Split(blockedBy, ", "),
+		)
+	})
+
+	t.Run("a parallel waiter starts another request between reads", func(t *testing.T) {
 		root, waiter := lab.open(t, "root"), lab.open(t, "waiter")
-		root.exec("BEGIN TRAN; UPDATE dbo.t SET v = 1 WHERE id = 1")
-		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
+		root.exec("BEGIN TRAN; UPDATE dbo.big SET v = 1 WHERE id = 150000")
+		waiter.start(`SELECT SUM(CAST(v AS bigint)) FROM dbo.big
+OPTION (MAXDOP 4, USE HINT('ENABLE_PARALLEL_PLAN_PREFERENCE'))`)
 		lab.waitBlocked(t, waiter)
 
-		rows := lab.callBefore(t, lab.info.sessionQueries().requests, func() {
+		rows := lab.callBefore(t, queryRequestKeys, func() {
 			root.exec("ROLLBACK")
 			lab.eventually(t, "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE session_id = @id AND status = 'sleeping'", waiter)
 			waiter.start("WAITFOR DELAY '00:01:00'")
 			lab.waitForDelay(t, waiter)
 		})
 		require.Contains(t, rows.byApp, "waiter")
-		assert.Equal(t, "WAITFOR", rows.byApp["waiter"]["Wait Type"])
-		assert.Nil(t, rows.byApp["waiter"]["Blocked By"])
+		assert.Nil(t, rows.byApp["waiter"]["Blocked By"], "the lock wait may be one of the later request")
 		assert.NotContains(t, rows.byApp, "root")
 	})
 
@@ -154,9 +170,14 @@ func TestIntegration_RunningQueries(t *testing.T) {
 		waiter.start("UPDATE dbo.t SET v = 2 WHERE id = 1")
 		lab.waitBlocked(t, waiter)
 		// Exercise the pre-2022 fixed-offset SQL even on a newer test server.
-		legacy := *lab
-		legacy.info = ServerInfo{MajorVersion: 15}
-		rows := legacy.call(t, "")
+		server := *lab.serverLab // a copy, so that the other tests keep the version of the server
+		server.info = ServerInfo{
+			MajorVersion: 15,
+		}
+		rows := (&sessionLab{
+			serverLab: &server,
+			database:  lab.database,
+		}).call(t, "")
 		for _, field := range []string{"Login Time", "Transaction Start", "Request Start"} {
 			require.IsType(t, int64(0), rows.byApp["waiter"][field], field)
 			assert.WithinDuration(t, lab.now(t), time.UnixMilli(rows.byApp["waiter"][field].(int64)), time.Minute, field)
@@ -422,7 +443,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 					delete(rows.byApp[app], changing)
 				}
 				if app == "holder" { // its note has the age of the transaction
-					assert.Regexp(t, "^Idle, transaction open for ", rows.byApp[app]["Note"])
+					assert.Regexp(t, idleNotePattern, rows.byApp[app]["Note"])
 					delete(rows.byApp[app], "Note")
 				}
 			}
@@ -515,8 +536,6 @@ func (f *sessionClockFixture) QueryContext(ctx context.Context, query string, ar
 		"CURRENT_TIMEZONE_ID()", "N'Eastern Standard Time'",
 		"r.start_time", local,
 		"s.login_time", local,
-		"b.login_time", local,
-		", owner.login_time, MIN(", ", "+local+", MIN(",
 		"s.last_request_start_time", local,
 		"s.last_request_end_time", local,
 		"a.transaction_begin_time", local,

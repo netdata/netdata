@@ -103,9 +103,9 @@ func TestMSSQLFunctions_RunningQueriesDoesNotWaitForOtherFunctions(t *testing.T)
 
 	sessionsMock.ExpectQuery("SERVERPROPERTY").
 		WillReturnRows(sqlmock.NewRows([]string{"version", "engine_edition"}).AddRow("16.0.1", 3))
-	sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(sqlmock.NewRows(nil))
 	sessionsMock.ExpectQuery("dm_exec_requests").WillReturnRows(sqlmock.NewRows(nil))
 	sessionsMock.ExpectQuery("dm_tran_session_transactions").WillReturnRows(sqlmock.NewRows(nil))
+	sessionsMock.ExpectQuery("dm_exec_sessions").WillReturnRows(sqlmock.NewRows(nil))
 	response := callFunction(t.Context(), handler, "running-queries")
 	assert.Equal(t, 200, response.Status, response.Message)
 	assert.Zero(t, c.currentServerInfo(), "session properties belong only to this request")
@@ -166,17 +166,17 @@ func TestMSSQLFunctions_RunningQueriesUsesSessionServer(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{"version", "edition"}).AddRow(test.sessionVersion, test.edition))
 			}
 			expectProbe()
-			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnRows(sqlmock.NewRows(nil))
 			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_exec_requests").WillReturnRows(sqlmock.NewRows(nil))
 			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_tran_session_transactions").
 				WillReturnRows(sqlmock.NewRows(nil))
+			sessionsMock.ExpectQuery(test.zoneSQL + ".*dm_exec_sessions").WillReturnRows(sqlmock.NewRows(nil))
 			response := callFunction(t.Context(), handler, "running-queries")
 			require.Equal(t, 200, response.Status, response.Message)
 			require.Zero(t, sessions.Stats().InUse)
 			assert.Equal(t, snapshot, c.currentServerInfo())
 
 			expectProbe()
-			sessionsMock.ExpectQuery("dm_os_waiting_tasks").WillReturnError(errors.New("permission denied"))
+			sessionsMock.ExpectQuery("dm_os_tasks").WillReturnError(errors.New("permission denied"))
 			sessionsMock.ExpectQuery("HAS_PERMS_BY_NAME").WithArgs(test.permission).
 				WillReturnRows(sqlmock.NewRows([]string{"login", "granted"}).AddRow("monitoring", 0))
 			response = callFunction(t.Context(), handler, "running-queries")
