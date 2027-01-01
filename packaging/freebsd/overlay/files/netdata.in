@@ -1,0 +1,91 @@
+#!/bin/sh
+
+# PROVIDE: netdata
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+#
+# Add the following line to /etc/rc.conf to enable netdata:
+# netdata_enable (bool):	Set to "NO" by default.
+#				Set it to "YES" to enable netdata.
+# netdata_args (str):		Custom additional arguments to be passed
+#				to netdata (default empty).
+# netdata_conf (str):		Custom configuration file for netdata
+#				(default: %%ETCDIR%%/netdata.conf)
+# netdata_user (str):		Custom user to run netdata as
+#				(default: read from netdata_conf if
+#				 it is set there, or "netdata")
+# netdata_stop_maxwait (int):	Maximum time to wait for termination on stop
+#				before resorting to SIGKILL to stop netdata.
+#
+
+# Written 2017 - 2019 Mahdi Mokhtari (mmokhi@)
+# Written 2020 Matthias Andree (mandree@) with support by Dries Michiels
+
+. /etc/rc.subr
+
+name="netdata"
+rcvar=netdata_enable
+SED=/usr/bin/sed
+TR=/usr/bin/tr
+
+load_rc_config $name
+
+: ${netdata_enable="NO"}
+: ${netdata_conf="%%ETCDIR%%/${name}.conf"}
+: ${netdata_pid="%%NETDATA_PERST%%/${name}.pid"}
+: ${netdata_stop_maxwait=30}
+
+stop_cmd() {
+	local pids survivors status
+	rc_pid=$(check_pidfile "${netdata_pid}" "${procname}")
+	if [ -z "$rc_pid" ]; then
+		[ -n "$fc_fast" ] && return 0
+		_run_rc_notrunning
+		return 1
+	fi
+	# A zero pwait timeout disables the timer.
+	if ! [ "$netdata_stop_maxwait" -gt 0 ] 2>/dev/null ||
+	    ! [ "$netdata_stop_maxwait" -le 100000000 ] 2>/dev/null; then
+		warn "netdata_stop_maxwait must be between 1 and 100000000 seconds."
+		return 1
+	fi
+
+	echo "Stopping ${name}."
+	pids="$rc_pid $(pgrep -P "$rc_pid")"
+	kill -TERM $pids 2>/dev/null || :
+	# Use pwait's surviving set. An exited child's PID may have been
+	# reused by an unrelated process while we waited for the others.
+	status=0
+	survivors=$(pwait -p -t "$netdata_stop_maxwait" $pids 2>/dev/null) || status=$?
+	case "$status" in
+		0) return 0 ;;
+		124) ;;
+		*) warn "Cannot verify Netdata shutdown (pwait status $status)."; return 1 ;;
+	esac
+
+	[ -n "$survivors" ] || return 0
+	warn "Netdata did not stop within ${netdata_stop_maxwait}s. Sending SIGKILL to $survivors."
+	kill -KILL $survivors 2>/dev/null || :
+	if ! pwait -t 5 $survivors 2>/dev/null; then
+		warn "Cannot confirm Netdata shutdown after SIGKILL."
+		return 1
+	fi
+	return 0
+}
+
+stop_postcmd() {
+	rm -f "${netdata_pid}"
+}
+
+procname="%%PREFIX%%/sbin/${name}"
+command="/usr/sbin/daemon"
+command_args="-c -f \"${procname}\" -P \"${netdata_pid}\" -c \"${netdata_conf}\" ${netdata_args}"
+
+pidfile="${netdata_pid}"
+required_files="${netdata_conf}"
+
+stop_cmd=stop_cmd
+stop_postcmd=stop_postcmd	# netdata always leaves its pid file behind.
+
+run_rc_command "$1"

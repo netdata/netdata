@@ -1,0 +1,3 @@
+The Netdata Agent collects and visualizes system and application metrics.
+This package includes the FreeBSD collectors, Go and scripts.d plugins,
+anomaly detection and the local dashboard.

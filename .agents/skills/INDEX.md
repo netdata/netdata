@@ -87,8 +87,8 @@ Start with `collectors-authoring`.
   archive signing and promotion, platform qualification and SRE review handoff
 - `packaging-installers`: kickstart, source installer, updater, Docker deployment, the Windows MSI and shared service
   lifecycle; installation/update validation and routing for the Agent image's Docker base and builder inputs
-- `packaging-native-packages`: native DEB/RPM distro support, package-builder images, CPack component dependencies,
-  account creation, transaction ordering, and installed ownership
+- `packaging-native-packages`: FreeBSD ports and Poudriere, DEB/RPM distro support, package-builder images,
+  CPack component dependencies, account creation, transaction ordering and installed ownership
 - `packaging-static-installer`: building, testing, reviewing or troubleshooting the static self-extracting installer
   (`netdata-<arch>-latest.gz.run`) under `packaging/makeself/`, including the static builder image and build cache
 

@@ -1,0 +1,59 @@
+#!/bin/sh
+# Called before deletion or by the upgrade trigger. Only the trigger can start a daemon.
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:%%PREFIX%%/sbin:%%PREFIX%%/bin
+
+if [ -e "%%PREFIX%%/opnsense/service/templates/OPNsense/Netdata/+TARGETS" ]; then
+    echo "Netdata is managed by os-netdata. Check its service in OPNsense." >&2
+    exit 0
+fi
+
+if [ "${1:-}" != remove ]; then
+    # pkg 2.8.4 can dispatch per-package triggers even when they are disabled.
+    case "$(%%PREFIX%%/sbin/pkg-static config PKG_TRIGGERS_ENABLE)" in
+        no) exit 0 ;;
+        yes) ;;
+        *) echo "Cannot determine pkg trigger policy. Skipping Netdata restart." >&2; exit 1 ;;
+    esac
+fi
+
+# pkg performs its own rc actions after triggers when explicitly configured.
+case "$(%%PREFIX%%/sbin/pkg-static config HANDLE_RC_SCRIPTS)" in
+    yes) exit 0 ;;
+    no) ;;
+    *) echo "Cannot determine pkg rc policy. Skipping Netdata service action." >&2; exit 1 ;;
+esac
+
+# A manually started service may be disabled at boot and vice versa.
+status=0
+previous=$(service netdata onestatus) || status=$?
+if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 1 ] && [ "$previous" = "netdata is not running." ]; then
+        exit 0
+    fi
+    echo "Cannot determine Netdata service state. Check service netdata onestatus." >&2
+    exit "$status"
+fi
+if [ "${1:-}" = remove ]; then
+    echo "Stopping the running Netdata Agent before removal." >&2
+    exec service netdata onestop
+fi
+expected=$(%%PREFIX%%/sbin/netdata -v) || exit 1
+[ -n "$expected" ] || exit 1
+
+echo "Restarting the running Netdata Agent for $expected." >&2
+# rc.subr's restart can proceed to start even after a failed stop.
+service netdata onestop || exit 1
+service netdata onestart || exit 1
+attempt=0
+while [ "$attempt" -lt 30 ]; do
+    if current=$(service netdata onestatus) && [ "$current" != "$previous" ] &&
+        [ "$(timeout 2 %%PREFIX%%/sbin/netdatacli ping 2>/dev/null)" = pong ] &&
+        [ "$(timeout 2 %%PREFIX%%/sbin/netdatacli version 2>/dev/null)" = "$expected" ]; then
+        exit 0
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+done
+echo "Netdata did not report $expected after restart. Check the Agent logs before retrying service netdata onerestart." >&2
+exit 1
