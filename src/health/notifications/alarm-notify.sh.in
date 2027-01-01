@@ -692,10 +692,13 @@ filter_recipient_by_criticality() {
 # -----------------------------------------------------------------------------
 # check the configured targets
 
-# succeeds when at least one of the given recipient lists is not empty
+# succeeds when at least one of the given recipient lists names a recipient
 has_recipients() {
-  local IFS=
-  [ -n "${*}" ]
+  local r
+  for r in ${*//,/ }; do
+    [ "${r}" != "disabled" ] && return 0
+  done
+  return 1
 }
 
 # check email

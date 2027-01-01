@@ -10,19 +10,19 @@ trap 'rm -rf "${test_dir}"' EXIT HUP INT TERM
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 notifications_dir="${script_dir}/../src/health/notifications"
-notify="${test_dir}/alarm-notify.sh"
-sed -e "s|@[a-z]*_POST@|${test_dir}|g" "${notifications_dir}/alarm-notify.sh.in" > "${notify}"
+# It needs no build: the variables below replace the paths that the build fills in.
+notify="${notifications_dir}/alarm-notify.sh.in"
 
 # shellcheck disable=SC2016
-printf '#!/bin/sh\necho "$*" >> "%s"\nprintf 200\n' "${test_dir}/sent" > "${test_dir}/curl"
+printf '#!/bin/sh\necho "$*" >> "${NETDATA_CACHE_DIR}/sent"\nprintf 200\n' > "${test_dir}/curl"
 printf '#!/bin/sh\ncat > /dev/null\n' > "${test_dir}/systemd-cat-native"
-chmod +x "${notify}" "${test_dir}/curl" "${test_dir}/systemd-cat-native"
+chmod +x "${test_dir}/curl" "${test_dir}/systemd-cat-native"
 
+export PATH="${test_dir}:${PATH}"
 export NETDATA_USER_CONFIG_DIR="${test_dir}" NETDATA_STOCK_CONFIG_DIR="${notifications_dir}" NETDATA_CACHE_DIR="${test_dir}"
 
 write_config() {
-    printf '%s\n' "SEND_EMAIL=NO" "curl='${test_dir}/curl'" "custom_sender() { \${curl} \"\${1}\"; }" "$@" \
-        > "${test_dir}/health_alarm_notify.conf"
+    printf '%s\n' "SEND_EMAIL=NO" "curl=curl" "custom_sender() { curl \"\${1}\"; }" "$@" > "${test_dir}/health_alarm_notify.conf"
 }
 
 # usage: check <name> <status> <expected recipients> <config line>...
@@ -33,7 +33,7 @@ check() {
     write_config "$@"
     [ "${status}" = "CRITICAL" ] && old_status=WARNING
     : > "${test_dir}/sent"
-    "${notify}" dba host 1 1 1 1700000000 alert chart "${status}" "${old_status}" 1 0 src 0 0 "%" info 1 0 "" "" 0 0 "" "" \
+    bash "${notify}" dba host 1 1 1 1700000000 alert chart "${status}" "${old_status}" 1 0 src 0 0 "%" info 1 0 "" "" 0 0 "" "" \
         class "cmd=1=host" guid "" summary context component type > /dev/null 2>&1 || true
     sent=$(grep -oE 'to-[^ "&]*' "${test_dir}/sent" | sort | paste -sd ' ' -) || true
     [ "${sent}" = "${expected}" ] || {
@@ -56,8 +56,8 @@ for method in pd prowl custom; do
 done
 
 # a method without recipients is not reported as configured
-write_config "role_recipients_pd[dba]=''" "role_recipients_pd[webmaster]=''"
-if "${notify}" dump_methods | grep SEND_PD >&2; then
+write_config "role_recipients_pd[dba]=''" "role_recipients_pd[webmaster]='disabled'"
+if bash "${notify}" dump_methods | grep SEND_PD >&2; then
     printf 'PagerDuty is reported as configured without recipients\n' >&2
     exit 1
 fi
