@@ -129,6 +129,27 @@ eight nested starts per method. If nesting exceeds that limit, the oldest
 unmatched start is evicted. Calls in flight when tracing attaches, detaches
 or the kernel replaces a tracing trampoline can be missed.
 
+### When commits are slow but the disk looks healthy
+
+Check which device holds the database's write-ahead log (WAL). Compare write latency on that volume and
+its backing disk. A fast request after dispatch can still follow a long wait in an upper layer.
+
+- Compare I/O pressure and `io.max` limits across the database and other writers. For systemd services,
+  check `systemd.service.io_some_pressure_stall_time` if available. If the chart is missing and the
+  cgroups still exist, compare changes in the `some` total in each cgroup's `io.pressure` during the
+  slowdown. Low pressure alone does not rule out slow sync calls. A
+  [rise in pressure](validation-findings.md#retaining-io-pressure-for-systemd-services)
+  can come from another task in the same service, even on a different disk.
+- Check where [IOPing](../go.d/collector/ioping/README.md) runs. A write probe on the same filesystem can
+  run under a different cgroup limit.
+- Check database wait events and WAL timings for the incident. A one-second sample can miss a short wait.
+  A completed sync on the filesystem heatmap can belong to another application.
+- Check the database's synchronization method. A synchronous write can include the filesystem sync, so
+  adding the two durations can double count the same delay. The [VFS](#vfs-operations) job can count sync
+  completions by workload. Those counts do not measure their duration.
+
+See the [PostgreSQL commit experiments](validation-findings.md#slow-postgresql-commits-and-file-synchronization).
+
 ## Block request latency
 
 The `disk` job measures the time from the first driver dispatch until the whole
@@ -443,6 +464,24 @@ reports it and discards the incomplete scan. A host that persistently exceeds
 the app limit can have no app rates even when host collection is healthy.
 Use `scope_target` to query a named service across cgroup recreations. Its
 `cgroup_id` label distinguishes directory lifetimes within a boot.
+
+### When a service is active but work has stopped
+
+Check the unit journal for the main process's exit status and automatic restarts. A sampled unit state
+can miss a restart. If the main process stays up, compare the service's process charts with evidence
+of completed work, such as a queue's acknowledgement count or a supervisor log.
+
+- **Starts and exits rise together.** Short-lived helpers can be completing work or retrying the same
+  job. The exit count includes threads. Check the supervisor's result for each job.
+- **Task creation errors rise.** With `collect_pids` and `report_errors` enabled, check
+  `systemd.service.task_error`. To investigate a possible task limit, compare the `max` field in
+  `pids.events` before and after the failures and check the service and ancestor `pids.max` limits.
+  The [cgroup v2 PID controller](https://docs.kernel.org/6.12/admin-guide/cgroup-v2.html#pid) can
+  account for events in a subtree. The chart alone cannot identify the cause.
+- **The supervisor reports a missing program.** A child can start, fail to load the executable and
+  exit without a task creation error. Check the executable and search path in the service environment.
+
+See the [worker and restart experiments](validation-findings.md#short-lived-workers-and-service-restarts).
 
 ### Scope capture failures
 
