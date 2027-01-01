@@ -29,7 +29,7 @@ public final class Memory {
     /** The part of the agent in that. Measured: up to 155 MiB. */
     private static final long AGENT = 160L << 20;
     /**
-     * The host needs room for only this much of the heap. Without -Xmx, the maximum is a quarter of the host,
+     * The host needs room for only this much of the heap. By default, the maximum is a quarter of the host,
      * whatever the application needs, and the host has other programs, too. A limit is meant for the
      * application, so all of the heap must fit below it.
      */
@@ -115,7 +115,8 @@ public final class Memory {
     /** Returns the share of a higher limit that Java takes for the heap, or 0 when an option sets its maximum. */
     public static double heapShare(Iterable<String> options) {
         for (String option : options) {
-            if (option.startsWith("-Xmx") || option.startsWith("-XX:MaxHeapSize=") || option.startsWith("-XX:MaxRAM=")) {
+            if (option.startsWith("-Xmx") || option.startsWith("-mx")
+                    || option.startsWith("-XX:MaxHeapSize=") || option.startsWith("-XX:MaxRAM=")) {
                 return 0;
             }
         }

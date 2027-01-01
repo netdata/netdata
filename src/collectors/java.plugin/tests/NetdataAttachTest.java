@@ -189,6 +189,7 @@ public final class NetdataAttachTest {
         require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAMPercentage=12.5"), 4096 * mib) == 512 * mib);
         require(NetdataAttach.maximumHeap(List.of("-Xms512m"), 4096 * mib) == 1024 * mib);
         require(NetdataAttach.maximumHeap(List.of("-Xms2g"), 4096 * mib) == 2048 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-Xms384m", "-ms512m"), 1024 * mib) == 512 * mib);
         require(NetdataAttach.maximumHeap(List.of("-XX:InitialHeapSize=2g"), 4096 * mib) == 2048 * mib);
         // What Java 21 chooses with these options.
         require(NetdataAttach.maximumHeap(List.of("-XX:MaxRAMFraction=2"), 4096 * mib) == 2048 * mib);
@@ -204,6 +205,8 @@ public final class NetdataAttachTest {
                 == 64 * mib);
         require(NetdataAttach.maximumHeap(List.of("-Xmx64m", "-XX:MaxHeapSize=65536k"), 0) == 64 * mib);
         require(NetdataAttach.maximumHeap(List.of("-Xmx67108864"), 0) == 64 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-Xmx256m", "-mx64m"), 1024 * mib) == 64 * mib);
+        require(NetdataAttach.maximumHeap(List.of("-mx64m", "-Xmx256m"), 1024 * mib) == 256 * mib);
 
         String smaps = """
                 e0000000-e8000000 rw-p 00000000 00:00 0

@@ -517,6 +517,7 @@ public final class LauncherTest {
         require(Memory.heapShare(List.of("-Dx=y")) == 0.25);
         require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=50", "-XX:MaxRAMPercentage=75.0")) == 0.75);
         require(Memory.heapShare(List.of("-XX:MaxRAMPercentage=75.0", "-Xmx1g")) == 0);
+        require(Memory.heapShare(List.of("-mx1g")) == 0);
         require(Memory.heapShare(List.of("-XX:MaxHeapSize=1g")) == 0);
         require(Memory.heapShare(List.of("-XX:MaxRAM=1g", "-XX:MaxRAMPercentage=50")) == 0);
         require(Memory.heapShare(List.of("-XX:MaxRAMFraction=2")) == 0.5);

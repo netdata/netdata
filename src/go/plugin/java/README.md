@@ -235,7 +235,7 @@ least 160 MiB for the agent. This is more than the launcher asks for only when t
 
 - The limits are `memory.max` and `memory.high` of all enclosing groups. A group without them doesn't count. Inactive
   file pages count as free, because the kernel reclaims them. The tables of the garbage collector add 1/32 to the heap.
-- The host needs the same amount of available memory, but at most 256 MiB of the heap count there. Without `-Xmx`, Java
+- The host needs the same amount of available memory, but at most 256 MiB of the heap count there. By default, Java
   takes a quarter of the memory as the maximum, whatever the application needs. Few hosts have that much left, and
   their applications run nevertheless. A limit, however, is meant for this application.
 - The table tells how much memory is missing, or which value cannot be read. The number is enough for each limit that

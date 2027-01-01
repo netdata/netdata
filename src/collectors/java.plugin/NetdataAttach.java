@@ -205,11 +205,11 @@ public final class NetdataAttach {
 
     /** Returns the maximum heap that Java chooses with these options and this much memory. */
     static long maximumHeap(List<String> options, long memory) {
-        String maximum = lastValue(options, "-Xmx", "-XX:MaxHeapSize=");
+        String maximum = lastValue(options, "-Xmx", "-mx", "-XX:MaxHeapSize=");
         if (maximum != null) return bytes(maximum);
         String assumed = lastValue(options, "-XX:MaxRAM=");
         long share = (long) ((assumed == null ? memory : bytes(assumed)) * Memory.defaultHeapShare(options));
-        String initial = lastValue(options, "-Xms", "-XX:InitialHeapSize=");
+        String initial = lastValue(options, "-Xms", "-ms", "-XX:InitialHeapSize=");
         return Math.max(Math.max(share, SMALLEST_DEFAULT_HEAP), initial == null ? 0 : bytes(initial));
     }
 
