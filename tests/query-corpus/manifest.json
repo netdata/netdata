@@ -1432,7 +1432,7 @@
   },
   {
     "name": "W/mcp-baseline",
-    "proves": "MCP find_correlated_metrics compares the query window with a baseline that ends at the requested baseline_before and is as long as the requested one, after the engine resizes it to a power-of-two multiple of the query window, whether the times are absolute or relative to the query window, or with the preceding window when they are omitted",
+    "proves": "MCP find_correlated_metrics compares the query window with a baseline that ends at the requested baseline_before and has the requested length resized by the engine to a power-of-two multiple of the query window, whether the times are absolute or relative to the query window, or with the preceding window when they are omitted",
     "fixed_by": "#26010"
   },
   {
