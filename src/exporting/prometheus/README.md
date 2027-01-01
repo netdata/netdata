@@ -78,7 +78,7 @@ Sends metrics as they appear on the dashboard. All metrics become gauges in thei
 
 **Format:** `CONTEXT_UNITS_average{chart="CHART",family="FAMILY",dimension="DIMENSION"}`
 
-Netdata tracks each Prometheus server's last access time to calculate averages for the time-frame between queries, regardless of scrape frequency. By default, Netdata identifies servers by client IP. For multiple servers using the same IP, append `server=NAME` to the URL for unique identification.
+Netdata remembers the last access time of Prometheus servers, up to [a limit](#accuracy-of-average-and-sum-data-sources). For the servers it remembers, averages cover the time-frame between queries, regardless of scrape frequency. By default, Netdata identifies servers by client IP. For multiple servers using the same IP, append `server=NAME` to the URL for unique identification.
 
 #### 3. Sum (Volume)
 
@@ -262,7 +262,7 @@ Or append `&prefix=netdata` to the URL.
 
 ### Accuracy of Average and Sum Data Sources
 
-When using `average` or `sum` sources, Netdata remembers each client's last access time to calculate values for the period since last access, regardless of scrape frequency.
+When using `average` or `sum` sources, Netdata remembers the last access time of Prometheus servers. For the servers it remembers, values cover the period since last access, regardless of scrape frequency.
 
 Netdata remembers up to 16384 combinations of server and scraped node. When this limit is reached, a new combination replaces the one that has been idle the longest, if it has been idle for at least 10 minutes. Each scrape of a server that is not remembered covers only the last `update every` seconds of the Prometheus exporter (10 by default). To avoid gaps in this case, set `update every` in the `[prometheus:exporter]` section of `exporting.conf` a little higher than your scrape interval.
 
