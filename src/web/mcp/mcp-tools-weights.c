@@ -194,7 +194,9 @@ static void add_weights_time_parameters(BUFFER *buffer, bool include_baseline, b
             buffer, "baseline_after",
             "Baseline start time",
             "Start time for the baseline period to compare against. If not specified, "
-            "automatically set to 4x the query window before the query period.",
+            "automatically set to 4x the query window before the query period. "
+            "The baseline is resized to 1x, 2x, 4x, 8x... the query window, keeping its end, "
+            "so it may start earlier or later than requested.",
             "'baseline_before'",
             0,
             required);

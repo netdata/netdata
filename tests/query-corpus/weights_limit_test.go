@@ -690,6 +690,9 @@ func TestWeightsMCPBaseline(t *testing.T) {
 
 	// The dimensions are 10 up to wSplit, then d0000 is 20 and d0001 is 30.
 	changed := map[string]float64{"d0000": 1, "d0001": 2}
+	// The default window has 31 samples and the first one is still 10: it lowers the average and the share of samples above it.
+	const share = 30.0 / 31
+	changedButFirst := map[string]float64{"d0000": share * share, "d0001": 2 * share * share}
 	for i, tc := range []struct {
 		name          string
 		after, before int64
@@ -704,7 +707,7 @@ func TestWeightsMCPBaseline(t *testing.T) {
 			"baseline_before": -1}, changed},
 		{"unchanged", wSplit + 61, wRows, map[string]any{
 			"baseline_after": fixture.T0 + wSplit + 1, "baseline_before": fixture.T0 + wSplit + 60}, map[string]float64{}},
-		{"default", wSplit, wSplit + 30, map[string]any{}, changed},
+		{"default", wSplit, wSplit + 30, map[string]any{}, changedButFirst},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			trackContract(t, "W/mcp-baseline")
@@ -722,13 +725,15 @@ func TestWeightsMCPBaseline(t *testing.T) {
 			if len(rows) != len(tc.want) {
 				t.Fatalf("MCP returned %d correlated dimensions, want %d: %v", len(rows), len(tc.want), rows)
 			}
+			seen := map[string]bool{}
 			for _, entry := range rows {
 				row := entry.([]any)
-				want, ok := tc.want[row[9].(string)]
-				// the default window shares its first sample with the baseline
-				if score := row[0].(float64); !ok || (tc.name != "default" && math.Abs(score-want) > 5e-8) || score <= 0 {
-					t.Errorf("MCP %v volume score = %v, want %v", row[9], score, want)
+				dimension := row[9].(string)
+				want, ok := tc.want[dimension]
+				if score := row[0].(float64); !ok || seen[dimension] || math.Abs(score-want) > 5e-8 {
+					t.Errorf("MCP %s volume score = %v, want %v once", dimension, score, want)
 				}
+				seen[dimension] = true
 			}
 		})
 	}

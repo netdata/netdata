@@ -348,8 +348,8 @@ set at the end.
 | W/limit-node-ties | equal weights select physical metrics by stable node and metric identity while retaining metadata for nodes without selected metrics | n/a |  |
 | W/v1-host-scope | v1 weights respect the URL-selected host while v2/v3 retain explicit multi-node scope | n/a |  |
 | W/limit-mcp | MCP weights preserve caller default and minimum limits and descending raw scores while reporting exact-boundary truncation truthfully | n/a |  |
-| W/mcp-baseline | MCP find_correlated_metrics compares the query window with the requested baseline_after and baseline_before, absolute or relative to the query window, or with the preceding window when they are omitted | n/a |  |
-| W/mcp-baseline-inverted | MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error | n/a |  |
+| W/mcp-baseline | MCP find_correlated_metrics compares the query window with a baseline that ends at the requested baseline_before and is as long as the requested one, after the engine resizes it to a power-of-two multiple of the query window, whether the times are absolute or relative to the query window, or with the preceding window when they are omitted | n/a | #26010 |
+| W/mcp-baseline-inverted | MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error | n/a | #26010 |
 | L1/storage-backend-signed-values | every tier0 backend preserves the exact signed numeric-gap-numeric fixture, including a negative value after a gap, both hot and after applicable DBENGINE restarts | n/a |  |
 | L1/storage-backend-signed-reset | every tier0 backend preserves RESET only on its signed reset sample, EMPTY only on gaps, and clears both flags on following ordinary samples | n/a |  |
 | L1/storage-backend-signed-anomaly-rate | every tier0 backend preserves the exact 100% anomaly rate of an R-only signed sample while gaps and surrounding A samples have zero anomaly rate | n/a |  |
