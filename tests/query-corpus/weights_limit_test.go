@@ -693,6 +693,10 @@ func TestWeightsMCPBaseline(t *testing.T) {
 	// The default window has 31 samples and the first one is still 10: it lowers the average and the share of samples above it.
 	const share = 30.0 / 31
 	changedButFirst := map[string]float64{"d0000": share * share, "d0001": 2 * share * share}
+	// 4x of a window that starts at wSplit+61 is wSplit-59 to wSplit+61: 60 samples before the change and 61 after it.
+	// A shorter baseline has only the samples after the change and no score.
+	const before0, before1 = (60*10 + 61*20) / 121.0, (60*10 + 61*30) / 121.0
+	changedHalfway := map[string]float64{"d0000": (20 - before0) / before0, "d0001": (30 - before1) / before1}
 	for i, tc := range []struct {
 		name          string
 		after, before int64
@@ -708,6 +712,7 @@ func TestWeightsMCPBaseline(t *testing.T) {
 		{"unchanged", wSplit + 61, wRows, map[string]any{
 			"baseline_after": fixture.T0 + wSplit + 1, "baseline_before": fixture.T0 + wSplit + 60}, map[string]float64{}},
 		{"default", wSplit, wSplit + 30, map[string]any{}, changedButFirst},
+		{"default-length", wSplit + 61, wSplit + 91, map[string]any{}, changedHalfway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			trackContract(t, "W/mcp-baseline")
