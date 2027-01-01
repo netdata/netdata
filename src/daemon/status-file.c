@@ -868,7 +868,7 @@ static bool daemon_status_file_from_json(json_object *jobj, void *data, BUFFER *
             JSONC_PARSE_TXT2ENUM_OR_ERROR_AND_RETURN(jobj, path, "signal_code", SIGNAL_CODE_2id_h, ds->fatal.signal_code, error, required_v16);
 
         if(version >= 17)
-            JSONC_PARSE_TXT2ENUM_OR_ERROR_AND_RETURN(jobj, path, "sentry", SIGNAL_CODE_2id_h, ds->fatal.sentry, error, required_v17);
+            JSONC_PARSE_BOOL_OR_ERROR_AND_RETURN(jobj, path, "sentry", ds->fatal.sentry, error, required_v17);
 
         if(version >= 18) {
             JSONC_PARSE_UINT64_OR_ERROR_AND_RETURN(jobj, path, "thread_id", ds->fatal.thread_id, error, required_v18);
@@ -2192,3 +2192,48 @@ ND_MACHINE_GUID daemon_status_file_get_host_id(void) {
 size_t daemon_status_file_get_fatal_worker_job_id(void) {
     return __atomic_load_n(&fatal_snapshot.worker_job_id, __ATOMIC_ACQUIRE);
 }
+
+// --------------------------------------------------------------------------------------------------------------------
+// unit tests
+
+#ifdef ENABLE_UNITTESTS
+int daemon_status_file_json_unittest(void) {
+    int errors = 0;
+
+    for(size_t i = 0; i < 2; i++) {
+        bool sentry = (i == 0);
+
+        DAEMON_STATUS_FILE *saved = callocz(1, sizeof(*saved));
+        DAEMON_STATUS_FILE *loaded = callocz(1, sizeof(*loaded));
+
+        saved->v = STATUS_FILE_VERSION;
+        saved->fatal.sentry = sentry;
+        saved->fatal.worker_job_id = 7;
+        loaded->fatal.sentry = !sentry; // so that a skipped field is detected for both values
+
+        CLEAN_BUFFER *wb = buffer_create(0, NULL);
+        CLEAN_BUFFER *error = buffer_create(0, NULL);
+        buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_DEFAULT);
+        daemon_status_file_to_json(wb, saved);
+        buffer_json_finalize(wb);
+
+        if(json_parse_payload_or_error(wb, error, daemon_status_file_from_json, loaded) != HTTP_RESP_OK) {
+            fprintf(stderr, "FAILED: status file JSON did not parse: %s\n", buffer_tostring(error));
+            errors++;
+        }
+        else if(loaded->fatal.worker_job_id != saved->fatal.worker_job_id || loaded->fatal.sentry != sentry) {
+            fprintf(stderr, "FAILED: status file fatal.sentry: saved %s, loaded %s (worker_job_id %u)\n",
+                    sentry ? "true" : "false", loaded->fatal.sentry ? "true" : "false", loaded->fatal.worker_job_id);
+            errors++;
+        }
+
+        freez(saved);
+        freez(loaded);
+    }
+
+    if(!errors)
+        fprintf(stderr, "Status file JSON round trip passed.\n");
+
+    return errors;
+}
+#endif

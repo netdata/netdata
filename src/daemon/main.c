@@ -275,6 +275,7 @@ int utf8_sanitizer_unittest(void);
 int yaml_unittest(void);
 int json_c_parser_unittest(void);
 int stream_path_json_unittest(void);
+int daemon_status_file_json_unittest(void);
 #ifdef OS_WINDOWS
 int perflib_storage_unittest(void);
 int perflib_processor_unittest(void);
@@ -513,6 +514,7 @@ int netdata_main(int argc, char **argv) {
                             if (json_c_parser_unittest()) return 1;
                             if (stream_path_json_unittest())
                                 return 1;
+                            if (daemon_status_file_json_unittest()) return 1;
                             fprintf(stderr, "\n\nJSON-C PARSER TESTS PASSED\n\n");
                             return 0;
                         }
@@ -674,6 +676,7 @@ int netdata_main(int argc, char **argv) {
                             if (json_c_parser_unittest()) return 1;
                             if (stream_path_json_unittest())
                                 return 1;
+                            if (daemon_status_file_json_unittest()) return 1;
                             if (unittest_waiting_queue(UNITTEST_STRESS_MS)) return 1;
                             if (rw_spinlock_unittest()) return 1;
                             if (uuidmap_unittest(UNITTEST_STRESS_MS)) return 1;
