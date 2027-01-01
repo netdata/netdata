@@ -47,22 +47,40 @@ public final class LauncherTest {
                     StringBuilder line = new StringBuilder("application started");
                     String settings = System.getProperty("test.settings");
                     if (settings != null) line.append(", ").append(settings);
+                    // A new thread writes its name into /proc itself, after start() has returned.
+                    long end = System.nanoTime() + 10_000_000_000L;
+                    var names = names();
+                    while (!names.containsAll(started()) && System.nanoTime() < end) {
+                        Thread.sleep(5);
+                        names = names();
+                    }
+                    for (String name : names) line.append(", ").append(name);
+                    if (System.getProperty("test.other") != null) line.append(", other agent");
+                    System.out.println(line);
+                    if (args.length > 0) System.exit(new ProcessBuilder(args).inheritIO().start().waitFor());
+                }
+
+                private static TreeSet<String> started() {
+                    var names = new TreeSet<String>();
+                    for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                        if (thread.getName().startsWith("netdata-")) names.add(thread.getName());
+                    }
+                    return names;
+                }
+
+                private static TreeSet<String> names() throws java.io.IOException {
                     var names = new TreeSet<String>();
                     try (var tasks = Files.newDirectoryStream(Path.of("/proc/self/task"))) {
                         for (Path task : tasks) {
                             try {
-                                names.add(Files.readString(task.resolve("comm")).trim());
+                                String name = Files.readString(task.resolve("comm")).trim();
+                                if (name.startsWith("netdata-")) names.add(name);
                             } catch (java.io.IOException e) {
                                 // The thread has ended.
                             }
                         }
                     }
-                    for (String name : names) {
-                        if (name.startsWith("netdata-")) line.append(", ").append(name);
-                    }
-                    if (System.getProperty("test.other") != null) line.append(", other agent");
-                    System.out.println(line);
-                    if (args.length > 0) System.exit(new ProcessBuilder(args).inheritIO().start().waitFor());
+                    return names;
                 }
             }
             """;
