@@ -74,7 +74,8 @@ func (dcjc *DynCfgJobController) identityFailure(target dynCfgTarget, record dyn
 // A rejected template restore reserves only the exact child and revision.
 // Its settings and policy are discarded. The incumbent's receipt, retry
 // deadlines and execution capabilities must remain untouched.
-func (dcjc *DynCfgJobController) rejectCompetingChild(
+func (dcjc *DynCfgJobController) prepareCompetingChild(
+	ctx context.Context,
 	target dynCfgTarget,
 	failure jobFailure,
 	current lifecycle.ReadyResource,
@@ -88,14 +89,44 @@ func (dcjc *DynCfgJobController) rejectCompetingChild(
 	r := delta.after
 	id := jobIdentity{Module: target.module, Name: target.name}
 	job := r.competitors[id]
-	if !r.conflictsWith(id) || target.wire.revision <= max(job.savedRevision, r.retiredRevisions[id]) {
+	wire := target.wire
+	if !r.conflictsWith(id) || wire.revision <= r.retiredRevisions[id] {
 		return dcjc.reject(scope, current, permit, failure)
 	}
-	job.savedRevision = target.wire.revision
+	if target.command == dyncfg.CommandRemove {
+		if job.savedRevision == 0 || wire.revision <= job.savedRevision || wire.generation != savedChildGeneration(job.savedRevision) {
+			return dcjc.reject(scope, current, permit, failure)
+		}
+		// The saved override and the file are independent claims on the same job.
+		r.competitors = maps.Clone(r.competitors)
+		if job.inventory.Version == 0 {
+			delete(r.competitors, id)
+		} else {
+			job.savedRevision = 0
+			r.competitors[id] = job
+		}
+		r.retireRevision(id, wire.revision)
+		if r.Identity != (jobIdentity{}) {
+			return dcjc.noopWithAfterApply(scope, current, permit,
+				adoptedResult(dyncfg.CommandRemove, "", jobFailure{}), dcjc.commitRegistration(delta))
+		}
+		delta, err = dcjc.candidates.resolveAfterRemoval(delta, dcjc.scheduler.retries.now())
+		if err != nil {
+			return nil, err
+		}
+		return dcjc.projectRemoval(ctx, delta, current, scope, permit)
+	}
+	if wire.generation != dcjc.templates[id.Module] || wire.revision < job.savedRevision {
+		return dcjc.reject(scope, current, permit, failure)
+	}
+	if wire.revision == job.savedRevision {
+		return dcjc.noop(scope, current, permit, restoreConflictResult())
+	}
+	job.savedRevision = wire.revision
 	r.competitors = maps.Clone(r.competitors)
 	r.setCompetitor(id, job)
 	dcjc.observeOutputConflict(delta)
-	return dcjc.noopWithAfterApply(scope, current, permit, rejectedResult(failure), dcjc.commitRegistration(delta))
+	return dcjc.noopWithAfterApply(scope, current, permit, restoreConflictResult(), dcjc.commitRegistration(delta))
 }
 
 func (r *candidateRecord) awaitingSavedChild() bool {
@@ -234,7 +265,6 @@ func (dcjc *DynCfgJobController) observeOutputConflict(delta *candidateDelta) {
 
 func (dcjc *DynCfgJobController) removeAndResolveConflict(
 	ctx context.Context,
-	record dyncfg.GraphRecord,
 	current lifecycle.ReadyResource,
 	scope lifecycle.ResourceTransactionScope,
 	permit lifecycle.LongLivedPermit,
@@ -243,6 +273,16 @@ func (dcjc *DynCfgJobController) removeAndResolveConflict(
 	if err != nil {
 		return nil, err
 	}
+	return dcjc.projectRemoval(ctx, delta, current, scope, permit)
+}
+
+func (dcjc *DynCfgJobController) projectRemoval(
+	ctx context.Context,
+	delta *candidateDelta,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+) (lifecycle.PreparedResourceTransaction, error) {
 	postimage, err := candidateGraphBinding(scope.ID, delta.Decision.Binding)
 	if err != nil {
 		return nil, err
@@ -250,12 +290,10 @@ func (dcjc *DynCfgJobController) removeAndResolveConflict(
 	var cleanup lifecycle.TaskCleanup
 	if postimage != nil {
 		cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, delta)
-	} else {
-		cleanup = dcjc.configDeleteCleanup(dcjc.configID(record.Module, record.Name), scope.ID)
+	} else if delta.Decision.Remove {
+		cleanup = dcjc.configDeleteCleanup(dcjc.externalID(scope.ID), scope.ID)
 	}
-	if request := dcjc.requestContender(delta); request != nil {
-		cleanup = joinDynCfgCleanups(cleanup, request)
-	}
+	cleanup = joinDynCfgCleanups(cleanup, dcjc.requestContender(delta))
 	reply := adoptedReply(dyncfg.CommandRemove, "", jobFailure{})
 	reply.candidate = delta
 	return dcjc.prepareMutation(ctx, scope, current, nil, permit, resourceRemovalDisposition(current), postimage, reply, cleanup)

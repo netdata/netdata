@@ -1767,6 +1767,89 @@ static void dyncfg_restore_hidden_unittest(void) {
     dyncfg_file_unittest_remove(id);
 }
 
+static void dyncfg_restore_conflict_unittest(void) {
+    struct restore_test_plugin plugin = {0};
+    const char *id = "unittest:conflict";
+    const char *child = "unittest:conflict:job";
+    const char *remove = "config unittest:conflict:job remove";
+    const char *file = "unittest%3Aconflict%3Ajob.dyncfg";
+    const char *record = "id=unittest:conflict:job\ntype=job\nuser_disabled=false\nsource_type=dyncfg\n"
+                         "cmds=get enable disable remove\ncontent_type=application/json\ncontent_length=2\n---\n{}";
+    dyncfg_file_unittest_check(dyncfg_file_unittest_write(file, record, strlen(record)), "saved conflicting job");
+    dyncfg_file_unittest_reload();
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *edit = buffer_create(0, NULL);
+    struct dyncfg_add_spec parent = restore_test_spec(&plugin, id, "t1", DYNCFG_TYPE_TEMPLATE);
+    dyncfg_add_low_level(&parent);
+    parent.generation = "t2";
+    dyncfg_add_low_level(&parent);
+    restore_test_answer(&plugin.calls[0], HTTP_RESP_CONFLICT);
+    restore_test_call(remove, wb, NULL);
+    restore_test_answer(&plugin.calls[1], HTTP_RESP_NOT_FOUND);
+    restore_test_call(remove, wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 2 && dyncfg_file_present(child), child,
+                                 "neither a stale conflict nor a missing route authorizes Remove");
+
+    dyncfg_resume_child(child, NULL, "t2", dyncfg_lookup(child)->registration.revision);
+    dyncfg_status_unittest_check(plugin.count == 3, child, "a handoff can still resolve an uncertain restore");
+    restore_test_answer(&plugin.calls[2], 202);
+    dyncfg_lookup(child)->registration.deadline = 1;
+    restore_test_call(remove, wb, NULL);
+    dyncfg_status_unittest_check(plugin.count == 3 && dyncfg_file_present(child), child,
+                                 "a live job may be missing its publication");
+
+    parent.generation = "t3";
+    dyncfg_add_low_level(&parent);
+    DYNCFG *df = dyncfg_lookup(child);
+    uint64_t revision = df->registration.revision;
+    restore_test_answer(&plugin.calls[3], HTTP_RESP_CONFLICT);
+    int status = nrpc_call(&(struct nrpc_call_spec){
+        .owner = rrdhost_nrpc_owner(localhost), .result_wb = wb, .cmd = remove, .source = "fixture",
+        .user_access = HTTP_ACCESS_ANONYMOUS_DATA, .timeout_s = 10,
+    });
+    dyncfg_status_unittest_check(status == HTTP_RESP_FORBIDDEN && plugin.count == 4, child,
+                                 "conflict removal requires edit permission");
+    restore_test_call(remove, edit, NULL);
+    char expected[128];
+    snprintfz(expected, sizeof(expected), "%s restore-v1 s%" PRIu64 " %" PRIu64, remove, revision,
+              df->registration.edit_revision);
+    dyncfg_status_unittest_check(plugin.count == 5 && !strcmp(plugin.calls[4].command, expected) &&
+                                 df->registration.edit_revision > revision && !plugin.calls[4].payload[0] &&
+                                 dyncfg_file_unittest_matches(file, record), child,
+                                 "Remove goes through the template with the reserved child generation");
+    if(plugin.count == 5) {
+        restore_test_call(remove, wb, NULL);
+        dyncfg_status_unittest_check(plugin.count == 5, child, "only one Remove can be pending");
+        restore_test_answer(&plugin.calls[4], 503);
+        dyncfg_status_unittest_check(dyncfg_file_unittest_matches(file, record), child,
+                                     "rejected Remove keeps the saved settings");
+
+        restore_test_call(remove, edit, NULL);
+        parent.generation = "t4";
+        dyncfg_add_low_level(&parent);
+        restore_test_answer(&plugin.calls[5], 200);
+        dyncfg_status_unittest_check(dyncfg_lookup(child) && dyncfg_file_present(child), child,
+                                     "old Remove completion cannot delete a new reservation");
+        restore_test_call("config unittest:conflict:job disable", edit, NULL);
+        restore_test_call("config unittest:conflict enable", wb, NULL);
+        restore_test_answer(&plugin.calls[7], HTTP_RESP_CONFLICT);
+        dyncfg_status_unittest_check(df->dyncfg.user_disabled && !df->registration.disable_requested &&
+                                     df->registration.phase == DYNCFG_PENDING, child,
+                                     "a crossing policy keeps confirmed Disable and owns the newer decision");
+        restore_test_answer(&plugin.calls[6], 202);
+        restore_test_answer(&plugin.calls[8], HTTP_RESP_CONFLICT);
+        if(plugin.count == 10)
+            restore_test_answer(&plugin.calls[9], HTTP_RESP_CONFLICT);
+        size_t n = plugin.count;
+        restore_test_call(remove, edit, NULL);
+        restore_test_answer(&plugin.calls[n], 200);
+        dyncfg_status_unittest_check(!dyncfg_lookup(child) && !dyncfg_file_present(child), child,
+                                     "confirmed Remove deletes the conflicting saved child");
+    }
+    dyncfg_plugin_delete(localhost, id, NULL, parent.generation);
+    dyncfg_file_unittest_remove(child);
+}
+
 static void dyncfg_restore_named_unittest(void) {
     struct restore_test_plugin plugin = {0};
     const char *id = "unittest:restore:template";
@@ -1831,12 +1914,17 @@ static void dyncfg_restore_named_unittest(void) {
     dyncfg_status_unittest_check(dyncfg_file_present(child), child, "pending saved job cannot be removed as an orphan");
 
     uint64_t previous = dyncfg_lookup(child)->registration.revision;
-    restore_test_answer(&plugin.calls[n], 404);
+    restore_test_answer(&plugin.calls[n], HTTP_RESP_CONFLICT);
+    CLEAN_BUFFER *edit = buffer_create(0, NULL);
+    restore_test_call("config unittest:restore:template:job remove", edit, NULL);
+    dyncfg_status_unittest_check(plugin.count == n + 2, child, "Remove may cross a handoff");
+    n++;
     dyncfg_resume_child(child, NULL, "t1", previous);
     dyncfg_resume_child(child, NULL, "t2", previous);
     dyncfg_resume_child(child, NULL, "t2", previous);
+    restore_test_answer(&plugin.calls[n], 200);
     dyncfg_status_unittest_check(plugin.count == n + 2 && strstr(plugin.calls[n + 1].command, " enabled saved job") &&
-                                 dyncfg_lookup(child)->registration.revision > previous, child,
+                                 dyncfg_lookup(child) && dyncfg_lookup(child)->registration.revision > previous, child,
                                  "a sole claimant gets fresh policy once from its current template");
     n++;
     restore_test_call("config unittest:restore:template disable", wb, NULL);
@@ -2816,6 +2904,7 @@ int dyncfg_unittest(void) {
     dyncfg_restore_hidden_discovery_unittest(false);
     dyncfg_restore_failed_add_unittest();
     dyncfg_restore_hidden_unittest();
+    dyncfg_restore_conflict_unittest();
     dyncfg_restore_named_unittest();
 
     // ------------------------------------------------------------------------

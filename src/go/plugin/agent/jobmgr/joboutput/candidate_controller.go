@@ -1073,8 +1073,7 @@ func (c *candidateController) prepareDisable(name string) (delta *candidateDelta
 	return d, nil
 }
 
-func (c *candidateController) prepareRemove(name string, now int64) (delta *candidateDelta, err error) {
-	defer c.finalizeRetryDelta(&delta, &err, now)
+func (c *candidateController) prepareRemove(name string, now int64) (*candidateDelta, error) {
 	d, err := c.prepareDisable(name)
 	if err != nil {
 		return nil, err
@@ -1090,9 +1089,14 @@ func (c *candidateController) prepareRemove(name string, now int64) (delta *cand
 	d.after.Restore = candidateRestore{revision: d.after.Restore.revision}
 	if len(d.after.Inventory.Sources) == 0 {
 		d.withdrawIdentity()
-		if c.admitSoleJob(d) {
-			return d, c.reconcileSource(d, now)
-		}
+	}
+	return c.resolveAfterRemoval(d, now)
+}
+
+func (c *candidateController) resolveAfterRemoval(d *candidateDelta, now int64) (delta *candidateDelta, err error) {
+	defer c.finalizeRetryDelta(&delta, &err, now)
+	if c.admitSoleJob(d) {
+		return d, c.reconcileSource(d, now)
 	}
 	return d, nil
 }

@@ -11,6 +11,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
+func savedChildGeneration(revision uint64) string {
+	return fmt.Sprintf("s%d", revision)
+}
+
 // Both routes execute in the child lane. No collector operation is released
 // until the graph, selected candidate and enabled intent commit together.
 func (dcjc *DynCfgJobController) prepareRestore(
@@ -31,7 +35,7 @@ func (dcjc *DynCfgJobController) prepareRestore(
 		selection:   wire.selection,
 	}
 	if wire.child {
-		registration.generation = fmt.Sprintf("s%d", wire.revision)
+		registration.generation = savedChildGeneration(wire.revision)
 	}
 	if state != nil && state.Restore.disposition != restorePending {
 		registration.disposition = state.Restore.disposition

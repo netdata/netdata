@@ -5,6 +5,7 @@ package composition
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,6 +93,12 @@ func newIdentityFixture(t *testing.T, auto bool) *identityFixture {
 func (f *identityFixture) observe(groups ...*confgroup.Group) {
 	f.t.Helper()
 	require.NoError(f.t, f.index.Apply(f.t.Context(), groups))
+}
+
+func (f *identityFixture) registration(t *testing.T, id, role string) string {
+	t.Helper()
+	echo := candidateEchoFixture{output: &candidateEchoOutput{processSynchronizedBuffer: f.output}}
+	return echo.registration(t, id, role, 1)
 }
 
 func (f *identityFixture) requireConflict() {
@@ -212,17 +220,16 @@ func TestJobIdentityRestoredOwner(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newIdentityFixture(t, false)
 			template := "go.d:collector:sample"
-			registration := (&candidateEchoFixture{output: &candidateEchoOutput{processSynchronizedBuffer: f.output}}).registration
-			parent := registration(t, template, "template", 1)
+			parent := f.registration(t, template, "template")
 			decision := []string{template, "restore", parent, "1", "disabled", tc.selection, "pair"}
 			require.Equal(t, tc.code, f.command(decision, tc.payload))
-			child := registration(t, namedID, "publish", 1)
+			child := f.registration(t, namedID, "publish")
 			f.observe(f.single)
 			f.requireConflict()
 			require.NotContains(t, f.output.String(), "CONFIG "+singleID+" create")
 			require.Equal(t, 404, f.command([]string{singleID, "get"}, ""))
 			require.Equal(t, 200, f.command([]string{namedID, "remove", "restore-v1", child, "2"}, ""))
-			generation := registration(t, singleID, "request", 1)
+			generation := f.registration(t, singleID, "request")
 			require.Equal(t, 404, f.command(decision, tc.payload), "a stale child must not change the new owner")
 			require.Equal(t, 298, f.command([]string{singleID, "restore", generation, "3", "disabled", "file"}, ""))
 			code, body := f.reply([]string{singleID, "get"}, "")
@@ -262,8 +269,7 @@ func TestJobIdentitySavedContenderHandoff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newIdentityFixture(t, false)
 			template := "go.d:collector:sample"
-			registration := (&candidateEchoFixture{output: &candidateEchoOutput{processSynchronizedBuffer: f.output}}).registration
-			parent := registration(t, template, "template", 1)
+			parent := f.registration(t, template, "template")
 			decision := []string{template, "restore", parent, "1", "enabled", "saved", "pair"}
 			if tc.together {
 				f.observe(f.single, f.named)
@@ -275,13 +281,13 @@ func TestJobIdentitySavedContenderHandoff(t *testing.T) {
 			}
 			disable := func() {
 				t.Helper()
-				gen := registration(t, singleID, "request", 1)
+				gen := f.registration(t, singleID, "request")
 				require.Equal(t, 298, f.command([]string{singleID, "restore", gen, "2", "disabled", "file"}, ""))
 			}
 			if !tc.together && !tc.savedFirst {
 				disable()
 			}
-			require.Equal(t, 404, f.command(decision, savedPayload))
+			require.Equal(t, 409, f.command(decision, savedPayload))
 			if tc.savedFirst {
 				disable()
 				if tc.file {
@@ -319,15 +325,17 @@ func TestJobIdentitySavedContenderRevision(t *testing.T) {
 		waiting = b + ":job"
 	)
 	f := newIdentityFixture(t, false)
-	registration := (&candidateEchoFixture{output: &candidateEchoOutput{processSynchronizedBuffer: f.output}}).registration
-	first := registration(t, a, "template", 1)
-	second := registration(t, b, "template", 1)
+	first := f.registration(t, a, "template")
+	second := f.registration(t, b, "template")
 	require.Equal(t, 298, f.command([]string{a, "restore", first, "2", "disabled", "saved", "pair_extra_job"}, savedPayload))
-	child := registration(t, owner, "publish", 1)
-	for _, delivery := range []struct{ generation, revision string }{
-		{second, "1"}, {second, "3"}, {second, "1"}, {first, "99"},
+	child := f.registration(t, owner, "publish")
+	for _, delivery := range []struct {
+		generation, revision string
+		code                 int
+	}{
+		{second, "1", 409}, {second, "3", 409}, {second, "1", 404}, {first, "99", 404},
 	} {
-		require.Equal(t, 404, f.command([]string{b, "restore", delivery.generation, delivery.revision, "disabled", "blocked", "job"}, ""))
+		require.Equal(t, delivery.code, f.command([]string{b, "restore", delivery.generation, delivery.revision, "disabled", "blocked", "job"}, ""))
 	}
 	require.NotContains(t, f.output.String(), "CONFIG "+waiting+" ")
 	require.Equal(t, 200, f.command([]string{owner, "remove", "restore-v1", child, "4"}, ""))
@@ -339,10 +347,157 @@ func TestJobIdentitySavedContenderRevision(t *testing.T) {
 	require.Equal(t, 1, strings.Count(f.output.String(), "CONFIG "+waiting+" restore-v1 "))
 	require.Equal(t, 503, f.command([]string{b, "restore", second, "3", "disabled", "blocked", "job"}, ""))
 	require.Equal(t, 422, f.command([]string{b, "restore", second, "5", "disabled", "blocked", "job"}, ""))
-	next := registration(t, waiting, "publish", 1)
+	next := f.registration(t, waiting, "publish")
 	require.Equal(t, 404, f.command([]string{a, "restore", first, "4", "enabled", "saved", "pair_extra_job"}, savedPayload))
 	require.Equal(t, 200, f.command([]string{waiting, "remove", "restore-v1", next, "6"}, ""))
 	require.Equal(t, 503, f.command([]string{a, "restore", first, "4", "enabled", "saved", "pair_extra_job"}, savedPayload))
 	require.NotContains(t, f.output.String(), "CONFIG "+owner+" restore-v1 ")
 	require.Zero(t, f.state.inits.Load())
+}
+
+func TestJobIdentityRemoveSavedContender(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	f := newIdentityFixture(t, false)
+	template := "go.d:collector:sample"
+	parent := f.registration(t, template, "template")
+	f.observe(f.single)
+	owner := f.registration(t, singleID, "request")
+	require.Equal(t, 202, f.command([]string{singleID, "restore", owner, "1", "enabled", "file"}, ""))
+	f.output.waitContains(t, "CONFIG "+singleID+" status running")
+
+	f.observe(f.named)
+	remove := func(generation, revision string) int {
+		return f.command([]string{namedID, "remove", "restore-v1", generation, revision}, "")
+	}
+	require.Equal(t, 404, remove("s2", "3"), "a file alone cannot be removed")
+	decision := []string{template, "restore", parent, "2", "enabled", "saved", "pair"}
+	assert.Equal(t, 409, f.command(decision, savedPayload))
+	assert.Equal(t, 409, f.command(decision, savedPayload), "a lost reply can be retried")
+	require.Equal(t, 404, f.command([]string{namedID, "get"}, ""))
+	require.Equal(t, 404, f.command([]string{namedID, "disable", "restore-v1", "s2", "3"}, ""))
+	require.Equal(t, 404, remove(owner, "3"))
+	require.Equal(t, 404, remove("s2", "2"))
+	require.Equal(t, 200, remove("s2", "3"))
+	require.Equal(t, 404, remove("s2", "4"))
+	decision[3] = "3"
+	require.Equal(t, 404, f.command(decision, savedPayload), "the removal fences older template decisions")
+	code, body := f.reply([]string{singleID, "get", "restore-v1", owner, "4"}, "")
+	require.Equal(t, 200, code)
+	require.Contains(t, body, "single")
+	require.Equal(t, []string{"single"}, f.state.checked())
+	require.NotContains(t, f.output.String(), "CONFIG "+singleID+" delete")
+	require.NotContains(t, f.output.String(), "CONFIG "+namedID+" ")
+
+	// Removing the override must preserve the competitor's own file.
+	f.observe(&confgroup.Group{Source: f.single.Source})
+	gen := f.registration(t, namedID, "request")
+	require.Equal(t, 298, f.command([]string{namedID, "restore", gen, "5", "disabled", "file"}, ""))
+	code, body = f.reply([]string{namedID, "get"}, "")
+	require.Equal(t, 200, code)
+	require.Contains(t, body, "named")
+	require.NotContains(t, f.output.String(), "CONFIG "+namedID+" restore-v1 ")
+}
+
+func TestJobIdentityRemoveSavedLeavesFileOnly(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	f := newIdentityFixture(t, false)
+	template := "go.d:collector:sample"
+	parent := f.registration(t, template, "template")
+	f.observe(f.single, f.named)
+	decision := []string{template, "restore", parent, "1", "disabled", "saved", "pair"}
+	assert.Equal(t, 409, f.command(decision, savedPayload))
+	f.observe(&confgroup.Group{Source: f.named.Source})
+	require.Equal(t, 200, f.command([]string{namedID, "remove", "restore-v1", "s1", "2"}, ""))
+	gen := f.registration(t, singleID, "request")
+	require.Zero(t, f.state.inits.Load())
+	require.Equal(t, 298, f.command([]string{singleID, "restore", gen, "3", "disabled", "file"}, ""))
+	require.NotContains(t, f.output.String(), "CONFIG "+namedID+" ")
+}
+
+func TestJobIdentityRemoveOneOfTwoSaved(t *testing.T) {
+	t.Setenv("NETDATA_DYNCFG_RESTORE", "1")
+	for _, policy := range []string{"enabled", "disabled"} {
+		for _, first := range []int{0, 1} {
+			for _, remove := range []int{0, 1} {
+				for _, withdraw := range []string{"together", "first", "second"} {
+					name := fmt.Sprintf("%s/restore%d/remove%d/withdraw-%s", policy, first, remove, withdraw)
+					t.Run(name, func(t *testing.T) {
+						testRemoveOneOfTwoSaved(t, policy, first, remove, withdraw)
+					})
+				}
+			}
+		}
+	}
+}
+
+func testRemoveOneOfTwoSaved(t *testing.T, policy string, first, remove int, withdraw string) {
+	f := newIdentityFixture(t, false)
+	// Two named jobs, as in powerdns:recursor_main and powerdns_recursor:main.
+	f.named.Configs[0].SetName("pair_extra_job")
+	f.single.Configs[0].SetModule("sample_pair_extra").SetName("job")
+	f.observe(f.named, f.single)
+	type child struct {
+		id, parent, revision string
+		decision             []string
+	}
+	newChild := func(group *confgroup.Group) *child {
+		cfg := group.Configs[0]
+		template := "go.d:collector:" + cfg.Module()
+		parent := f.registration(t, template, "template")
+		return &child{
+			id:       template + ":" + cfg.Name(),
+			parent:   parent,
+			decision: []string{template, "restore", parent, "", policy, "saved", cfg.Name()},
+		}
+	}
+	jobs := []*child{newChild(f.named), newChild(f.single)}
+	deliver := func(revision int) {
+		t.Helper()
+		for n, job := range []*child{jobs[first], jobs[1-first]} {
+			job.revision = fmt.Sprint(revision + n)
+			job.decision[3] = job.revision
+			assert.Equal(t, 409, f.command(job.decision, savedPayload))
+		}
+	}
+	deliver(1)
+	a, b := &confgroup.Group{Source: f.named.Source}, &confgroup.Group{Source: f.single.Source}
+	if withdraw == "together" {
+		f.observe(a, b)
+		deliver(3) // The Agent may have superseded both decisions.
+	} else {
+		if withdraw == "second" {
+			a, b = b, a
+		}
+		f.observe(a)
+		f.observe(b)
+	}
+	for _, job := range jobs {
+		require.NotContains(t, f.output.String(), "CONFIG "+job.id+" ")
+	}
+	drop, keep := jobs[remove], jobs[1-remove]
+	require.Equal(t, 404, f.command([]string{drop.id, "remove", "restore-v1", "s" + keep.revision, "5"}, ""))
+	require.Equal(t, 200, f.command([]string{drop.id, "remove", "restore-v1", "s" + drop.revision, "5"}, ""))
+	frame := "CONFIG " + keep.id + " restore-v1 " + keep.parent + " " + keep.revision + "\n"
+	f.output.waitContains(t, frame)
+	require.Equal(t, 404, f.command(drop.decision, savedPayload))
+	require.Equal(t, 503, f.command(keep.decision, savedPayload))
+	require.Zero(t, f.state.inits.Load())
+	require.NotContains(t, f.output.String(), "CONFIG "+keep.id+" create")
+
+	keep.decision[3] = "6"
+	code := f.command(keep.decision, `{"option_str":"fresh"}`)
+	if policy == "enabled" {
+		require.Equal(t, 202, code)
+		f.output.waitContains(t, "CONFIG "+keep.id+" status running")
+		require.Equal(t, []string{"fresh"}, f.state.checked())
+	} else {
+		require.Equal(t, 298, code)
+		require.Zero(t, f.state.inits.Load())
+	}
+	require.Equal(t, "s6", f.registration(t, keep.id, "publish"))
+	code, body := f.reply([]string{keep.id, "get"}, "")
+	require.Equal(t, 200, code)
+	require.Contains(t, body, "fresh")
+	require.Equal(t, 1, strings.Count(f.output.String(), "CONFIG "+keep.id+" restore-v1 "))
+	require.NotContains(t, f.output.String(), "CONFIG "+drop.id+" ")
 }

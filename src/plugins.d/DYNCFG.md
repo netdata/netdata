@@ -48,10 +48,17 @@ Agent reconciles any outstanding policy against it. Add can replace an unsaved h
 job with the same identity. A rejected Add preserves its retries. Replacing the template
 retires private routes owned by the previous registration.
 
-If a saved child had to wait for another job to release its output name, the plugin sends
-`CONFIG <id> restore-v1 <template-generation> <previous-revision>` when that child becomes
-eligible. The Agent checks the pending child and issues a fresh decision. The request itself
-does not authorize work.
+When jobs compete for one output name, a private `409` reply to a template restore confirms
+that the plugin reserved the saved child without adopting its settings or starting it.
+The Agent can then forward an authorized Remove for that unpublished child through the
+template, using the child's ID and generation `s<revision>`. It deletes the saved record
+only after the plugin confirms removal. The job's file sources and any other job owning
+the output name are unaffected. A `404` or a missing reply leaves the outcome uncertain.
+
+When only one eligible saved child remains, the plugin sends
+`CONFIG <id> restore-v1 <template-generation> <previous-revision>` once. The Agent checks
+the pending child and issues a fresh decision using its current settings and policy.
+The request itself does not authorize work.
 
 The following command strings travel inside the existing local Function framing. Only the Agent
 can originate the private restore operation. The optional name selects a child of a template.

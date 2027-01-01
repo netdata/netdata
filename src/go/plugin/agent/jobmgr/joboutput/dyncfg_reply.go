@@ -323,6 +323,12 @@ func (dcjc *DynCfgJobController) satisfy(
 	)
 }
 
+// A conflict confirms a reservation without granting any authority to run.
+// A generic not-found reply cannot make that guarantee.
+func restoreConflictResult() lifecycle.SealedResult {
+	return messageResult(409, "collector output name conflicts with another job.")
+}
+
 func restoreResult(r candidateRestore) lifecycle.SealedResult {
 	switch {
 	case r.blocked():
