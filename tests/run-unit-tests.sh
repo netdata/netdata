@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 #
-# Copyright: 2020-2024 (c) Netdata Inc.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Author: Austin S. Hemmelgarn <austin@netdata.cloud>

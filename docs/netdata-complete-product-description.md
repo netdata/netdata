@@ -1,4 +1,4 @@
-# Netdata Features (2026): Full-Stack Observability Platform
+# Netdata Features (2027): Full-Stack Observability Platform
 
 ## Executive Summary
 
@@ -1426,4 +1426,4 @@ Netdata is engineered to take on the complexity of observability, so every team 
 
 ---
 
-*This product description is based on Netdata source code, official documentation and publicly available information as of December 2026.*
+*This product description is based on Netdata source code, official documentation and publicly available information as of January 2027.*

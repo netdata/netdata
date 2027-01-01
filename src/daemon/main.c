@@ -106,7 +106,7 @@ int help(int exitcode) {
             " |   '-'   '-'   '-'   '-'   the AI SRE that learns your stack!              \n"
             " +----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+--->\n"
             "\n"
-            " Copyright 2018-2025 Netdata Inc.\n"
+            " Copyright 2018-2027 Netdata Inc.\n"
             " Released under GNU General Public License v3 or later.\n"
             "\n"
             " Home Page  : https://netdata.cloud\n"

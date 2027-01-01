@@ -1749,7 +1749,7 @@ int main (int argc, char **argv) {
             fprintf(stderr,
                     "\n"
                     " netdata %s %s\n"
-                    " Copyright 2018-2025 Netdata Inc.\n"
+                    " Copyright 2018-2027 Netdata Inc.\n"
                     " Released under GNU General Public License v3 or later.\n"
                     "\n"
                     " This program is a data collector plugin for netdata.\n"

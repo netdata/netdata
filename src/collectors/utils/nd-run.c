@@ -36,7 +36,7 @@ void show_help() {
     fprintf(stdout, "\n");
     fprintf(stdout, "nd-run\n");
     fprintf(stdout, "\n");
-    fprintf(stdout, "Copyright 2025 Netdata Inc.\n");
+    fprintf(stdout, "Copyright 2018-2027 Netdata Inc.\n");
     fprintf(stdout, "\n");
     fprintf(stdout, "A helper to run a command as an unprivileged user without any extra privileges\n");
     fprintf(stdout, "\n");

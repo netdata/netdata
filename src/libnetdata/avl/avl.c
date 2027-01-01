@@ -310,7 +310,7 @@ avl_t *avl_remove(avl_tree_type *tree, avl_t *item) {
 }
 
 /* ------------------------------------------------------------------------- */
-// below are functions by Copyright 2018-2025 Netdata Inc.
+// below are functions by Copyright 2018-2027 Netdata Inc.
 
 // ---------------------------
 // traversing

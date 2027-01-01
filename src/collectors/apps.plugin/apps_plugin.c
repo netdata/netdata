@@ -573,7 +573,7 @@ static void parse_args(int argc, char **argv)
             fprintf(stderr,
                     "\n"
                     " netdata apps.plugin %s\n"
-                    " Copyright 2018-2025 Netdata Inc.\n"
+                    " Copyright 2018-2027 Netdata Inc.\n"
                     " Released under GNU General Public License v3 or later.\n"
                     " All rights reserved.\n"
                     "\n"
