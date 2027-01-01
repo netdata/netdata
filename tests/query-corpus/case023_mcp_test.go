@@ -1126,13 +1126,20 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 	})
 	t.Run("accepted-time", func(t *testing.T) {
 		trackContract(t, "CASE-023/mcp-time-accepted-forms")
-		for _, value := range []any{
-			validTime, validTime + " ", strconv.FormatInt(standard.LastT(), 10), "9999999999", float64(standard.LastT()) + 0.25,
-			"-60", -60.5, "1h ago", "-1d-1h", "2h-3h", "1h 30m ago", "now", "",
-		} {
-			t.Run(fmt.Sprintf("%q", fmt.Sprint(value)), func(t *testing.T) {
-				c023MCPQueryDocument(t, callWithTime(t, "before", value))
-			})
+		for parameter, at := range map[string]int64{"after": fixture.T0, "before": standard.LastT()} {
+			datetime := time.Unix(at, 0).UTC().Format(time.RFC3339)
+			values := []any{
+				datetime, datetime + " ", strconv.FormatInt(at, 10), float64(at) + 0.25,
+				"-60", -60.5, "1h ago", "-1d-1h", "2h-3h", "1h 30m ago", "now", "",
+			}
+			if parameter == "before" {
+				values = append(values, "9999999999")
+			}
+			for _, value := range values {
+				t.Run(fmt.Sprintf("%s=%q", parameter, fmt.Sprint(value)), func(t *testing.T) {
+					c023MCPQueryDocument(t, callWithTime(t, parameter, value))
+				})
+			}
 		}
 	})
 }

@@ -782,7 +782,7 @@
   },
   {
     "name": "CASE-023/mcp-time-accepted-forms",
-    "proves": "MCP before accepts an RFC3339 datetime, a Unix epoch timestamp, seconds relative to now, a duration, now and an empty string for the default"
+    "proves": "MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, seconds relative to now, a duration, now and an empty string for the default"
   },
   {
     "name": "CASE-023/weights-invalid-options",
