@@ -542,45 +542,77 @@ void mcp_params_validate_time_window(time_t *after, time_t *before, time_t now) 
     }
 }
 
+// A number without a unit counts as seconds and can only be the last one: duration_parse() would add up the numbers of
+// "2027-01-01" or "01.01.2027", which are dates without a time and a timezone.
+static bool mcp_params_number_without_unit_inside(const char *s) {
+    while (*s) {
+        if (isalpha((unsigned char)*s) || isspace((unsigned char)*s) || *s == '-' || *s == '+') {
+            s++;
+            continue;
+        }
+
+        char *end;
+        (void)str2ndd(s, &end);
+        if (end == s)
+            return false; // not a number, duration_parse() refuses it
+
+        s = end;
+        while (isspace((unsigned char)*s)) s++;
+        if (*s && !isalpha((unsigned char)*s))
+            return true;
+    }
+
+    return false;
+}
+
 // Parse a time given as a string. Returns false when the string is not a time.
 static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
     // Try to parse as RFC3339 first
     char *endptr = NULL;
     usec_t timestamp_ut = 0;
-    bool parsed_rfc3339 = rfc3339_parse_ut(val_str, &timestamp_ut, &endptr);
 
-    // Check if RFC3339 parsing was successful
     // Note: We check endptr to see if the entire string was consumed
     // We don't check timestamp_ut > 0 because dates before 1970 are valid
-    if (parsed_rfc3339 && endptr && (*endptr == '\0' || isspace((unsigned char)*endptr))) {
-        // Successfully parsed as RFC3339, convert to seconds
-        *t = (time_t)(timestamp_ut / USEC_PER_SEC);
-        return true;
+    if (rfc3339_parse_ut(val_str, &timestamp_ut, &endptr) && endptr) {
+        while (isspace((unsigned char)*endptr)) endptr++;
+        if (!*endptr) {
+            // Successfully parsed as RFC3339, convert to seconds
+            *t = (time_t)(timestamp_ut / USEC_PER_SEC);
+            return true;
+        }
     }
 
+    const char *s = val_str;
+    while (isspace((unsigned char)*s)) s++;
+    if (!*s || mcp_params_number_without_unit_inside(s))
+        return false;
+
     // Check for special "now" keyword first
-    if (strcasecmp(val_str, "now") == 0) {
+    if (strcasecmp(s, "now") == 0) {
         *t = 0;  // "now" means no offset from current time
         return true;
     }
 
-    // A '-' after the first character is a date without a time or a timezone, like "2027-01-01".
-    // duration_parse() would add its numbers up, as seconds.
-    const char *s = val_str;
-    while (isspace((unsigned char)*s)) s++;
-    if (*s && strchr(s + 1, '-'))
-        return false;
+    // Integers have the range of a JSON integer:
+    // - Unix timestamps as strings: "1705318200"
+    // - Relative times as strings: "-3600", "-86400"
+    errno = 0;
+    long long seconds = strtoll(s, &endptr, 10);
+    if (endptr != s && !errno) {
+        while (isspace((unsigned char)*endptr)) endptr++;
+        if (!*endptr) {
+            *t = (time_t)seconds;
+            return true;
+        }
+    }
 
     // Try duration parsing for human-readable durations
     // This handles human-readable durations like:
     // - "7d", "7 days", "2h", "30m"
     // - "7 days ago", "2h ago" (negative)
     // - Complex expressions: "1d12h", "2h30m ago"
-    // and integers:
-    // - Unix timestamps as strings: "1705318200"
-    // - Relative times as strings: "-3600", "-86400"
     int64_t duration_seconds;
-    if (duration_parse(val_str, &duration_seconds, "s", "s")) {
+    if (duration_parse(s, &duration_seconds, "s", "s")) {
         *t = (time_t)duration_seconds;
         return true;
     }
@@ -588,22 +620,46 @@ static bool mcp_params_parse_time_string(const char *val_str, time_t *t) {
     return false;
 }
 
-// Refuse a value that mcp_params_parse_time() would replace with its default
+// Parse a time given as a JSON value. Returns false when the value is not a time.
+static bool mcp_params_parse_time_value(struct json_object *obj, time_t *t) {
+    if (json_object_is_type(obj, json_type_int)) {
+        *t = (time_t)json_object_get_int64(obj);
+        return true;
+    }
+
+    if (json_object_is_type(obj, json_type_double)) {
+        int64_t seconds;
+        if (!parser_round_number_to_int64(json_object_get_double(obj), &seconds))
+            return false;
+
+        *t = (time_t)seconds;
+        return true;
+    }
+
+    if (!json_object_is_type(obj, json_type_string))
+        return false;
+
+    // A NUL inside the JSON string would hide the rest of it
+    const char *val_str = json_object_get_string(obj);
+    return val_str && strlen(val_str) == (size_t)json_object_get_string_len(obj) &&
+           mcp_params_parse_time_string(val_str, t);
+}
+
+// Refuse a value that mcp_params_parse_time() would replace with its default. An empty string asks for the default.
 static bool mcp_params_check_time(struct json_object *params, const char *name, BUFFER *error) {
     struct json_object *obj = NULL;
-    if (!params || !json_object_object_get_ex(params, name, &obj) || !obj || json_object_is_type(obj, json_type_int))
-        return true;
-
     time_t t;
-    const char *val_str = json_object_is_type(obj, json_type_string) ? json_object_get_string(obj) : NULL;
-    if (val_str && (!*val_str || mcp_params_parse_time_string(val_str, &t)))
+    if (!params || !json_object_object_get_ex(params, name, &obj) || !obj ||
+        (json_object_is_type(obj, json_type_string) && !json_object_get_string_len(obj)) ||
+        mcp_params_parse_time_value(obj, &t))
         return true;
 
     if (error) {
         buffer_flush(error);
         buffer_sprintf(error, "Invalid value for parameter '%s'. Use an RFC3339 datetime with a time and a timezone "
-                              "(e.g. \"2024-01-15T10:30:00Z\"), a Unix epoch timestamp in seconds, or a number of "
-                              "seconds relative to now (e.g. -3600).", name);
+                              "(e.g. \"2024-01-15T10:30:00Z\"), a Unix epoch timestamp in seconds, a number of "
+                              "seconds relative to now (e.g. -3600), a duration (e.g. \"-7d\" or \"7 days ago\"), "
+                              "\"now\", or an empty string for the default.", name);
     }
     return false;
 }
@@ -672,21 +728,8 @@ time_t mcp_params_parse_time(struct json_object *params, const char *name, time_
     if (!json_object_object_get_ex(params, name, &obj) || !obj)
         return default_value;
 
-    // First try as integer
-    if (json_object_is_type(obj, json_type_int))
-        return json_object_get_int64(obj);
-
-    // Then try as string
-    if (json_object_is_type(obj, json_type_string)) {
-        const char *val_str = json_object_get_string(obj);
-        if (!val_str || !*val_str)
-            return default_value;
-
-        time_t t;
-        return mcp_params_parse_time_string(val_str, &t) ? t : default_value;
-    }
-
-    return default_value;
+    time_t t;
+    return mcp_params_parse_time_value(obj, &t) ? t : default_value;
 }
 
 // Schema generation for individual time parameter
