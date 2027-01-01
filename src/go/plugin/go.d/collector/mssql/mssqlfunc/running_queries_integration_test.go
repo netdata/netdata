@@ -20,6 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const idleNotePattern = "^Idle, transaction open for .+\\. Query is its last one, " +
+	"which may not be the one that took the locks$"
+
 // Creates its own database and logins and drops them. Run with MSSQL_DSN of a sysadmin login and
 // go test -tags=integration -run TestIntegration_RunningQueries.
 func TestIntegration_RunningQueries(t *testing.T) {
@@ -62,11 +65,7 @@ func TestIntegration_RunningQueries(t *testing.T) {
 				Query:        "UPDATE dbo.t SET v = 3 WHERE id = 2 OPTION (RECOMPILE)",
 			},
 		}, rows.blocking("root", "middle", "leaf"))
-		assert.Regexp(
-			t,
-			`^Idle, transaction open for .+\. Query is its last one, which may not be the one that took the locks$`,
-			rows.byApp["root"]["Note"],
-		)
+		assert.Regexp(t, idleNotePattern, rows.byApp["root"]["Note"])
 		assert.Nil(t, rows.byApp["middle"]["Note"])
 		assert.Nil(t, rows.byApp["leaf"]["Note"])
 
@@ -444,7 +443,7 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 					delete(rows.byApp[app], changing)
 				}
 				if app == "holder" { // its note has the age of the transaction
-					assert.Regexp(t, "^Idle, transaction open for ", rows.byApp[app]["Note"])
+					assert.Regexp(t, idleNotePattern, rows.byApp[app]["Note"])
 					delete(rows.byApp[app], "Note")
 				}
 			}

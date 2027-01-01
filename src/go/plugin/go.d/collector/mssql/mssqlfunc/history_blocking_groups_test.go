@@ -542,6 +542,9 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 		blocker.Status, blocker.Query = "sleeping", fmt.Sprintf("SELECT %d", i)
 		idleAfterMany = append(idleAfterMany, blocker)
 	}
+	// The ranking of queries drops this one when another idle blocker comes after all of idleAfterMany.
+	droppedQuery := rootBlocker(51, 2, time.Minute, "app")
+	droppedQuery.Query = fmt.Sprintf("SELECT %d", mainValueLimit-1)
 	tests := map[string]struct {
 		samples []sample
 		want    []string // parts of the note, none for no note
@@ -592,6 +595,10 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 		},
 		"idle blockers ran the main query last, and many others": {
 			samples: []sample{{idle}, {rootBlocker(51, 50, time.Minute, "app")}, idleAfterMany},
+			want:    []string{"For idle blockers, Main Query is the last one"},
+		},
+		"idle blockers ran the main query last, before the ranking dropped it for a time": {
+			samples: []sample{idleAfterMany, {idle}, {droppedQuery}},
 			want:    []string{"For idle blockers, Main Query is the last one"},
 		},
 		"idle blockers ran another query last": {
