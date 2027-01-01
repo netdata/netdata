@@ -50,7 +50,7 @@ prerequisites. In Go work, read `src/go/AGENTS.md` and the relevant subtree inst
 | Prometheus chart profile | `.agents/skills/collectors-prometheus-profiles/SKILL.md`; source and real-pipeline validation for the affected profile, with review action boundaries retained |
 | Interactive Function | `src/go/plugin/framework/functions/README.md`, `src/plugins.d/FUNCTION_UI_SCHEMA.json`, `src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md` |
 | Topology producer | `.agents/skills/topology-authoring/SKILL.md`, `src/go/pkg/topology/v1`, `src/plugins.d/FUNCTION_TOPOLOGY_SCHEMA.json` |
-| Auto-discovery rule edit | Rules under `src/go/plugin/go.d/config/go.d/sd/`; engine `src/go/plugin/agent/discovery/` |
+| Auto-discovery rule edit | Rules under `src/go/plugin/go.d/config/go.d/sd/`; engine `src/go/plugin/agent/discovery/`. In `docker.conf` and `net_listeners.conf` targets are per port and an identity match alone matches every port of the service: a rule MUST match the collector's port, or exclude the service's other known ports; a multi-port service gets a case in `TestStockRulesMatchOnlyTheCollectorPort` |
 | New go.d discoverer or changed discovery capability, ownership or lifecycle | `.agents/skills/collectors-go-design/SKILL.md#the-collector-design-note` and its architecture gate; implementation under `src/go/plugin/go.d/discovery/sdext/discoverer/`; shared engine under `src/go/plugin/agent/discovery/` |
 | Managed OTel jobs or bundled Collector components | `src/go/plugin/otelcol/collector/pipeline/` for job lifecycle, `src/go/otel-collector/factories.go` for component selection, and `tests/otelcol/` for real-worker coverage |
 | OTEL ingestion or mapping | `src/crates/otel-plugin/`, `src/crates/otel-ingestor/` and `./dashboard-shaping.md` |

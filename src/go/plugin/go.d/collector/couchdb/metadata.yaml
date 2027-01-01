@@ -53,8 +53,8 @@ modules:
           description: |
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - The `net_listeners` discoverer matches processes that listen on port 5984 or have `couchdb` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers that use the official `couchdb` image or expose port 5984, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - The `net_listeners` discoverer matches processes that listen on port 5984, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that expose port 5984, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs connect over plain HTTP, without credentials. CouchDB 3.0 and later refuse them the statistics, so the jobs fail to start: add a job yourself with the credentials from Prerequisites.
         limits:

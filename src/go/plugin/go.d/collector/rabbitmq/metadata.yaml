@@ -48,14 +48,14 @@ modules:
           description: |
             The stock configuration defines no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
-            - The `net_listeners` discoverer matches processes that listen on port 15672 or have `rabbitmq` in their command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers that expose port 15672 or use a `rabbitmq` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - The `net_listeners` discoverer matches processes that listen on port 15672, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers that expose port 15672, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs log in as the `guest` user, without queue metrics. RabbitMQ creates the `guest` user with the `administrator` tag. Its packages let it log in only from localhost, while its official Docker image lets it log in from any address. If you removed the `guest` user or changed its password, the discovered jobs fail to start: add a job yourself with the user from Prerequisites.
 
             In a cluster, service discovery creates a job for every node that it finds, and every job charts the whole cluster. To chart each cluster once, disable the collector on all Agents but one with `rabbitmq: no` under `modules` in `go.d.conf`.
 
-            Both rules can also match other ports of RabbitMQ, such as the AMQP port 5672 or the Prometheus port 15692. The jobs for those ports fail to start, with errors such as `malformed HTTP response` or `404` (see Troubleshooting). You can ignore them when another job collects the cluster.
+            Both rules match only port 15672, the default port of the management API. If the management API uses another port, service discovery does not find it: add a job yourself, or change the port in the rule.
         limits:
           description: |
             - Netdata sends the requests in the order `/api/overview`, `/api/nodes`, `/api/vhosts`, `/api/queues`, and stops at the first one that fails during collection. The charts of that request and of the requests after it show gaps until the next successful collection.
@@ -300,12 +300,12 @@ modules:
               Set the port of the `http` listener in `url`. If RabbitMQ starts later than Netdata, also set `autodetection_retry`.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": net/http: HTTP/1.x transport connection broken: malformed HTTP response \"AMQP`bytes`\""
             cause: |
-              `url` points at the AMQP port of RabbitMQ, 5672 by default, instead of its management API. Service discovery can create such jobs, because its rules can match every port of RabbitMQ.
+              `url` points at the AMQP port of RabbitMQ, 5672 by default, instead of its management API.
             fix: |
-              Set the port of the management API in `url`, 15672 by default. You can ignore the failed jobs of service discovery when another job collects the cluster.
+              Set the port of the management API in `url`, 15672 by default.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": context deadline exceeded"
             cause: |
-              RabbitMQ did not answer within `timeout`. The address is wrong, a firewall drops the requests, or RabbitMQ is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`, and it can name the other API paths. Jobs that service discovery creates for the inter-node port 25672 also fail this way.
+              RabbitMQ did not answer within `timeout`. The address is wrong, a firewall drops the requests, or RabbitMQ is too busy to answer in time. The same problem can also read `request canceled` and end with `(Client.Timeout exceeded while awaiting headers)`, and it can name the other API paths.
             fix: |
               Send the request from the Netdata host, and see how long it takes:
 
@@ -316,7 +316,7 @@ modules:
               If it succeeds but is slow, increase `timeout`. If it never finishes, check the address and the firewall.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": EOF"
             cause: |
-              The server at `url` closed the connection without an HTTP answer. `url` points at a port of RabbitMQ that does not serve HTTP, such as the Erlang port mapper on 4369. Service discovery can create such jobs.
+              The server at `url` closed the connection without an HTTP answer. `url` points at a port of RabbitMQ that does not serve HTTP, such as the Erlang port mapper on 4369.
             fix: |
               Set the port of the management API in `url`, 15672 by default.
           - error: "error on HTTP request to '`url`/api/whoami': Get \"`url`/api/whoami\": dial tcp: lookup `host` on `resolver`: no such host"

@@ -55,8 +55,8 @@ modules:
           description: |
             The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) detects Couchbase on the same host and in Docker containers:
 
-            - Its `net_listeners` discoverer matches a process that listens on TCP port 8091 or has `couchbase` in its command line, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - Its `docker` discoverer matches a container that exposes port 8091 or runs a `couchbase` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - Its `net_listeners` discoverer matches a process that listens on TCP port 8091, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - Its `docker` discoverer matches a container that exposes port 8091, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             Detected jobs have no credentials, and Couchbase answers them with HTTP status 401 once the cluster is set up. Add a job with the user from [Create a monitoring user](#create-a-monitoring-user) and the same name, such as `local`, to replace the detected one.
         limits:

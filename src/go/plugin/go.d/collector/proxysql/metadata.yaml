@@ -68,8 +68,8 @@ modules:
           description: |
             The stock configuration has no jobs. The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them:
 
-            - The `net_listeners` discoverer matches processes listening on TCP port 6032, or whose command name is `proxysql`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
-            - The `docker` discoverer matches containers exposing port 6032 or using a `proxysql` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
+            - The `net_listeners` discoverer matches processes listening on TCP port 6032, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `docker` discoverer matches containers exposing port 6032, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs connect as the default user `stats` with the password `stats`. ProxySQL accepts this user only from its own host, so the jobs for containers fail. For them, [add a stats user for remote monitoring](#add-a-stats-user-for-remote-monitoring) and a job that uses it, with the same name as the detected job.
         limits:

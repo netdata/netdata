@@ -95,7 +95,7 @@ setup:
             # services rules ship in the stock conf — the snippet below is illustrative only
             services:
               - id: redis
-                match: '{{ or (eq .Port "6379") (eq .Comm "redis-server") }}'
+                match: '{{ or (eq .Port "6379") (and (eq .Comm "redis-server") (not (eq .Port "16379" "26379"))) }}'
                 config_template: |
                   {{ job "name" "local" "address" (printf "redis://@%s" .Address) }}
         - name: 'Faster scan interval'
@@ -108,7 +108,7 @@ setup:
             services: [ ]
 services:
   description: |
-    A `services:` rule turns each discovered listener into one or more collector jobs. The stock conf carries ~100 curated rules — most rules match on a `(.Port, .Comm)` pair (or just `.Comm` / `.Cmdline` for services with non-default ports), and most templates use `name: local` plus the canonical `.Address` to point the collector at the listener.
+    A `services:` rule turns each discovered listener into one or more collector jobs. The stock conf carries ~100 curated rules — most rules match on a `(.Port, .Comm)` or `(.Port, .Cmdline)` pair, or on `.Port` alone, and most templates use `name: local` plus the canonical `.Address` to point the collector at the listener.
 
     The shared rule model — function reference (`match`, `glob`, sprig, `regexFind`, `trimPrefix`, `promPort`), `config_template` rendering rules, and the `missingkey=error` failure semantics — lives on the [Service Discovery](/src/collectors/SERVICE-DISCOVERY.md) hub page. The notes below are `net_listeners`-specific.
   evaluation:
@@ -118,9 +118,14 @@ services:
       - name: 'Match by .Port AND .Comm where possible'
         description: |
           The idiomatic stock pattern is `{{ and (eq .Port "PORT") (eq .Comm "PROCESS") }}` — porty + processy. This avoids picking up the wrong process on the right port (e.g. an HTTP exporter listening on `:80` is not Apache).
-      - name: 'For services with non-standard ports, use .Cmdline + glob'
+
+          Always check the port. The discoverer creates a target for every listening socket, and `.Comm` and `.Cmdline` are the same on every port of a process. A rule without a port condition renders a job for each port the process listens on, and only the port that serves the collector's endpoint works. Jobs with the same name are tried one after another until one starts, so the other ports add failed attempts and log errors, and if none starts, the job can show a wrong port.
+      - name: 'For interpreted services, use .Cmdline + glob'
         description: |
-          Some services (Logstash, RabbitMQ, ZooKeeper, Tomcat, …) listen on default ports but identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*rabbitmq*"`.
+          Some services (Logstash, Tomcat, …) identify themselves through their command line, not their `.Comm` (which is a generic `java`, `python`, …). Stock rules for these use `glob .Cmdline "*tomcat*"` or `glob .Cmdline "*logstash*"`, together with the port.
+      - name: 'For services that move ports, exclude their other ports'
+        description: |
+          A service installed on the host can run on another port. To find it there, match the default port, or the process on any port except the service's other known ports: `{{ or (eq .Port "6379") (and (eq .Comm "redis-server") (not (eq .Port "16379" "26379"))) }}`. The stock mysql and redis rules use this shape. The memcached rule matches `memcached` on any port unless its command line names Couchbase, whose own memcached serves other ports, and the openldap rule matches `slapd` on any port except 636. Use it only when the service's other ports are known and fixed. Services whose other ports depend on configuration or plugins (RabbitMQ, Couchbase, CouchDB, Elasticsearch) are matched on their default port only.
       - name: 'Use `match "sp"` for variant patterns'
         description: |
           When you want to match any of several short patterns, simple-patterns (`match "sp" .Comm "mysqld mariadbd"`) is shorter than nested `or (eq ...) (eq ...)`. See the hub page for matcher types.
@@ -146,7 +151,7 @@ services:
         description: 'Process basename (`comm` field — kernel-truncated to 15 chars). Examples: `nginx`, `mysqld`, `redis-server`. Best for native daemons.'
       - name: '.Cmdline'
         type: 'string'
-        description: 'Full process command line. Use `glob .Cmdline "*pattern*"` or `regexFind` (from sprig) to match interpreters that hide the real service name behind `java`/`python`/`node` (e.g. RabbitMQ, Logstash, ZooKeeper, Spigot).'
+        description: 'Full process command line. Use `glob .Cmdline "*pattern*"` or `regexFind` (from sprig) to match interpreters that hide the real service name behind `java`/`python`/`node` (e.g. Cassandra, Logstash, Tomcat, Spigot).'
       - name: '.Address'
         type: 'string'
         description: 'Convenience `IPAddress:Port` — used in nearly every stock rule template.'
@@ -156,29 +161,23 @@ services:
       - name: 'Port + Comm (idiomatic)'
         description: 'The most common stock-rule shape. Match the canonical port AND the canonical process name.'
         config: |
-          - id: redis
-            match: '{{ or (eq .Port "6379") (eq .Comm "redis-server") }}'
+          - id: rethinkdb
+            match: '{{ and (eq .Port "28015") (eq .Comm "rethinkdb") }}'
             config_template: |
-              {{ job "name" "local" "address" (printf "redis://@%s" .Address) }}
-      - name: 'Comm + Cmdline glob (for interpreted services)'
+              {{ job "name" "local" "address" .Address }}
+      - name: 'Port + Cmdline glob (for interpreted services)'
         description: 'When the process is `java`/`python`/`node` and the real service name lives in the command line.'
         config: |
-          - id: rabbitmq
-            match: '{{ or (eq .Port "15672") (glob .Cmdline "*rabbitmq*") }}'
+          - id: logstash
+            match: '{{ and (eq .Port "9600") (glob .Cmdline "*logstash*") }}'
             config_template: |
-              {{ job
-                "name" "local"
-                "url" (printf "http://%s" .Address)
-                "username" "guest"
-                "password" "guest"
-                "collect_queues_metrics" false
-              }}
+              {{ job "name" "local" "url" (printf "http://%s" .Address) }}
       - name: 'Multiple jobs from one target'
         description: |
-          When one running service should produce multiple collector jobs — for example, MySQL exposing both a Unix-socket DSN and a TCP DSN. Call `job` once for each collector job, in the desired order.
+          When one running service should produce multiple collector jobs — for example, MySQL exposing both a Unix-socket DSN and a TCP DSN. Call `job` once for each collector job, in the desired order. The rule is the stock one: it also matches `mysqld` or `mariadbd` on another port, except the X Protocol, group replication and administrative ports.
         config: |
           - id: mysql
-            match: '{{ or (eq .Port "3306") (eq .Comm "mysqld" "mariadbd") }}'
+            match: '{{ or (eq .Port "3306") (and (eq .Comm "mysqld" "mariadbd") (not (eq .Port "33060" "33061" "33062"))) }}'
             config_template: |
               {{ job "name" "local" "dsn" "netdata@unix(/var/run/mysqld/mysqld.sock)/" }}
               {{ job "name" "local" "dsn" (printf "netdata@tcp(%s)/" .Address) }}
@@ -237,7 +236,7 @@ troubleshooting:
 
           - Is the service actually listening (`ss -tlnp | grep <name>`)?
           - Does the stock conf have a rule for it? See `/etc/netdata/go.d/sd/net_listeners.conf`.
-          - Is the service on a non-standard port? Stock rules typically gate on the canonical port. Add a rule keyed on `.Comm` or `.Cmdline` for non-default ports.
+          - Is the service on a non-standard port? Most stock rules match the default port only. The mysql, redis and memcached rules also match their process on other ports, and the openldap rule matches `slapd` on any port except 636. For other services, add a rule with your port, together with `.Comm` or `.Cmdline`, or add a job.
           - Is the process name truncated past 15 chars? `.Comm` is kernel-truncated; use `.Cmdline` instead.
       - name: 'Wrong module picked'
         description: |

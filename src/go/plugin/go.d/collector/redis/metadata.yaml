@@ -81,7 +81,7 @@ modules:
 
             The Netdata Agent [service discovery](/src/collectors/SERVICE-DISCOVERY.md) also creates jobs automatically:
 
-            - The `net_listeners` discoverer matches processes listening on TCP port 6379, or whose command name is `redis-server`, and creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
+            - The `net_listeners` discoverer matches processes listening on TCP port 6379, or `redis-server` processes on any other port except the cluster bus port 16379 and the Sentinel port 26379. It creates a job named `local` with the discovered address. The rule lives in `go.d/sd/net_listeners.conf`.
             - The `docker` discoverer matches containers exposing port 6379 or using a `redis` image, and creates a job named `docker_` followed by the container name. The rule lives in `go.d/sd/docker.conf`.
 
             These jobs connect without credentials. If the server requires a password, they fail, and you need to add a job with credentials.
