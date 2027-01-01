@@ -46,7 +46,7 @@ void print_help() {
             "\n"
             "netdata cups.plugin %s\n"
             "\n"
-            "Copyright 2018-2025 Netdata Inc.\n"
+            "Copyright 2018-2027 Netdata Inc.\n"
             "Original Author: Simon Nagl <simon.nagl@gmx.de>\n"
             "Released under GNU General Public License v3+.\n"
             "\n"

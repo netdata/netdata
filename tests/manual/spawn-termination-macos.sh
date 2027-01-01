@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 #
-# Copyright: 2026 (c) Netdata Inc.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Does a long-running powermetrics child die when netdata closes its stdout?

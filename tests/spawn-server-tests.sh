@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 #
-# Copyright: 2026 (c) Netdata Inc.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Runs the spawn-server unit tests against an already-built tree.

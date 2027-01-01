@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Netdata Inc.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Prepare new fleet images without changing an installed Agent or the source package."""
