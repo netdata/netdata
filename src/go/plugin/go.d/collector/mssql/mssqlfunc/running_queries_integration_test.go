@@ -421,6 +421,10 @@ WHERE s.is_user_process = 0 AND r.blocking_session_id = @id`, holder)
 					assert.NotNil(t, orNotApplicable(rows.byApp[app], changing), "%s of %s", changing, app)
 					delete(rows.byApp[app], changing)
 				}
+				if app == "holder" { // its note has the age of the transaction
+					assert.Regexp(t, "^Idle, transaction open for ", rows.byApp[app]["Note"])
+					delete(rows.byApp[app], "Note")
+				}
 			}
 			assert.Equal(t, want.byApp[app], got.byApp[app])
 		}

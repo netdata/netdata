@@ -2353,7 +2353,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "Says when the session is idle, so that Query is only its last one, and for how long its transaction has been open. Empty for a running request."
+                description: "Says when the session is idle, so that Query is only its last one, and for how long its transaction has been open, if that is known. Empty for a running request."
               - name: Login
                 type: string
                 unit: ""
@@ -2881,7 +2881,7 @@ modules:
               - name: Note
                 type: string
                 unit: ""
-                description: "For a blocker that was idle in its last sample, says so and for how long its transaction had been open: Query is then only its last one. Also says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. For missing samples or blockers, how much time they are and the main reason. In the other views, whether Main Query is the last one of idle blockers, and why the single blockers add up to less."
+                description: "For a blocker that was idle in its last sample, says so: Query is then only its last one. Also says for how long its transaction had been open. SQL Server reports do not have that time. Says when Blocked Sessions leaves out rows that an earlier version of Netdata recorded. For missing samples or blockers, how much time they are and the main reason. In the other views, whether Main Query is the last one of idle blockers, and why the single blockers add up to less."
               - name: Login
                 type: string
                 unit: ""

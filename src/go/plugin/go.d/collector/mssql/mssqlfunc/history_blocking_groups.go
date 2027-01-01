@@ -30,8 +30,8 @@ type blockerGroup struct {
 
 	blockers blockerLines
 	queries  tally[string] // of blockers that are sessions
-	// idleQueries are those of idle blockers, which ran them last.
-	idleQueries tally[string]
+	// idleQueries has the keys of queries that an idle blocker ran last. It can have some that queries dropped.
+	idleQueries map[string]bool
 	older       bool // has rows without FieldRootBlocker
 
 	lastSample        string // ID of the one added last
@@ -63,6 +63,8 @@ func (b *blockerGroups) add(row *sessionhistory.StoredSession, selected time.Dur
 			last:     row.Time,
 			byBar:    make([]time.Duration, b.bars.count),
 			blockers: make(blockerLines),
+
+			idleQueries: make(map[string]bool),
 		}
 		b.groups[id] = group
 	}
@@ -91,12 +93,23 @@ func (g *blockerGroup) add(row *sessionhistory.StoredSession, selected time.Dura
 	g.older = g.older || row.RootBlocker == ""
 	g.blockers.add(row, selected)
 	if row.Head == sessionhistory.HeadSession && row.Query != "" {
-		waited := time.Duration(blocked) * selected
-		g.queries.add(row.Query, waited, g.samples, mainValueLimit, strings.Compare)
+		g.queries.add(row.Query, time.Duration(blocked)*selected, g.samples, mainValueLimit, strings.Compare)
 		if row.Session.Idle() {
-			g.idleQueries.add(row.Query, waited, g.samples, mainValueLimit, strings.Compare)
+			g.addIdleQuery(row.Query)
 		}
 	}
+}
+
+// addIdleQuery takes a query that was just added to queries. To stay within the same limit, it forgets those that are no
+// longer there and so cannot be the main one.
+func (g *blockerGroup) addIdleQuery(query string) {
+	if !g.idleQueries[query] && len(g.idleQueries) == mainValueLimit {
+		maps.DeleteFunc(g.idleQueries, func(known string, _ bool) bool {
+			_, ok := g.queries.times[known]
+			return !ok
+		})
+	}
+	g.idleQueries[query] = true
 }
 
 // mainQuery returns the query of the blockers that caused the most waiting, if it is known.
@@ -111,7 +124,7 @@ func (g *blockerGroup) mainQuery() string {
 // shows. The timeframe ends at end.
 func (g *blockerGroup) note(end time.Time, mainQuery string) string {
 	var notes []string
-	if _, idle := g.idleQueries.times[mainQuery]; idle {
+	if g.idleQueries[mainQuery] {
 		notes = append(notes, "For idle blockers, Main Query is the last one that they ran, which may not be the one "+
 			"that took the locks")
 	}

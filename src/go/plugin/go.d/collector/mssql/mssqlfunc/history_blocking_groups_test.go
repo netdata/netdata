@@ -536,6 +536,12 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 	idle.Status = "sleeping"
 	idleAfterAnother := idle
 	idleAfterAnother.Query = "SELECT 1"
+	var idleAfterMany sample
+	for i := range mainValueLimit {
+		blocker := rootBlocker(100+i, 2, time.Minute, "app")
+		blocker.Status, blocker.Query = "sleeping", fmt.Sprintf("SELECT %d", i)
+		idleAfterMany = append(idleAfterMany, blocker)
+	}
 	tests := map[string]struct {
 		samples []sample
 		want    []string // parts of the note, none for no note
@@ -582,6 +588,10 @@ func TestBlockingHistory_GroupNotes(t *testing.T) {
 		},
 		"idle blockers ran the main query last": {
 			samples: []sample{{idle}, {rootBlocker(51, 2, time.Minute, "app")}},
+			want:    []string{"For idle blockers, Main Query is the last one"},
+		},
+		"idle blockers ran the main query last, and many others": {
+			samples: []sample{{idle}, {rootBlocker(51, 50, time.Minute, "app")}, idleAfterMany},
 			want:    []string{"For idle blockers, Main Query is the last one"},
 		},
 		"idle blockers ran another query last": {

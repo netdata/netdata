@@ -351,8 +351,8 @@ neither samples nor SQL Server reports, so it can say less than in
 `mssql:query-waits`. The row `blockers_missing` means that samples lack
 some blockers, so the ranking can be wrong. `Note` marks blockers that were
 idle in their last sample, as in `mssql:running-queries`: do not take their
-`Query` for the cause. SQL Server reports are best
-effort, so an empty result cannot rule out blocking.
+`Query`, or `Main Query` in the other views, for the cause. SQL Server
+reports are best effort, so an empty result cannot rule out blocking.
 `mssql:session-history` (logs) shows requests and blockers sampled every
 10 seconds, plus recovered reports. All three use `server` instead of
 `__job` and serve retained history even after a job is disabled or
