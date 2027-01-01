@@ -1,0 +1,239 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Siemens S7 collector configuration.",
+    "type": "object",
+    "properties": {
+      "address": {
+        "title": "Address",
+        "description": "Address of the controller, with the port if it is not 102.",
+        "type": "string",
+        "default": "127.0.0.1:102"
+      },
+      "rack": {
+        "title": "Rack",
+        "description": "Rack of the CPU.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 7,
+        "default": 0
+      },
+      "slot": {
+        "title": "Slot",
+        "description": "Slot of the CPU in its rack.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 31,
+        "default": 1
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Time to wait for a connection or an answer, in seconds.",
+        "type": "number",
+        "minimum": 0.1,
+        "default": 2
+      },
+      "request_delay": {
+        "title": "Request delay",
+        "description": "Pause between two requests to the controller, in seconds.",
+        "type": "number",
+        "minimum": 0,
+        "default": 0.02
+      },
+      "tags": {
+        "title": "Tags",
+        "description": "Values to read from the controller.",
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "title": "Tag",
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "description": "Name of the value, in lowercase letters, digits and underscores. It names the chart.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "address": {
+              "title": "Address",
+              "description": "Address in the controller, such as `DB10.DBD4`, `DB10.DBX2.0`, `MW20`, `I0.1` or `QB0`.",
+              "type": "string"
+            },
+            "type": {
+              "title": "Type",
+              "description": "Data type of the value, as in STEP 7. Leave empty for `bool`, `byte`, `word` or `dword`, depending on the address.",
+              "type": "string",
+              "enum": [
+                "",
+                "bool",
+                "byte",
+                "usint",
+                "sint",
+                "word",
+                "uint",
+                "int",
+                "dword",
+                "udint",
+                "dint",
+                "real",
+                "lword",
+                "ulint",
+                "lint",
+                "lreal"
+              ],
+              "default": ""
+            },
+            "unit": {
+              "title": "Unit",
+              "description": "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`.",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "description": "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`).",
+              "type": "string",
+              "enum": [
+                "gauge",
+                "counter"
+              ],
+              "default": "gauge"
+            },
+            "scale": {
+              "title": "Scale",
+              "description": "Number to multiply the raw value by. Leave empty for no scaling.",
+              "type": "number"
+            },
+            "offset": {
+              "title": "Offset",
+              "description": "Number to add after scaling. Leave empty to add nothing.",
+              "type": "number"
+            },
+            "family": {
+              "title": "Family",
+              "description": "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags.",
+              "type": "string"
+            },
+            "labels": {
+              "title": "Labels",
+              "description": "Labels that tell apart tags with the same name, such as `zone` with the value `1`.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "name",
+            "address"
+          ]
+        }
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 60
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "address",
+      "tags"
+    ]
+  },
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "address",
+            "rack",
+            "slot",
+            "timeout",
+            "request_delay"
+          ]
+        },
+        {
+          "title": "Tags",
+          "fields": [
+            "tags"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
+          ]
+        }
+      ]
+    },
+    "address": {
+      "ui:help": "For example `192.0.2.10`."
+    },
+    "slot": {
+      "ui:help": "S7-1200 and S7-1500: 1. S7-300: 2. S7-400: see the hardware configuration."
+    },
+    "request_delay": {
+      "ui:help": "Raise it for slow devices."
+    },
+    "tags": {
+      "ui:listFlavour": "list",
+      "items": {
+        "name": {
+          "ui:placeholder": "oil_temperature"
+        },
+        "address": {
+          "ui:placeholder": "DB10.DBD4",
+          "ui:help": "The letter after `DB` gives the size: `X` is a bit, `B` is 1 byte, `W` is 2 and `D` is 4. For types of 8 bytes, write the first byte, such as `DB10.DBB8`."
+        },
+        "unit": {
+          "ui:placeholder": "Celsius"
+        },
+        "scale": {
+          "ui:placeholder": "0.1"
+        },
+        "offset": {
+          "ui:placeholder": "-40"
+        },
+        "family": {
+          "ui:placeholder": "Spindle"
+        }
+      }
+    },
+    "update_every": {
+      "ui:help": "Controllers have little time to spare for communication. Go below 10 seconds only if the controller can take it."
+    },
+    "autodetection_retry": {
+      "ui:help": "A machine that is switched off when Netdata starts is then monitored once it is on."
+    },
+    "vnode": {
+      "ui:placeholder": "press-line-4",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}

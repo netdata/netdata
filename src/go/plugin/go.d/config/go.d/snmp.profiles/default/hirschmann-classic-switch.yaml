@@ -1,0 +1,110 @@
+extends:
+  - _system-base.yaml
+  - _std-if-mib.yaml
+
+selector:
+  - sysobjectid:
+      include:
+        - 1.3.6.1.4.1.248.14.10.*
+
+metadata:
+  device:
+    fields:
+      vendor:
+        value: "Hirschmann"
+      type:
+        value: "Switch"
+
+# - HMPRIV-MGMT-SNMP-MIB, the classic platform (RS, MS, MACH, OCTOPUS). Switches with HiOS (1.3.6.1.4.1.248.11.*) use the
+#   HM2 modules instead and are not covered.
+#   https://github.com/librenms/librenms/blob/master/mibs/hirschmann/HMPRIV-MGMT-SNMP-MIB
+
+metrics:
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    symbol:
+      name: cpu.usage  # hmCpuUtilization
+      OID: 1.3.6.1.4.1.248.14.2.15.2.1.0
+      chart_meta:
+        family: 'System/CPU/Usage'
+        description: Current CPU utilization of the switch.
+        unit: "%"
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    symbol:
+      name: memory.used  # hmMemoryAllocated
+      OID: 1.3.6.1.4.1.248.14.2.15.3.1.0
+      scale_factor: 1024
+      chart_meta:
+        family: 'System/Memory/Used'
+        description: Memory the switch currently uses.
+        unit: "By"
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    symbol:
+      name: memory.free  # hmMemoryFree
+      OID: 1.3.6.1.4.1.248.14.2.15.3.2.0
+      scale_factor: 1024
+      chart_meta:
+        family: 'System/Memory/Free'
+        description: Memory the switch currently has free.
+        unit: "By"
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    symbol:
+      name: hmTemperature
+      OID: 1.3.6.1.4.1.248.14.2.5.1.0
+      chart_meta:
+        family: 'Hardware/Sensor/Temperature/Value'
+        description: Temperature inside the switch.
+        unit: "Cel"
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    table:
+      name: hmPSTable
+      OID: 1.3.6.1.4.1.248.14.1.2
+    symbols:
+      - name: hmPSState
+        OID: 1.3.6.1.4.1.248.14.1.2.1.3
+        chart_meta:
+          family: 'Hardware/Power/Supply/Status'
+          description: Operational state of the power supply.
+          unit: "{status}"
+        mapping:
+          1: ok
+          2: failed
+          3: not_installed
+          4: unknown
+    metric_tags:
+      - tag: system_index
+        index: 1
+      - tag: power_supply_index
+        index: 2
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    table:
+      name: hmFanTable
+      OID: 1.3.6.1.4.1.248.14.1.3
+    symbols:
+      - name: hmFanState
+        OID: 1.3.6.1.4.1.248.14.1.3.1.3
+        chart_meta:
+          family: 'Hardware/Fan/Status'
+          description: Operational state of the fan.
+          unit: "{status}"
+        mapping:
+          1: ok
+          2: failed
+    metric_tags:
+      - tag: system_index
+        index: 1
+      - tag: fan_index
+        index: 2
+  - MIB: HMPRIV-MGMT-SNMP-MIB
+    symbol:
+      name: hmRS2OperMode
+      OID: 1.3.6.1.4.1.248.14.1.10.1.0
+      chart_meta:
+        family: 'Network/Redundancy/Mode'
+        description: Redundancy mode of the switch.
+        unit: "{status}"
+      mapping:
+        1: normal
+        2: standby_active
+        3: standby_inactive
+        4: redundancy_manager_active
+        5: redundancy_manager_inactive

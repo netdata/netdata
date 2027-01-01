@@ -1,0 +1,381 @@
+plugin_name: go.d.plugin
+modules:
+  - meta:
+      id: collector-go.d.plugin-opcua
+      plugin_name: go.d.plugin
+      module_name: opcua
+      monitored_instance:
+        name: OPC UA Servers
+        link: https://opcfoundation.org/about/opc-technologies/opc-ua/
+        categories:
+          - data-collection.hardware-and-sensors
+        icon_filename: microchip.svg
+      related_resources:
+        integrations:
+          list: []
+      info_provided_to_referring_integrations:
+        description: ""
+      keywords:
+        - opc ua
+        - opcua
+        - opc unified architecture
+        - plc
+        - scada
+        - kepware
+        - industrial
+        - ot
+        - iiot
+    overview:
+      data_collection:
+        metrics_description: |
+          Monitor OPC UA servers and the machine data they serve: PLCs with a built-in server, and gateways that collect data from many controllers.
+
+          You choose the variables to read, and give each a name and a unit. Netdata also shows the state of the server, its sessions, rejected connection attempts, and when its certificate expires.
+        method_description: |
+          Netdata opens one session and reads the variables you list with the OPC UA Read service, in batches of the size the server allows. It never writes, and calls no methods.
+
+          It accepts values that the server read within the last `update_every` seconds, so the server does not have to ask the controllers again for Netdata.
+      supported_platforms:
+        include: []
+        exclude: []
+      multi_instance: true
+      additional_permissions:
+        description: |
+          The user, or anonymous access, needs the right to read the variables. Give Netdata an account without write access.
+      default_behavior:
+        auto_detection:
+          description: |
+            Nothing is detected or polled automatically. Netdata does not scan industrial networks and contacts only the devices you configure.
+        limits:
+          description: |
+            Netdata reads single numbers and booleans. It skips text, arrays and structures. You have to list the variables: Netdata does not browse the server for them.
+        performance_impact:
+          description: |
+            With the defaults, the server answers one read request every 10 seconds for up to 500 variables, or more requests if it allows fewer per request.
+    setup:
+      prerequisites:
+        list:
+          - title: Find the node IDs
+            description: |
+              Browse the server with a client such as UaExpert, and copy the `NodeId` attribute of each variable.
+          - title: Create a certificate for a secure connection
+            description: |
+              Skip this step for a server that allows connections without security.
+
+              An OPC UA client certificate must contain an application URI. Create one on the Netdata host:
+
+              ```bash
+              sudo install -d -o root -g netdata -m 0750 /etc/netdata/opcua
+              sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1825 \
+                -keyout /etc/netdata/opcua/client.key -out /etc/netdata/opcua/client.pem \
+                -subj "/CN=Netdata Agent" \
+                -addext "subjectAltName=URI:urn:netdata:agent" \
+                -addext "keyUsage=digitalSignature,nonRepudiation,keyEncipherment,dataEncipherment" \
+                -addext "extendedKeyUsage=clientAuth"
+              sudo chown root:netdata /etc/netdata/opcua/client.*
+              sudo chmod 0640 /etc/netdata/opcua/client.*
+              ```
+
+              Then add `client.pem` to the trusted certificates of the server. Most servers list it as rejected after the first connection attempt, and let you trust it there.
+      configuration:
+        file:
+          name: go.d/opcua.conf
+        options:
+          description: |
+            The following options can be defined globally: update_every, autodetection_retry.
+          folding:
+            title: "Config options"
+            enabled: true
+          list:
+            - name: url
+              description: "Address of the server, such as `opc.tcp://192.0.2.10:4840`."
+              default_value: "opc.tcp://127.0.0.1:4840"
+              required: true
+              group: Target
+            - name: timeout
+              description: "Time to wait for a connection or an answer, in seconds."
+              default_value: 5
+              required: false
+              group: Target
+            - name: security_policy
+              description: "Set of algorithms that protects the connection."
+              default_value: "None"
+              required: false
+              group: Security
+              detailed_description: |
+                The server decides which it offers. If it does not offer the one you set, the error lists those it has. The deprecated policies `Basic128Rsa15` and `Basic256` are not supported.
+            - name: security_mode
+              description: "Whether messages are signed, or signed and encrypted."
+              default_value: "None"
+              required: false
+              group: Security
+              detailed_description: |
+                With `None`, anyone on the network can read the values.
+            - name: client_cert
+              description: "Path to the certificate of Netdata, in PEM or DER format. Required for a secure connection."
+              default_value: ""
+              required: false
+              group: Security
+            - name: client_key
+              description: "Path to the private key of the client certificate."
+              default_value: ""
+              required: false
+              group: Security
+            - name: server_cert
+              description: "Path to the certificate of the server. Netdata then connects to no other server. Leave empty to accept any certificate."
+              default_value: ""
+              required: false
+              group: Security
+              detailed_description: |
+                Without it, a secure connection is encrypted, but Netdata does not verify who answers.
+            - name: username
+              description: "User to log in as. Leave empty for anonymous access."
+              default_value: ""
+              required: false
+              group: Auth
+            - name: password
+              description: "Password of the user."
+              default_value: ""
+              required: false
+              group: Auth
+            - name: "tags[].name"
+              description: "Name of the value, in lowercase letters, digits and underscores. It names the chart."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                Use the same name for the same measurement on every machine: `opcua.tag.<name>` is the chart context, so one alert or dashboard then covers all of them. Several tags of a job can share a name if their `labels` differ, such as the zones of an oven.
+            - name: "tags[].node_id"
+              description: "OPC UA node ID of the variable, such as `ns=2;s=Machine1.Speed`."
+              default_value: ""
+              required: true
+              group: Tags
+              detailed_description: |
+                You can also name the namespace by its URI: `nsu=http://plant.example;s=Machine1.Speed`. Prefer this form, because a server may number its namespaces differently after a configuration change.
+            - name: "tags[].unit"
+              description: "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].kind"
+              description: "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`)."
+              default_value: "gauge"
+              required: false
+              group: Tags
+              detailed_description: |
+                Use `counter` for totals that only grow, such as produced parts or energy. A total that starts again from zero shows as a rate of zero for that interval.
+            - name: "tags[].scale"
+              description: "Number to multiply the raw value by. Leave empty for no scaling."
+              default_value: ""
+              required: false
+              group: Tags
+              detailed_description: |
+                Controllers often store decimals as whole numbers: 235 with a scale of `0.1` is 23.5.
+            - name: "tags[].offset"
+              description: "Number to add after scaling. Leave empty to add nothing."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].family"
+              description: "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: "tags[].labels"
+              description: "Labels that tell apart tags with the same name, such as `zone` with the value `1`."
+              default_value: ""
+              required: false
+              group: Tags
+            - name: update_every
+              description: "Data collection interval, in seconds."
+              default_value: 10
+              required: false
+              group: Collection
+              detailed_description: |
+                The server may have to ask controllers for fresh values. Go below 10 seconds only if they can take it.
+            - name: autodetection_retry
+              description: "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries."
+              default_value: 60
+              required: false
+              group: Collection
+              detailed_description: |
+                A machine that is switched off when Netdata starts is then monitored once it is on.
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Virtual Node
+        examples:
+          folding:
+            enabled: true
+            title: "Config"
+          list:
+            - name: Without security
+              description: |
+                A server that allows anonymous access.
+              folding:
+                enabled: false
+              config: |
+                jobs:
+                  - name: press_line_4
+                    url: opc.tcp://192.0.2.10:4840
+                    tags:
+                      - name: spindle_speed
+                        unit: rpm
+                        node_id: ns=2;s=Machine1.Spindle.Speed
+                      - name: parts
+                        unit: parts/s
+                        kind: counter
+                        node_id: ns=2;s=Machine1.PartCounter
+                      - name: running
+                        node_id: ns=2;s=Machine1.Running
+            - name: Secure connection
+              description: |
+                Signed and encrypted, with a user name, and only to the server with this certificate. See Prerequisites for the files.
+              config: |
+                jobs:
+                  - name: kepware
+                    url: opc.tcp://192.0.2.10:49320
+                    security_policy: Basic256Sha256
+                    security_mode: SignAndEncrypt
+                    client_cert: /etc/netdata/opcua/client.pem
+                    client_key: /etc/netdata/opcua/client.key
+                    server_cert: /etc/netdata/opcua/server.der
+                    username: netdata
+                    password: ${env:OPCUA_PASSWORD}
+                    tags:
+                      - name: furnace_temperature
+                        unit: Celsius
+                        node_id: ns=2;s=Furnace.PLC1.Zone1
+                        labels:
+                          zone: "1"
+                      - name: furnace_temperature
+                        unit: Celsius
+                        node_id: ns=2;s=Furnace.PLC1.Zone2
+                        labels:
+                          zone: "2"
+    troubleshooting:
+      problems:
+        list: []
+      errors:
+        list:
+          - error: "get endpoints: dial tcp `address`: connect: connection refused"
+            cause: |
+              Nothing listens at this address, or the OPC UA server is turned off in the controller.
+            fix: |
+              Check `url`, and that the OPC UA server is active.
+          - error: "the server does not offer security policy `policy` with mode `mode`, only `list`"
+            cause: |
+              The server is configured for other security settings.
+            fix: |
+              Set `security_policy` and `security_mode` to a pair from the list, or turn on the one you want in the server.
+          - error: "the server certificate is not the one in 'server_cert'"
+            cause: |
+              The server has a new certificate, or another server answers at this address.
+            fix: |
+              Find out which. If the certificate was replaced on purpose, copy the new one to the file.
+          - error: "connect: `reason` StatusBadSecurityChecksFailed (0x80130000)"
+            cause: |
+              The server does not trust the certificate of Netdata yet. Servers do not say so directly.
+            fix: |
+              Trust the certificate in the server. See Prerequisites.
+          - error: "connect: `reason` StatusBadUserAccessDenied (0x801F0000)"
+            cause: |
+              The user name or password is wrong, or the server does not allow anonymous access.
+            fix: |
+              Set `username` and `password`.
+          - error: "connect: `reason` StatusBadTooManySessions (0x80560000)"
+            cause: |
+              The server has no free session. Embedded servers often allow only a few.
+            fix: |
+              Close other clients, or raise the limit in the server.
+          - error: "tag \"`name`\" (`node ID`): `reason` StatusBadNodeIDUnknown (0x80340000)"
+            cause: |
+              The server has no variable with this node ID. The other tags are still collected.
+            fix: |
+              Copy the node ID from an OPC UA client again. The number of the namespace may have changed: use its URI instead.
+          - error: "tag \"`name`\" (`node ID`): not a single number or boolean, but `type`"
+            cause: |
+              The variable holds text, an array or a structure.
+            fix: |
+              Choose a variable with a single value.
+    metrics:
+      folding:
+        title: Metrics
+        enabled: false
+      description: |
+        The charts of your tags are not in the table below, because you define them. A tag named `motor_temperature` has the context `opcua.tag.motor_temperature`, the unit you set, one dimension named `value`, and the labels you set.
+
+        `device_status` has a value for every poll, also when the device does not answer. The other charts then have a gap: nothing was measured.
+
+        The service level is the server's own judgment of its data, from 0 to 255: 0 is maintenance, and 200 or more is healthy. Many servers always report 255. Servers can leave out session diagnostics, and those charts then do not appear.
+      availability: []
+      scopes:
+        - name: server
+          description: The OPC UA server that the job monitors.
+          labels: []
+          metrics:
+            - name: opcua.device_status
+              description: Device Status
+              unit: "status"
+              chart_type: stacked
+              dimensions:
+                - name: online
+                - name: offline
+            - name: opcua.tags
+              description: Tags by Read Result
+              unit: "tags"
+              chart_type: stacked
+              dimensions:
+                - name: read
+                - name: failed
+            - name: opcua.poll_duration
+              description: Poll Duration
+              unit: "ms"
+              chart_type: line
+              dimensions:
+                - name: duration
+            - name: opcua.poll_requests
+              description: Read Requests per Poll
+              unit: "requests"
+              chart_type: line
+              dimensions:
+                - name: requests
+            - name: opcua.server_state
+              description: Server State
+              unit: "state"
+              chart_type: stacked
+              dimensions:
+                - name: running
+                - name: failed
+                - name: no_configuration
+                - name: suspended
+                - name: shutdown
+                - name: test
+                - name: communication_fault
+                - name: unknown
+            - name: opcua.service_level
+              description: Service Level
+              unit: "level"
+              chart_type: line
+              dimensions:
+                - name: level
+            - name: opcua.sessions
+              description: Open Sessions
+              unit: "sessions"
+              chart_type: line
+              dimensions:
+                - name: open
+            - name: opcua.rejected_sessions
+              description: Rejected Sessions
+              unit: "sessions/s"
+              chart_type: line
+              dimensions:
+                - name: all
+                - name: security
+            - name: opcua.server_certificate_expiration
+              description: Time Until Server Certificate Expiration
+              unit: "seconds"
+              chart_type: line
+              dimensions:
+                - name: expiry

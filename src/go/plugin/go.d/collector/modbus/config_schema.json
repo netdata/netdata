@@ -1,0 +1,317 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Modbus collector configuration.",
+    "type": "object",
+    "properties": {
+      "url": {
+        "title": "URL",
+        "description": "Address of the device: `tcp://host:502`, `udp://host:502`, `rtuovertcp://host:port`, or `rtu:///dev/ttyUSB0` for a serial line.",
+        "type": "string",
+        "default": "tcp://127.0.0.1:502"
+      },
+      "unit_id": {
+        "title": "Unit ID",
+        "description": "Modbus unit ID, also called slave address, from 0 to 255.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255,
+        "default": 1
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Time to wait for an answer, in seconds.",
+        "type": "number",
+        "minimum": 0.1,
+        "default": 2
+      },
+      "request_delay": {
+        "title": "Request delay",
+        "description": "Pause between two requests to the device, in seconds.",
+        "type": "number",
+        "minimum": 0,
+        "default": 0.02
+      },
+      "byte_order": {
+        "title": "Byte order",
+        "description": "Order of the bytes in values of more than one register.",
+        "type": "string",
+        "enum": [
+          "ABCD",
+          "CDAB",
+          "BADC",
+          "DCBA"
+        ],
+        "default": "ABCD"
+      },
+      "serial": {
+        "title": "Serial line",
+        "description": "Settings of the serial line. Used only with `rtu://`.",
+        "type": "object",
+        "properties": {
+          "baud_rate": {
+            "title": "Baud rate",
+            "description": "Speed of the line, in bits per second.",
+            "type": "integer",
+            "minimum": 300,
+            "default": 9600
+          },
+          "data_bits": {
+            "title": "Data bits",
+            "description": "Bits per character.",
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 8,
+            "default": 8
+          },
+          "parity": {
+            "title": "Parity",
+            "description": "Parity check of the line.",
+            "type": "string",
+            "enum": [
+              "none",
+              "even",
+              "odd"
+            ],
+            "default": "none"
+          },
+          "stop_bits": {
+            "title": "Stop bits",
+            "description": "Stop bits per character.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "default": 1
+          }
+        }
+      },
+      "tags": {
+        "title": "Tags",
+        "description": "Values to read from the device.",
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "title": "Tag",
+          "type": "object",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "description": "Name of the value, in lowercase letters, digits and underscores. It names the chart.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            },
+            "table": {
+              "title": "Table",
+              "description": "Modbus table that holds the value.",
+              "type": "string",
+              "enum": [
+                "holding",
+                "input",
+                "coil",
+                "discrete"
+              ],
+              "default": "holding"
+            },
+            "address": {
+              "title": "Address",
+              "description": "Address of the first register or bit, counted from 0.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "type": {
+              "title": "Type",
+              "description": "Data type of a register value. Leave empty for `uint16`, or for the bit tables.",
+              "type": "string",
+              "enum": [
+                "",
+                "uint16",
+                "int16",
+                "uint32",
+                "int32",
+                "float32",
+                "uint64",
+                "int64",
+                "float64",
+                "bool"
+              ],
+              "default": ""
+            },
+            "bit": {
+              "title": "Bit",
+              "description": "Bit of the register to read, from 0 (lowest) to 15. Only for the type `bool`.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 15
+            },
+            "unit": {
+              "title": "Unit",
+              "description": "Unit to show on the chart, such as `Celsius` or `bar`. For a counter, write the unit per second, such as `parts/s`.",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "description": "How to chart the value: as it is (`gauge`), or the rate at which it grows (`counter`).",
+              "type": "string",
+              "enum": [
+                "gauge",
+                "counter"
+              ],
+              "default": "gauge"
+            },
+            "scale": {
+              "title": "Scale",
+              "description": "Number to multiply the raw value by. Leave empty for no scaling.",
+              "type": "number"
+            },
+            "offset": {
+              "title": "Offset",
+              "description": "Number to add after scaling. Leave empty to add nothing.",
+              "type": "number"
+            },
+            "family": {
+              "title": "Family",
+              "description": "Section of the dashboard for this chart, inside Tags. Leave empty to show the chart directly in Tags.",
+              "type": "string"
+            },
+            "labels": {
+              "title": "Labels",
+              "description": "Labels that tell apart tags with the same name, such as `zone` with the value `1`.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "name",
+            "address"
+          ]
+        }
+      },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 60
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url",
+      "tags"
+    ]
+  },
+  "uiSchema": {
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "url",
+            "unit_id",
+            "timeout",
+            "request_delay",
+            "byte_order"
+          ]
+        },
+        {
+          "title": "Serial",
+          "fields": [
+            "serial"
+          ]
+        },
+        {
+          "title": "Tags",
+          "fields": [
+            "tags"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
+          ]
+        }
+      ]
+    },
+    "url": {
+      "ui:help": "Use `rtuovertcp` for a serial converter that passes RTU frames through unchanged. A Modbus gateway uses `tcp`."
+    },
+    "unit_id": {
+      "ui:help": "It matters for serial lines and gateways. Many TCP devices ignore it."
+    },
+    "request_delay": {
+      "ui:help": "Raise it for slow devices."
+    },
+    "byte_order": {
+      "ui:help": "`ABCD` is big-endian, the most common order. `CDAB` has the registers reversed. If a `float32` shows an absurd number, try `CDAB` first."
+    },
+    "tags": {
+      "ui:listFlavour": "list",
+      "items": {
+        "name": {
+          "ui:placeholder": "motor_temperature"
+        },
+        "table": {
+          "ui:help": "Manuals often number the tables: 4xxxx is `holding`, 3xxxx is `input`, 1xxxx is `discrete` and 0xxxx is `coil`."
+        },
+        "address": {
+          "ui:placeholder": "100",
+          "ui:help": "A manual that writes 40101 means address 100 in the holding table: drop the first digit and subtract 1."
+        },
+        "bit": {
+          "ui:placeholder": "3"
+        },
+        "unit": {
+          "ui:placeholder": "Celsius"
+        },
+        "scale": {
+          "ui:placeholder": "0.1"
+        },
+        "offset": {
+          "ui:placeholder": "-40"
+        },
+        "family": {
+          "ui:placeholder": "Spindle"
+        }
+      }
+    },
+    "update_every": {
+      "ui:help": "Controllers have little time to spare for communication. Go below 10 seconds only if the device can take it."
+    },
+    "autodetection_retry": {
+      "ui:help": "A machine that is switched off when Netdata starts is then monitored once it is on."
+    },
+    "vnode": {
+      "ui:placeholder": "press-line-4",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
+    }
+  }
+}

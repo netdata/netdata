@@ -1,0 +1,91 @@
+extends:
+  - _system-base.yaml
+  - _std-if-mib.yaml
+
+selector:
+  - sysobjectid:
+      include:
+        - 1.3.6.1.4.1.8691.7.114
+
+metadata:
+  device:
+    fields:
+      vendor:
+        value: "Moxa"
+      type:
+        value: "Switch"
+
+# - MOXA-IKS6728A-8POE-MIB. Moxa numbers the same objects differently for each model, so each has its own profile.
+#   https://github.com/librenms/librenms/blob/master/mibs/moxa/MOXA-IKS6728A-8POE-MIB
+
+metrics:
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: power1InputStatus
+      OID: 1.3.6.1.4.1.8691.7.114.1.10.1.0
+      chart_meta:
+        family: 'Hardware/Power/Supply/1/Status'
+        description: Whether power input 1 has power.
+        unit: "{status}"
+      mapping:
+        0: not_present
+        1: present
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: power2InputStatus
+      OID: 1.3.6.1.4.1.8691.7.114.1.10.2.0
+      chart_meta:
+        family: 'Hardware/Power/Supply/2/Status'
+        description: Whether power input 2 has power.
+        unit: "{status}"
+      mapping:
+        0: not_present
+        1: present
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: brokenStatusRing1
+      OID: 1.3.6.1.4.1.8691.7.114.1.16.5.1.10.0
+      chart_meta:
+        family: 'Network/Redundancy/Ring/1/Status'
+        description: Status of Turbo Ring V2 ring 1.
+        unit: "{status}"
+      mapping:
+        0: na
+        1: normal
+        2: broken
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: brokenStatusRing2
+      OID: 1.3.6.1.4.1.8691.7.114.1.16.5.2.10.0
+      chart_meta:
+        family: 'Network/Redundancy/Ring/2/Status'
+        description: Status of Turbo Ring V2 ring 2.
+        unit: "{status}"
+      mapping:
+        0: na
+        1: normal
+        2: broken
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: cpu.usage  # cpuLoading30s
+      OID: 1.3.6.1.4.1.8691.7.114.1.54.0
+      chart_meta:
+        family: 'System/CPU/Usage'
+        description: Average CPU usage over 30 seconds.
+        unit: "%"
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: memory.used  # usedMemory
+      OID: 1.3.6.1.4.1.8691.7.114.1.58.0
+      chart_meta:
+        family: 'System/Memory/Used'
+        description: Memory the switch currently uses.
+        unit: "By"
+  - MIB: MOXA-IKS6728A-8POE-MIB
+    symbol:
+      name: memory.free  # freeMemory
+      OID: 1.3.6.1.4.1.8691.7.114.1.57.0
+      chart_meta:
+        family: 'System/Memory/Free'
+        description: Memory the switch currently has free.
+        unit: "By"

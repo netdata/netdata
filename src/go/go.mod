@@ -45,6 +45,7 @@ require (
 	github.com/gohugoio/hashstructure v1.1.0
 	github.com/golangsnmp/gomib v0.13.2
 	github.com/google/uuid v1.6.0
+	github.com/gopcua/opcua v0.9.6
 	github.com/gorcon/rcon v1.4.0
 	github.com/grafana/regexp v0.0.0-20240518133315-a468a5bfb3bc
 	github.com/hashicorp/memberlist v0.7.0
@@ -76,8 +77,10 @@ require (
 	github.com/prometheus/prometheus v2.55.1+incompatible
 	github.com/r4sd/go-wsman v0.0.0-20261017002530-e63b50890f9c
 	github.com/redis/go-redis/v9 v9.24.1
+	github.com/robinson/gos7 v0.0.0-20261127075228-df9d9b03d23d
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/sijms/go-ora/v2 v2.9.0
+	github.com/simonvetter/modbus v1.6.4
 	github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8
 	github.com/stmcginnis/gofish v0.29.0
 	github.com/stretchr/testify v1.12.1
@@ -150,6 +153,7 @@ require (
 	github.com/go-openapi/swag/jsonutils v0.29.2 // indirect
 	github.com/go-openapi/swag/pools v0.29.2 // indirect
 	github.com/go-openapi/swag/typeutils v0.29.2 // indirect
+	github.com/goburrow/serial v0.1.0 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/golang-sql/civil v0.0.0-20220223132316-b832511892a9 // indirect
@@ -234,6 +238,7 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
