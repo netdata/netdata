@@ -75,7 +75,7 @@ struct prometheus_server {
 struct prometheus_server_list {
     struct prometheus_server *root;
     size_t entries;
-    size_t max_entries;
+    size_t max_entries; // at least 1
 };
 
 static struct prometheus_server_list prometheus_servers = { .max_entries = PROMETHEUS_SERVERS_MAX };
@@ -210,10 +210,11 @@ int prometheus_server_list_unittest(void) {
         { "second server",                            hash_b, host1, 20,  0, 2 },
         { "first server again",                       hash_a, host1, 30, 10, 2 },
         { "first server, other host, evicts second",  hash_a, host2, 40,  0, 2 },
-        { "first server was kept",                    hash_a, host1, 50, 30, 2 },
-        { "second server was evicted",                hash_b, host1, 60,  0, 2 },
-        { "first server was kept again",              hash_a, host1, 70, 50, 2 },
-        { "first server, other host was evicted",     hash_a, host2, 80,  0, 2 },
+        { "the reused entry is found",                hash_a, host2, 50, 40, 2 },
+        { "first server was kept",                    hash_a, host1, 60, 30, 2 },
+        { "second server was evicted",                hash_b, host1, 70,  0, 2 },
+        { "first server was kept again",              hash_a, host1, 80, 60, 2 },
+        { "first server, other host was evicted",     hash_a, host2, 90,  0, 2 },
     };
 
     struct prometheus_server_list list = { .max_entries = 2 };
