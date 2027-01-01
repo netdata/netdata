@@ -99,6 +99,12 @@ func TestCatalogMetadata(t *testing.T) {
 	}
 }
 func TestExporterCSVSemantics(t *testing.T) {
+	// Fields the stock profile used to enable that dcgm-exporter 4.10.0 refuses to export.
+	rejectedByExporter := []string{
+		"DCGM_FI_DEV_CLOCKS_EVENT_REASONS",
+		"DCGM_FI_DEV_MIG_MAX_SLICES",
+		"DCGM_FI_DEV_MIG_MODE",
+	}
 	data, err := os.ReadFile("dcgm-exporter-netdata.csv")
 	require.NoError(t, err)
 	rows := readMetadata(t)
@@ -120,6 +126,7 @@ func TestExporterCSVSemantics(t *testing.T) {
 		name, kind := parts[0], strings.TrimSpace(parts[1])
 		if !strings.HasPrefix(line, "#") {
 			enabled++
+			assert.NotContains(t, rejectedByExporter, name, "dcgm-exporter 4.10.0 exits at startup when this field is enabled")
 		}
 		if def, ok := fieldCatalog[name]; ok && kind != "label" {
 			expected := "gauge"
@@ -132,7 +139,7 @@ func TestExporterCSVSemantics(t *testing.T) {
 			assert.Contains(t, rows, annotation, name)
 		}
 	}
-	assert.Equal(t, 121, enabled, "preserve the stock field selection")
+	assert.Equal(t, 119, enabled, "preserve the stock field selection")
 }
 func TestStockAlertsMatchMetadata(t *testing.T) {
 	metadata, err := os.ReadFile("metadata.yaml")
