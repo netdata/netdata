@@ -1070,6 +1070,26 @@ bool rrdeng_metric_retention_by_uuid(STORAGE_INSTANCE *si, nd_uuid_t *dim_uuid, 
     return true;
 }
 
+// Does anyone else hold the metric? A dimension holds its metrics for as long as it is in memory, even before its first
+// sample is stored and after its collection is finalized. A running query may hold them too.
+bool rrdeng_metric_is_referenced_by_uuid(STORAGE_INSTANCE *si, nd_uuid_t *dim_uuid) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)si;
+    if (unlikely(!ctx)) {
+        netdata_log_error("DBENGINE: invalid STORAGE INSTANCE to %s()", __FUNCTION__);
+        return false;
+    }
+
+    METRIC *metric = mrg_metric_get_and_acquire_by_uuid(main_mrg, dim_uuid, (Word_t)ctx);
+    if (unlikely(!metric))
+        return false;
+
+    bool referenced = mrg_metric_references(main_mrg, metric) > 1;
+
+    mrg_metric_release(main_mrg, metric);
+
+    return referenced;
+}
+
 bool rrdeng_metric_retention_by_id(STORAGE_INSTANCE *si, UUIDMAP_ID id, time_t *first_entry_s, time_t *last_entry_s) {
     struct rrdengine_instance *ctx = (struct rrdengine_instance *)si;
     if (unlikely(!ctx)) {
