@@ -16,11 +16,11 @@ func newSmartDevice(deviceData *gjson.Result) *smartDevice {
 }
 
 type smartDevice struct {
-	data *gjson.Result
+	data      *gjson.Result
+	extraType string
 }
 
-// hasIdentity reports whether the response names the device and its type,
-// which the device's charts are identified by.
+// hasIdentity reports whether the response names the device and its type.
 func (d *smartDevice) hasIdentity() bool {
 	return d.deviceName() != "" && d.deviceType() != ""
 }
@@ -31,7 +31,20 @@ func (d *smartDevice) deviceName() string {
 }
 
 func (d *smartDevice) deviceType() string {
-	return d.data.Get("device.type").String()
+	reported := d.data.Get("device.type").String()
+	// Controllers may report only the base type (cciss) for every slot
+	// on a volume. Keep the configured selector in both chart IDs and labels.
+	if base, _, ok := strings.Cut(d.extraType, ","); ok && base == reported {
+		return d.extraType
+	}
+	return reported
+}
+
+func (d *smartDevice) isSCSI() bool {
+	// Controllers can expose SCSI disks under their own type. Fall back
+	// to the reported type for smartctl output without a protocol.
+	protocol := d.data.Get("device.protocol").String()
+	return protocol == "SCSI" || (protocol == "" && d.data.Get("device.type").String() == "scsi")
 }
 
 func (d *smartDevice) serialNumber() string {

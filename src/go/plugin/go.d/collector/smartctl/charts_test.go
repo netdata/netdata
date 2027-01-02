@@ -369,6 +369,77 @@ func TestCollector_ReplacesChangedResponseIdentity(t *testing.T) {
 	assert.ElementsMatch(t, slices.Collect(maps.Keys(first.created)), second.removed)
 }
 
+func TestCollector_SCSIBehindController(t *testing.T) {
+	for _, concurrent := range []int{0, 2} {
+		t.Run(fmt.Sprintf("concurrent_scans=%d", concurrent), func(t *testing.T) {
+			collr := New()
+			collr.ConcurrentScans = concurrent
+			collr.ExtraDevices = []ConfigExtraDevice{
+				{Name: "/dev/sda", Type: "cciss,0"},
+				{Name: "/dev/sda", Type: "cciss,1"},
+			}
+			collr.exec = &mockSmartctlCliExec{
+				scanData: []byte(`{"devices":[]}`),
+				deviceDataFunc: func(_, typ, _ string) ([]byte, error) {
+					// smartctl omits the slot number from the reported device type.
+					n := 1
+					if typ == "cciss,1" {
+						n = 2
+					}
+					return fmt.Appendf(nil, `{
+						"device":{"name":"/dev/sda","type":"cciss","protocol":"SCSI"},
+						"scsi_error_counter_log":{
+							"read":{"total_uncorrected_errors":%d},
+							"write":{"total_errors_corrected":3},
+							"verify":{"total_uncorrected_errors":4}
+						}
+					}`, n), nil
+				},
+			}
+
+			clock := setManualClock(collr)
+			job := newTestJob(t, collr)
+			first := job.collect(t)
+			require.Len(t, first.created, 6)
+			for i, disk := range collr.ExtraDevices {
+				prefix := "device_sda_type_" + disk.Type + "_"
+				for _, op := range []string{"read", "write", "verify"} {
+					chart := first.created[prefix+op+"_errors_rate"]
+					assert.Equal(t, disk.Type, chart.Labels["device_type"])
+				}
+				assert.Equal(t, int64(i+1), first.values[prefix+"read_errors_rate/uncorrected"])
+				assert.Equal(t, int64(3), first.values[prefix+"write_errors_rate/corrected"])
+				assert.Equal(t, int64(4), first.values[prefix+"verify_errors_rate/uncorrected"])
+			}
+
+			clock.advance(collr.ScanEvery.Duration() + time.Second)
+			next := job.collect(t)
+			assert.Empty(t, next.created)
+			assert.Empty(t, next.removed)
+			assert.Equal(t, first.values, next.values)
+		})
+	}
+}
+
+func TestCollector_ExtraDeviceKeepsReportedType(t *testing.T) {
+	collr := New()
+	collr.ExtraDevices = []ConfigExtraDevice{{Name: "/dev/sda", Type: "sat,12"}}
+	collr.exec = &mockSmartctlCliExec{
+		scanData: []byte(`{"devices":[]}`),
+		deviceDataFunc: func(_, _, _ string) ([]byte, error) {
+			return dataTypeSataDeviceHDDSda, nil
+		},
+	}
+
+	// The SAT command length is not a disk selector.
+	out := newTestJob(t, collr).collect(t)
+	require.NotEmpty(t, out.created)
+	for id, chart := range out.created {
+		assert.True(t, strings.HasPrefix(id, "device_sda_type_sat_"), "unexpected chart ID %q", id)
+		assert.Equal(t, "sat", chart.Labels["device_type"])
+	}
+}
+
 func TestCollector_AttachmentCollisionDoesNotRecordOrphanState(t *testing.T) {
 	for _, concurrentScans := range []int{0, 2} {
 		t.Run(fmt.Sprintf("concurrent_scans=%d", concurrentScans), func(t *testing.T) {
