@@ -265,18 +265,28 @@ static void add_weights_common_parameters(BUFFER *buffer) {
         MCP_DEFAULT_TIMEOUT_WEIGHTS, 1, 3600, false);
 }
 
+static const char *mcp_correlation_methods[] = {
+    "ks2",
+    "volume",
+};
+
 // find_correlated_metrics implementation
 MCP_RETURN_CODE mcp_tool_find_correlated_metrics_execute(MCP_CLIENT *mcpc, struct json_object *params, MCP_REQUEST_ID id) {
     // Parse method parameter
     WEIGHTS_METHOD method = WEIGHTS_METHOD_MC_VOLUME; // Default to volume as per schema
     
+    // An empty string asks for the default
     struct json_object *obj;
-    if (json_object_object_get_ex(params, "method", &obj) && json_object_is_type(obj, json_type_string)) {
-        const char *method_str = json_object_get_string(obj);
-        if (strcmp(method_str, "ks2") == 0)
+    if (json_object_object_get_ex(params, "method", &obj) && obj &&
+        (!json_object_is_type(obj, json_type_string) || json_object_get_string_len(obj))) {
+        const char *method_str = mcp_params_enum_string(obj);
+        if (method_str && strcmp(method_str, "ks2") == 0)
             method = WEIGHTS_METHOD_MC_KS2;
-        else if (strcmp(method_str, "volume") == 0)
-            method = WEIGHTS_METHOD_MC_VOLUME;
+        else if (!method_str || strcmp(method_str, "volume") != 0) {
+            mcp_params_invalid_enum_error(
+                mcpc->error, "method", mcp_correlation_methods, _countof(mcp_correlation_methods));
+            return MCP_RC_INVALID_PARAMS;
+        }
     }
     
     return execute_weights_request(mcpc, params, id, method, NULL);
@@ -300,10 +310,7 @@ void mcp_tool_find_correlated_metrics_schema(BUFFER *buffer) {
             "Algorithm to use:\n"
             "- 'ks2': Statistical distribution comparison (slow, but intelligent)\n"
             "- 'volume': Percentage change in averages (fast, works well for most cases)");
-        buffer_json_member_add_array(buffer, "enum");
-        buffer_json_add_array_item_string(buffer, "ks2");
-        buffer_json_add_array_item_string(buffer, "volume");
-        buffer_json_array_close(buffer);
+        mcp_schema_add_enum(buffer, mcp_correlation_methods, _countof(mcp_correlation_methods));
         buffer_json_member_add_string(buffer, "default", "volume");
         buffer_json_object_close(buffer); // method
 

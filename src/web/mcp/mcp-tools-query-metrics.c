@@ -71,28 +71,47 @@ static const char *mcp_query_metrics_aggregations[] = {
     "percentage",
 };
 
-static void mcp_query_metrics_add_enum(BUFFER *wb, const char **names, size_t count) {
-    buffer_json_member_add_array(wb, "enum");
-    for(size_t i = 0; i < count; i++)
-        buffer_json_add_array_item_string(wb, names[i]);
-    buffer_json_array_close(wb);
+// The names advertised in the schema. group_by_parse() also accepts names that we don't offer to MCP clients
+// (e.g. "context", "units").
+static const char *mcp_query_metrics_group_by[] = {
+    "dimension",
+    "instance",
+    "node",
+    "label",
+};
+
+// The options described in the schema. rrdr_options_parse() also accepts the other options of the API.
+static const char *mcp_query_metrics_options[] = {
+    "percentage",
+    "absolute",
+    "absolute-sum",
+    "display-absolute",
+    "all-dimensions",
+};
+
+static bool mcp_query_metrics_group_by_is_known(const char *name) {
+    return group_by_parse(name) != RRDR_GROUP_BY_NONE;
 }
 
-static void mcp_query_metrics_invalid_enum_error(BUFFER *error, const char *parameter, const char **names, size_t count) {
-    buffer_sprintf(error, "Invalid value for parameter '%s'. Use one of: ", parameter);
-    for(size_t i = 0; i < count; i++)
-        buffer_sprintf(error, "%s'%s'", i ? ", " : "", names[i]);
-    buffer_strcat(error, ".");
+static bool mcp_query_metrics_option_is_known(const char *name) {
+    return rrdr_options_parse(name) != 0;
 }
 
-// A usable enum value is a non-empty JSON string without embedded NUL bytes,
-// so that the C string seen by the parsers is the complete value.
-static const char *mcp_query_metrics_enum_string(struct json_object *value) {
-    if(!value || !json_object_is_type(value, json_type_string) || jsonc_string_has_embedded_nul(value))
-        return NULL;
+// The parsers of both parameters take a list of names and skip the ones they do not know.
+// An empty list is known: it asks for the default of 'options'. 'group_by' has none and checks for it.
+static bool mcp_query_metrics_names_are_known(struct json_object *value, bool (*is_known)(const char *name)) {
+    if(!json_object_is_type(value, json_type_string) || jsonc_string_has_embedded_nul(value))
+        return false;
 
-    const char *s = json_object_get_string(value);
-    return (s && *s) ? s : NULL;
+    CLEAN_CHAR_P *names = strdupz(json_object_get_string(value));
+    char *s = names;
+    while(s && *s) {
+        const char *name = strsep_skip_consecutive_separators(&s, ", |");
+        if(*name && !is_known(name))
+            return false;
+    }
+
+    return true;
 }
 
 static bool mcp_query_metrics_numeric_option_valid(struct json_object *option) {
@@ -217,7 +236,7 @@ void mcp_tool_query_metrics_schema(BUFFER *buffer) {
         buffer_json_member_add_string(buffer, "description", "Method to group data points over time. The 'extremes' method returns the maximum value for positive numbers and the minimum value for negative numbers, which is particularly useful for showing the highest peaks in both directions on charts. The 'latest' method returns the most recent collected value of each time frame, which is useful for reading the current value of a metric.");
         buffer_json_member_add_string(buffer, "default", "average");
         
-        mcp_query_metrics_add_enum(buffer, mcp_query_metrics_time_groups, _countof(mcp_query_metrics_time_groups));
+        mcp_schema_add_enum(buffer, mcp_query_metrics_time_groups, _countof(mcp_query_metrics_time_groups));
     }
     buffer_json_object_close(buffer); // time_group
 
@@ -286,16 +305,7 @@ void mcp_tool_query_metrics_schema(BUFFER *buffer) {
         buffer_json_member_add_object(buffer, "items");
         {
             buffer_json_member_add_string(buffer, "type", "string");
-            buffer_json_member_add_array(buffer, "enum");
-            buffer_json_add_array_item_string(buffer, "dimension");
-            buffer_json_add_array_item_string(buffer, "instance");
-            buffer_json_add_array_item_string(buffer, "node");
-            buffer_json_add_array_item_string(buffer, "label");
-
-            // we don't offer these to MCP clients.
-            // buffer_json_add_array_item_string(buffer, "context");
-            // buffer_json_add_array_item_string(buffer, "units");
-            buffer_json_array_close(buffer);
+            mcp_schema_add_enum(buffer, mcp_query_metrics_group_by, _countof(mcp_query_metrics_group_by));
         }
         buffer_json_object_close(buffer); // items
     }
@@ -323,7 +333,7 @@ void mcp_tool_query_metrics_schema(BUFFER *buffer) {
             "- 'average': Average of all grouped metrics (CAUTION: When 'group_by' doesn't include 'dimension', this averages different metric types together - e.g., CPU user + system + idle - which is rarely meaningful)\n"
             "- 'percentage': Expresses each grouped metric as a percentage of its group's total (useful for seeing proportional contributions)\n");
 
-        mcp_query_metrics_add_enum(buffer, mcp_query_metrics_aggregations, _countof(mcp_query_metrics_aggregations));
+        mcp_schema_add_enum(buffer, mcp_query_metrics_aggregations, _countof(mcp_query_metrics_aggregations));
     }
     buffer_json_object_close(buffer); // aggregation
 
@@ -422,19 +432,19 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     }
     
     // Reject values the parsers would silently replace with their default.
-    const char *time_group_str = mcp_query_metrics_enum_string(time_group_obj);
+    const char *time_group_str = mcp_params_enum_string(time_group_obj);
     RRDR_TIME_GROUPING time_group = time_group_str ?
         time_grouping_parse(time_group_str, RRDR_GROUPING_UNDEFINED) : RRDR_GROUPING_UNDEFINED;
     if (time_group == RRDR_GROUPING_UNDEFINED) {
-        mcp_query_metrics_invalid_enum_error(
+        mcp_params_invalid_enum_error(
             mcpc->error, "time_group", mcp_query_metrics_time_groups, _countof(mcp_query_metrics_time_groups));
         return MCP_RC_INVALID_PARAMS;
     }
 
-    const char *aggregation_str = mcp_query_metrics_enum_string(aggregation_obj);
+    const char *aggregation_str = mcp_params_enum_string(aggregation_obj);
     RRDR_GROUP_BY_FUNCTION aggregation = RRDR_GROUP_BY_FUNCTION_AVERAGE;
     if (!aggregation_str || !group_by_aggregate_function_lookup(aggregation_str, &aggregation)) {
-        mcp_query_metrics_invalid_enum_error(
+        mcp_params_invalid_enum_error(
             mcpc->error, "aggregation", mcp_query_metrics_aggregations, _countof(mcp_query_metrics_aggregations));
         return MCP_RC_INVALID_PARAMS;
     }
@@ -568,6 +578,14 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
         return MCP_RC_BAD_REQUEST;
     }
     
+    struct json_object *options_obj = NULL;
+    if (json_object_object_get_ex(params, "options", &options_obj) && options_obj &&
+        !mcp_query_metrics_names_are_known(options_obj, mcp_query_metrics_option_is_known)) {
+        mcp_params_invalid_enum_error(
+            mcpc->error, "options", mcp_query_metrics_options, _countof(mcp_query_metrics_options));
+        return MCP_RC_INVALID_PARAMS;
+    }
+
     const char *options_str = mcp_params_extract_string(params, "options", NULL);
     RRDR_OPTIONS options = 0;
     if (options_str && *options_str)
@@ -602,6 +620,19 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
         return MCP_RC_BAD_REQUEST;
     }
     
+    // the parse above proves 'group_by' is a non-empty array of strings
+    struct json_object *group_by_obj = NULL;
+    json_object_object_get_ex(params, "group_by", &group_by_obj);
+    for (size_t i = 0; i < json_object_array_length(group_by_obj); i++) {
+        struct json_object *item = json_object_array_get_idx(group_by_obj, i);
+        if (!mcp_query_metrics_names_are_known(item, mcp_query_metrics_group_by_is_known) ||
+            !mcp_query_metrics_group_by_is_known(json_object_get_string(item))) {
+            mcp_params_invalid_enum_error(
+                mcpc->error, "group_by", mcp_query_metrics_group_by, _countof(mcp_query_metrics_group_by));
+            return MCP_RC_INVALID_PARAMS;
+        }
+    }
+
     if (group_by_buffer && buffer_strlen(group_by_buffer) > 0) {
         group_by_str = buffer_tostring(group_by_buffer);
         group_by[0].group_by = group_by_parse(group_by_str);

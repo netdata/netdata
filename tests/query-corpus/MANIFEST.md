@@ -173,6 +173,12 @@ set at the end.
 | CASE-023/mcp-invalid-aggregation | invalid MCP aggregation values return structured -32602 INVALID_PARAMS errors naming the parameter and listing exactly the advertised names without echoing a non-empty rejected string | n/a |  |
 | CASE-023/mcp-aggregation-null-missing | a present JSON null aggregation returns the established -32600 missing-parameter error | n/a |  |
 | CASE-023/mcp-aggregation-accepted-names | MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names | n/a |  |
+| CASE-023/mcp-group-by-invalid | MCP query_metrics refuses a group_by that has a name it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a |  |
+| CASE-023/mcp-group-by-accepted | MCP query_metrics groups by every name of group_by, including the names its parser knows and the schema does not advertise | n/a |  |
+| CASE-023/mcp-query-options-invalid | MCP query_metrics refuses options that are not a string of known names with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a |  |
+| CASE-023/mcp-query-options-accepted | MCP query_metrics applies every known name of options, separated as on the API, and uses the defaults when it is null or empty | n/a |  |
+| CASE-023/mcp-alert-status-invalid | MCP list_alert_transitions refuses a status it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a |  |
+| CASE-023/mcp-alert-status-accepted | MCP list_alert_transitions accepts every advertised status in any case | n/a |  |
 | CASE-023/mcp-invalid-time | MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error, instead of using its leading digits, the sum of its numbers or the default | n/a | #26011 |
 | CASE-023/mcp-invalid-time-parameter | the error for an invalid MCP time names the parameter that holds it | n/a | #26011 |
 | CASE-023/mcp-invalid-time-forms | the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now | n/a | #26011 |
@@ -356,6 +362,8 @@ set at the end.
 | W/mcp-baseline-inverted | MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error | n/a | #26010 |
 | W/mcp-baseline-after-invalid-time | MCP find_correlated_metrics refuses a baseline_after that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to baseline_before | n/a | #26011 |
 | W/mcp-baseline-before-invalid-time | MCP find_correlated_metrics refuses a baseline_before that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to after | n/a | #26011 |
+| W/mcp-method-invalid | MCP find_correlated_metrics refuses an unknown method with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a |  |
+| W/mcp-method-accepted | MCP find_correlated_metrics uses the requested method, and volume when it is null or empty | n/a |  |
 | L1/storage-backend-signed-values | every tier0 backend preserves the exact signed numeric-gap-numeric fixture, including a negative value after a gap, both hot and after applicable DBENGINE restarts | n/a |  |
 | L1/storage-backend-signed-reset | every tier0 backend preserves RESET only on its signed reset sample, EMPTY only on gaps, and clears both flags on following ordinary samples | n/a |  |
 | L1/storage-backend-signed-anomaly-rate | every tier0 backend preserves the exact 100% anomaly rate of an R-only signed sample while gaps and surrounding A samples have zero anomaly rate | n/a |  |

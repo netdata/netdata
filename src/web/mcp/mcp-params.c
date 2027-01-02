@@ -337,6 +337,30 @@ void mcp_schema_add_cardinality_limit(
     buffer_json_object_close(buffer);
 }
 
+void mcp_schema_add_enum(BUFFER *wb, const char **names, size_t count) {
+    buffer_json_member_add_array(wb, "enum");
+    for(size_t i = 0; i < count; i++)
+        buffer_json_add_array_item_string(wb, names[i]);
+    buffer_json_array_close(wb);
+}
+
+void mcp_params_invalid_enum_error(BUFFER *error, const char *parameter, const char **names, size_t count) {
+    buffer_sprintf(error, "Invalid value for parameter '%s'. Use one of: ", parameter);
+    for(size_t i = 0; i < count; i++)
+        buffer_sprintf(error, "%s'%s'", i ? ", " : "", names[i]);
+    buffer_strcat(error, ".");
+}
+
+// A usable enum value is a non-empty JSON string without embedded NUL bytes,
+// so that the C string seen by the parsers is the complete value.
+const char *mcp_params_enum_string(struct json_object *value) {
+    if(!value || !json_object_is_type(value, json_type_string) || jsonc_string_has_embedded_nul(value))
+        return NULL;
+
+    const char *s = json_object_get_string(value);
+    return (s && *s) ? s : NULL;
+}
+
 // Extract string parameter with optional default
 const char *mcp_params_extract_string(
     struct json_object *params,
