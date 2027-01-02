@@ -219,7 +219,7 @@ Size the deployment from measured behavior:
 2. Run a representative workload for several days.
 3. Measure charts, dimensions, labels, endpoint response size, collection duration, Agent CPU and memory, and storage growth.
 4. Select local retention and Parent placement.
-5. For multi-year history, raise the size and time limits of the per-minute and per-hour tiers on the Parent. See [Disk Requirements and Retention](/docs/netdata-agent/sizing-netdata-agents/disk-requirements-and-retention.md).
+5. For multi-year history, raise the size and time limits of tiers 1 and 2 on the Parent. See [Disk Requirements and Retention](/docs/netdata-agent/sizing-netdata-agents/disk-requirements-and-retention.md).
 
 ## Alert ownership and routing
 
@@ -285,7 +285,7 @@ Plan retention separately on Children and Parents.
    - stream longer retention to one or more Parents.
 4. Estimate disk requirements from measured chart and dimension counts, sample interval, tiering mode, and retention horizon.
 5. Revalidate the estimate after several days and again after several weeks.
-6. For multi-year storage, raise both the size and the time limits of tiers 1 and 2 on the Parent. These tiers keep per-minute and per-hour points with their minimum, maximum, and average, so years of history fit on modest storage. [Export metrics](/docs/exporting-metrics/README.md) only when another system also needs them.
+6. For multi-year storage, raise both the size and the time limits of tiers 1 and 2 on the Parent. By default, each tier 1 point summarizes 60 collections and each tier 2 point 3,600, with their minimum, maximum, and average, so years of history fit on modest storage. [Their resolution follows the collection interval](/src/database/CONFIGURATION.md#update-every-and-tier-granularity): at the Ceph Dashboard collector's default of 10 seconds, the points cover 10 minutes and 10 hours. [Export metrics](/docs/exporting-metrics/README.md) only when another system also needs them.
 
 Do not extrapolate from a single quiet day: hardware inventories, failover, optional exporter surfaces, and incident activity change cardinality. Chart cardinality follows enabled telemetry surfaces and labels, not Ceph storage capacity alone.
 

@@ -240,7 +240,7 @@ Power BI, Tableau, and similar tools can consume this JSON through their data tr
 
 #### Database export connectors
 
-Netdata keeps long-term history itself, in [tiered storage](/src/database/CONFIGURATION.md#tiers). To analyze metrics next to other data in a database you already use, export them:
+With the default `dbengine` database mode, Netdata keeps long-term history itself, in [tiered storage](/src/database/CONFIGURATION.md#tiers). To analyze metrics next to other data in a database you already use, export them:
 
 | Database | Connector |
 |----------|-----------|
