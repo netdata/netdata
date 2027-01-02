@@ -421,6 +421,8 @@ struct rrdhost {
     DICTIONARY *rrdset_root_index;                  // the host's charts index (by id)
     DICTIONARY *rrdset_root_index_name;             // the host's charts index (by name)
 
+    DICTIONARY *pluginsd_chart_owners;              // the plugin that collects each chart, see pluginsd_chart_owners.h
+
     DICTIONARY *rrdvars;                            // the host's chart variables index
                          // this includes custom host variables
 

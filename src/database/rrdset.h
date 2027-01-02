@@ -167,8 +167,6 @@ struct rrdset {
     uint16_t collection_modulo;                     // tier1/2 spread over time
     RRDSET_FLAGS flags;                             // flags
 
-    pid_t collector_tid;
-
     DICTIONARY *rrddim_root_index;                  // dimensions index
 
     rrd_ml_chart_t *ml_chart;
@@ -265,6 +263,7 @@ struct rrdset {
         pid_t collector_tid;
         bool dims_with_slots;
         bool set;
+        bool defined;                            // an external plugin sent CHART for it; only its owner uses this
         uint32_t pos;
         int32_t last_slot;
         struct pluginsd_rrddim_array *prd_array;  // Reference-counted array (use prd_array_* functions)

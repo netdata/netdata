@@ -351,6 +351,10 @@ the template is:
     uniquely identifies the chart,
     this is what will be needed to add values to the chart
 
+    a chart belongs to the first plugin that sends it. Netdata logs a warning and ignores what any other plugin sends
+    for the chart. The chart is free again when its plugin exits, or makes it `obsolete` and moves on (to another chart,
+    or with `FLUSH`). A plugin that was ignored gets it then, when it sends `CHART` for it again.
+
     the `type` part controls the menu the charts will appear in
 
 -   `name`

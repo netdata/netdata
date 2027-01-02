@@ -82,6 +82,7 @@ void parser_destroy(PARSER *parser) {
     pluginsd_keyword_chart_refs_release(parser);
     rrdset_acquired_release(parser->user.st_ref.scope);
     parser->user.st_ref.scope = NULL;
+    pluginsd_chart_owner_release_all(parser);
 
     // 1. a RESULT_BEGIN..END span cut short by death: release the stashed
     //    item (forcing a 2xx code to 503 - a truncated stream must not report

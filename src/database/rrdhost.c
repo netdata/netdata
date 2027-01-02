@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "rrd.h"
+#include "plugins.d/pluginsd_chart_owners.h"
 
 #if RRD_STORAGE_TIERS != 5
 #error RRD_STORAGE_TIERS is not 5 - you need to update the grouping iterations per tier
@@ -1257,6 +1258,7 @@ void rrdhost_cleanup_data_collection_and_health(RRDHOST *host) {
 
     rrdhost_pluginsd_send_chart_slots_free(host);
     rrdhost_pluginsd_receive_chart_slots_free(host);
+    pluginsd_chart_owners_destroy(host);
 
     rrdcalc_delete_all(host);
 

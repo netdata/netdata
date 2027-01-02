@@ -374,6 +374,9 @@ set(INTERNAL_COLLECTORS_FILES
 set(PLUGINSD_PLUGIN_FILES
         src/plugins.d/plugins_d.c
         src/plugins.d/plugins_d.h
+        src/plugins.d/pluginsd_chart_owners-unittest.c
+        src/plugins.d/pluginsd_chart_owners.c
+        src/plugins.d/pluginsd_chart_owners.h
         src/plugins.d/pluginsd_dyncfg.c
         src/plugins.d/pluginsd_dyncfg.h
         src/plugins.d/pluginsd_functions.c
