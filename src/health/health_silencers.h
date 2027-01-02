@@ -53,6 +53,7 @@ void health_set_silencers_filename(void);
 void health_silencers_init(void);
 SILENCE_TYPE health_silencers_check_silenced(RRDCALC *rc, const char *host);
 int health_silencers_update_disabled_silenced(RRDHOST *host, RRDCALC *rc);
+void health_silencers_log_change(RRDHOST *host, STRING *alert_name, uint32_t old_flags, uint32_t new_flags);
 bool health_silencers_all_alarms_disabled(void);
 
 #endif //NETDATA_HEALTH_SILENCERS_H

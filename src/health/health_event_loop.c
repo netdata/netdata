@@ -324,6 +324,9 @@ static void do_eval_expression(
 // while it holds the chart dictionary's, so ML, collectors and the web API would stall behind every save. The saves
 // stay synchronous and in creation order; each loop drains its own before the next loop starts. Only the health thread
 // runs these loops, so one buffer is reused.
+//
+// Their log lines wait for the same reason: a log write has no time limit when the log is a pipe or a socket (container
+// stdout, journald) whose reader has stalled.
 static __thread struct {
     struct {
         ALARM_ENTRY *update_ae;
@@ -346,10 +349,53 @@ static void health_pending_saves_add(RRDHOST *host, ALARM_ENTRY *ae) {
 }
 
 static void health_pending_saves_drain(RRDHOST *host) {
-    for(size_t i = 0; i < health_pending_saves.used; i++)
-        health_alarm_log_save_linked(host, health_pending_saves.array[i].update_ae, health_pending_saves.array[i].ae);
+    for(size_t i = 0; i < health_pending_saves.used; i++) {
+        ALARM_ENTRY *ae = health_pending_saves.array[i].ae;
+
+        // log first: the save drops the pin that keeps ae allocated
+        health_log_alert(host, ae);
+        health_alarm_log_save_linked(host, health_pending_saves.array[i].update_ae, ae);
+    }
 
     health_pending_saves.used = 0;
+}
+
+// Silencing changes found while a loop walks the alert dictionary, logged after the walk like the transitions above.
+static __thread struct {
+    struct {
+        STRING *name;
+        uint32_t old_flags;
+        uint32_t new_flags;
+    } *array;
+    size_t used;
+    size_t size;
+} health_pending_silencing_logs = { 0 };
+
+static void health_pending_silencing_logs_add(RRDCALC *rc, uint32_t old_flags) {
+    if(unlikely(health_pending_silencing_logs.used == health_pending_silencing_logs.size)) {
+        health_pending_silencing_logs.size = health_pending_silencing_logs.size ? health_pending_silencing_logs.size * 2 : 64;
+        health_pending_silencing_logs.array = reallocz(
+            health_pending_silencing_logs.array,
+            health_pending_silencing_logs.size * sizeof(*health_pending_silencing_logs.array));
+    }
+
+    health_pending_silencing_logs.array[health_pending_silencing_logs.used].name = string_dup(rc->config.name);
+    health_pending_silencing_logs.array[health_pending_silencing_logs.used].old_flags = old_flags;
+    health_pending_silencing_logs.array[health_pending_silencing_logs.used].new_flags = rc->run_flags;
+    health_pending_silencing_logs.used++;
+}
+
+static void health_pending_silencing_logs_drain(RRDHOST *host) {
+    for(size_t i = 0; i < health_pending_silencing_logs.used; i++) {
+        health_silencers_log_change(
+            host,
+            health_pending_silencing_logs.array[i].name,
+            health_pending_silencing_logs.array[i].old_flags,
+            health_pending_silencing_logs.array[i].new_flags);
+        string_freez(health_pending_silencing_logs.array[i].name);
+    }
+
+    health_pending_silencing_logs.used = 0;
 }
 
 // returns the number of runnable alerts
@@ -453,7 +499,12 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
 
         rrdcalc_update_info_using_rrdset_labels(rc);
 
-        if (health_silencers_update_disabled_silenced(host, rc)) {
+        uint32_t run_flags_before = rc->run_flags;
+        bool alert_disabled = health_silencers_update_disabled_silenced(host, rc);
+        if (unlikely(rc->run_flags != run_flags_before))
+            health_pending_silencing_logs_add(rc, run_flags_before);
+
+        if (alert_disabled) {
             rrdcalc_rrdset_read_unlock(st);
             rrdset_acquired_release(rsa);
             rrdcalc_runtime_snapshot_publish_run_flags(rc);
@@ -490,7 +541,6 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
 
         if (removed_ae) {
             health_pending_saves_add(host, removed_ae);
-            health_log_alert(host, removed_ae);
             health_alert_status_counts_sub(&status_counts, rc->status);
             rc->old_status = rc->status;
             rc->status = RRDCALC_STATUS_REMOVED;
@@ -591,6 +641,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         rrdset_acquired_release(rsa);
     }
     foreach_rrdcalc_in_rrdhost_done(rc);
+    health_pending_silencing_logs_drain(host);
     health_pending_saves_drain(host);
 
     struct health_raised_summary *hrm = alerts_raised_summary_create(host);
@@ -720,12 +771,6 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                 rrdcalc_rrdset_read_unlock(st);
 
                 health_pending_saves_add(host, transition_ae);
-                health_log_alert(host, transition_ae);
-
-                nd_log(NDLS_DAEMON, NDLP_DEBUG,
-                       "[%s]: Alert event for [%s.%s], value [%s], status [%s].",
-                       rrdhost_hostname(host), ae_chart_id(transition_ae), ae_name(transition_ae),
-                       ae_new_value_string(transition_ae), rrdcalc_status2string(transition_ae->new_status));
 
                 health_alert_status_counts_sub(&status_counts, rc->status);
                 health_alert_status_counts_add(&status_counts, status);
@@ -899,7 +944,6 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                 rrdset_acquired_release(rsa);
 
                 health_alarm_entry_assign_unique_id(host, ae);
-                health_log_alert(host, ae);
                 ae->last_repeat = rc->last_repeat;
                 if (!(rc->run_flags & RRDCALC_FLAG_RUN_ONCE) && rc->status == RRDCALC_STATUS_CLEAR) {
                     ae->flags |= HEALTH_ENTRY_RUN_ONCE;
@@ -911,7 +955,7 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
                 // the dictionary and is not reachable from anywhere else: health_alarm_log_link_entry()
                 // (behind health_alarm_log_add_entry() and health_alarm_log_add_entry_linked()) is the
                 // only function that links an entry into host->health_log.alarms, and this repeating
-                // path never calls it - it only assigns an id and logs. (The "nounlink" in
+                // path never calls it - it only assigns an id. (The "nounlink" in
                 // the free below means that function does not unlink; it does not by itself prove
                 // the entry was never linked. The free asserts ae->next/ae->prev are NULL, which
                 // holds here.) `ae` also borrows no RRDCALC*/RRDSET*: every field is a scalar or a
@@ -933,6 +977,9 @@ static void health_event_loop_for_host(RRDHOST *host, bool apply_hibernation_del
         repeat_batch_was_full = (deferred_used == HEALTH_REPEAT_NOTIFY_BATCH_MAX);
 
         // ---- the alert dictionary is no longer held ----
+        for(size_t i = 0; i < deferred_used ; i++)
+            health_log_alert(host, deferred[i].ae);
+
         for(size_t i = 0; i < deferred_used ; i++) {
             ALARM_ENTRY *ae = deferred[i].ae;
             RRDCALC *drc = dictionary_acquired_item_value(deferred[i].rca);
