@@ -609,6 +609,7 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 		"CASE-023/mcp-aggregation-accepted-names",
 		"CASE-023/mcp-invalid-time",
 		"CASE-023/mcp-invalid-time-parameter",
+		"CASE-023/mcp-invalid-time-forms",
 		"CASE-023/mcp-time-accepted-forms",
 	} {
 		registerContract(t, contract)
@@ -1119,7 +1120,7 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 		"yesterday", "2027-01-01", "01.01.2027", "2027 01 01", "2027-01-01 10:00:00", "2026-13-45T00:00:00Z",
 		"2027-02-31T00:00:00Z", "2027-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
 		"2027-01-01T00:00:00+00:60", "2027-01-01T00:00:00-24:00",
-		".", "--", ".s", "1h - 30m", "1h .", "ago", "off", "never",
+		".", "--", ".s", "1h - 30m", "1h .", "ago", "off", "never", "1h off", "1h Never",
 		validTime + " junk", validTime + " - 1h", validTime + "\x00junk", "-60\x00", "60x", "   ",
 		true, []any{}, map[string]any{},
 	}

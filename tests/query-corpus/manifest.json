@@ -1460,6 +1460,11 @@
     "fixed_by": "#26010"
   },
   {
+    "name": "W/mcp-baseline-invalid-time",
+    "proves": "MCP find_correlated_metrics refuses a baseline_after or baseline_before that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and what it is relative to",
+    "fixed_by": "#26011"
+  },
+  {
     "name": "CASE-040/inverted-tier-retention",
     "proves": "automatic selection preserves constant-valued history when a coarse tier is enabled after retained fine-tier history; forced-tier queries independently check storage"
   },

@@ -545,7 +545,7 @@ void mcp_params_validate_time_window(time_t *after, time_t *before, time_t now) 
 // duration_parse() takes more than a time can be:
 // - it adds up the numbers of "2027-01-01" or "01.01.2027", which are dates without a time and a timezone. A number
 //   without a unit counts as seconds and can only be the last one.
-// - it reads a dot or a sign without digits, "off" and "never" as zero.
+// - it reads a dot or a sign without digits as zero, and anything that ends with "off" or "never", as "1h off".
 static bool mcp_params_duration_numbers_are_valid(const char *s) {
     bool found = false;
 
@@ -554,6 +554,9 @@ static bool mcp_params_duration_numbers_are_valid(const char *s) {
 
     while (*s) {
         if (isalpha((unsigned char)*s) || isspace((unsigned char)*s)) {
+            if (strcasecmp(s, "off") == 0 || strcasecmp(s, "never") == 0)
+                return false;
+
             s++;
             continue;
         }
@@ -678,9 +681,7 @@ static bool mcp_params_parse_time_value(struct json_object *obj, time_t *t) {
            mcp_params_parse_time_string(val_str, t);
 }
 
-// Refuse a value that mcp_params_parse_time() would replace with its default. An empty string asks for the default.
-static bool mcp_params_check_time(
-    struct json_object *params, const char *name, const char *relative_to, BUFFER *error) {
+bool mcp_params_check_time(struct json_object *params, const char *name, const char *relative_to, BUFFER *error) {
     struct json_object *obj = NULL;
     time_t t;
     if (!params || !json_object_object_get_ex(params, name, &obj) || !obj ||

@@ -27,6 +27,10 @@ static MCP_RETURN_CODE execute_weights_request(
     
     // For correlation methods (KS2, VOLUME), parse baseline times
     if (method == WEIGHTS_METHOD_MC_KS2 || method == WEIGHTS_METHOD_MC_VOLUME) {
+        if (!mcp_params_check_time(params, "baseline_after", "'baseline_before'", mcpc->error) ||
+            !mcp_params_check_time(params, "baseline_before", "'after'", mcpc->error))
+            return MCP_RC_INVALID_PARAMS;
+
         // A relative baseline is relative to the query window, so the query window must be absolute first
         rrdr_relative_window_to_absolute_query(&after, &before, NULL, false);
 
@@ -46,7 +50,7 @@ static MCP_RETURN_CODE execute_weights_request(
             buffer_sprintf(mcpc->error, "Invalid baseline: 'baseline_after' (%" PRId64 ") must be earlier than "
                                         "'baseline_before' (%" PRId64 ").",
                            (int64_t)baseline_after, (int64_t)baseline_before);
-            return MCP_RC_BAD_REQUEST;
+            return MCP_RC_INVALID_PARAMS;
         }
     }
     

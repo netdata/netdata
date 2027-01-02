@@ -140,6 +140,10 @@ time_t mcp_params_parse_time(
     const char *name,
     time_t default_value);
 
+// Refuse a value that mcp_params_parse_time() would replace with its default. An empty string asks for the default.
+// relative_to: what a relative time counts from, for the error message, as "now" or "'before'"
+bool mcp_params_check_time(struct json_object *params, const char *name, const char *relative_to, BUFFER *error);
+
 // Validate and auto-correct time window parameters
 // Contract: 'after' is relative to 'before', 'before' is relative to 'now'
 // Handles common AI assistant mistakes:
