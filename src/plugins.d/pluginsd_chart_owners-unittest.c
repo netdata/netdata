@@ -98,6 +98,10 @@ static int owners_second_plugin_is_ignored(void) {
     owners_check(!rrddim_find(st, "two", true));
     owners_check(owners_label_is(st, "first"));
     owners_check(dictionary_entries(st->rrdvars) == 2);
+    owners_check(!localhost->rrdvars || !dictionary_get(localhost->rrdvars, "owners_implicit_two"));
+
+    // not even a wrong line for the chart fails the second plugin
+    owners_check(owners_send(&b, "BEGIN owners.shared\nCLABEL from\nFLUSH"));
 
     // a second plugin in the middle of an update of the first one
     owners_check(owners_send(&a, "BEGIN owners.shared\nSET one = 5"));
@@ -135,7 +139,7 @@ cleanup:
     return errors;
 }
 
-// The chart becomes free when the first plugin makes it obsolete, or stops.
+// The chart becomes free when its scope ends after the first plugin made it obsolete, or when that plugin stops.
 static int owners_handover(bool obsolete) {
     const char *id = obsolete ? "obsoleted" : "stopped";
     int errors = 0;
@@ -199,6 +203,72 @@ static int owners_revived(void) {
     return errors;
 }
 
+// An obsolete chart is given up also when the plugin begins an update of it and does not finish it.
+static int owners_cancelled(const char *cancel) {
+    int errors = 0;
+    struct owners_plugin a, b;
+    owners_plugin_start(&a, "first");
+    owners_plugin_start(&b, "second");
+
+    owners_check(owners_define(&a, "other", "first", "one", ""));
+    owners_check(owners_define(&a, "cancelled", "first", "one", ""));
+    owners_check(owners_define(&a, "cancelled", "first", "one", "obsolete"));
+    owners_check(owners_send(&a, "BEGIN owners.cancelled\nSET one = 5\n%s", cancel));
+
+    owners_check(owners_define(&b, "cancelled", "second", "two", ""));
+    RRDSET *st = owners_chart("cancelled");
+    owners_check(st && rrddim_find(st, "two", true));
+
+    owners_plugin_stop(&b);
+    owners_plugin_stop(&a);
+    rrdset_free(owners_chart("cancelled"));
+    rrdset_free(owners_chart("other"));
+    return errors;
+}
+
+// BEGIN on a chart that does not exist fails, and does not keep the chart from the plugin that defines it.
+static int owners_begin_without_chart(void) {
+    int errors = 0;
+    struct owners_plugin a, b;
+    owners_plugin_start(&a, "first");
+    owners_plugin_start(&b, "second");
+
+    char line[] = "BEGIN owners.missing";
+    owners_check(parser_action(a.parser, line) == PARSER_RC_ERROR);
+    owners_check(owners_define(&b, "missing", "second", "two", ""));
+    RRDSET *st = owners_chart("missing");
+    owners_check(st && rrddim_find(st, "two", true));
+
+    owners_plugin_stop(&b);
+    owners_plugin_stop(&a);
+    rrdset_free(owners_chart("missing"));
+    return errors;
+}
+
+// The charts of a host that is gone are free, although the plugin that had them still runs.
+static int owners_host_is_gone(void) {
+    int errors = 0;
+    struct owners_plugin a, b;
+    owners_plugin_start(&a, "first");
+    owners_plugin_start(&b, "second");
+
+    owners_check(owners_define(&a, "gone", "first", "one", ""));
+    owners_check(owners_send(&a, "FLUSH"));
+    pluginsd_chart_owner_release_host(a.parser, "00000000-0000-0000-0000-000000000000");
+    owners_check(owners_define(&b, "gone", "second", "two", ""));
+    RRDSET *st = owners_chart("gone");
+    owners_check(st && !rrddim_find(st, "two", true));
+
+    pluginsd_chart_owner_release_host(a.parser, localhost->machine_guid);
+    owners_check(owners_define(&b, "gone", "second", "two", ""));
+    owners_check(st && rrddim_find(st, "two", true));
+
+    owners_plugin_stop(&b);
+    owners_plugin_stop(&a);
+    rrdset_free(owners_chart("gone"));
+    return errors;
+}
+
 // The first plugin stops after the second one took its chart: the chart must stay. The second plugin sends the same
 // definition, or no definition at all.
 static int owners_taken_over(bool defines) {
@@ -222,8 +292,9 @@ static int owners_taken_over(bool defines) {
     owners_check(st && !rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE));
     owners_plugin_stop(&a);
 
+    // a plugin that did not define the chart does not make it obsolete: it may be a chart of the agent
     pluginsd_chart_owner_obsolete_all(b.parser, localhost);
-    owners_check(st && rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE));
+    owners_check(st && (rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE) != 0) == defines);
     owners_plugin_stop(&b);
 
     rrdset_free(owners_chart(id));
@@ -317,6 +388,10 @@ int pluginsd_chart_owners_unittest(void) {
     errors += owners_handover(true);
     errors += owners_handover(false);
     errors += owners_revived();
+    errors += owners_cancelled("FLUSH");
+    errors += owners_cancelled("BEGIN owners.other");
+    errors += owners_begin_without_chart();
+    errors += owners_host_is_gone();
     errors += owners_taken_over(true);
     errors += owners_taken_over(false);
     errors += owners_race();

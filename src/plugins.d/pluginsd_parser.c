@@ -49,9 +49,20 @@ static inline PARSER_RC pluginsd_begin(char **words, size_t num_words, PARSER *p
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
     if(SERVING_PLUGINSD(parser)) {
-        if(likely(id && *id) && unlikely(!pluginsd_chart_owner_claim(parser, host, id, PLUGINSD_KEYWORD_BEGIN))) {
-            pluginsd_skip_scope_chart(parser, PLUGINSD_KEYWORD_BEGIN);
-            return PARSER_RC_OK;
+        // without an id, the lookup below fails
+        if(likely(id && *id)) {
+            CHART_OWNER_CLAIM claim = pluginsd_chart_owner_claim(parser, host, id, false);
+
+            if(unlikely(claim == CHART_OWNER_REFUSED)) {
+                pluginsd_skip_scope_chart(parser, PLUGINSD_KEYWORD_BEGIN);
+                return PARSER_RC_OK;
+            }
+
+            if(unlikely(claim == CHART_OWNER_NO_CHART)) {
+                netdata_log_error("PLUGINSD: 'host:%s/chart:%s' got a %s but chart does not exist.",
+                                  rrdhost_hostname(host), id, PLUGINSD_KEYWORD_BEGIN);
+                return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
+            }
         }
 
         // the chart slots of the host are for its single streaming receiver, not for plugins that run in parallel
@@ -363,8 +374,10 @@ static void pluginsd_vnodes_stale_check(PARSER *parser) {
         }
     }
 
-    for(size_t i = 0; i < gone_used; i++)
+    for(size_t i = 0; i < gone_used; i++) {
+        pluginsd_chart_owner_release_host(parser, string2str(gone[i]));
         pluginsd_vnodes_index_del(parser, gone[i]);
+    }
     freez(gone);
 
     if (!min_check_interval)
@@ -709,7 +722,7 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
         snprintfz(full_id, RRD_ID_LENGTH_MAX, "%s.%s", type, id);
 
         // before rrdset_create(), which changes the metadata of an existing chart
-        if(unlikely(!pluginsd_chart_owner_claim(parser, host, full_id, PLUGINSD_KEYWORD_CHART))) {
+        if(unlikely(pluginsd_chart_owner_claim(parser, host, full_id, true) != CHART_OWNER_MINE)) {
             pluginsd_skip_scope_chart(parser, PLUGINSD_KEYWORD_CHART);
             return PARSER_RC_OK;
         }
@@ -767,7 +780,6 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
             return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
         pluginsd_rrdset_cache_put_to_slot(parser, st, slot, obsolete);
-        parser->user.chart_owner.retire = obsolete && SERVING_PLUGINSD(parser);
         if(SERVING_STREAMING(parser))
             rrdset_set_update_every_s(st, st->update_every);
     }
@@ -1081,6 +1093,9 @@ static inline PARSER_RC pluginsd_overwrite(char **words __maybe_unused, size_t n
 }
 
 static inline PARSER_RC pluginsd_clabel(char **words, size_t num_words, PARSER *parser) {
+    if(unlikely(parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
+
     const char *name = get_word(words, num_words, 1);
     const char *value = get_word(words, num_words, 2);
     const char *label_source = get_word(words, num_words, 3);
@@ -1089,9 +1104,6 @@ static inline PARSER_RC pluginsd_clabel(char **words, size_t num_words, PARSER *
         netdata_log_error("Ignoring malformed or empty CHART LABEL command.");
         return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
     }
-
-    if(unlikely(parser->user.chart_owner.skip))
-        return PARSER_RC_OK;
 
     RRDSET *st = pluginsd_get_scope_chart(parser);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(PLUGINSD_KEYWORD_CLABEL, "Got CHART LABEL without a chart");
@@ -1585,7 +1597,6 @@ void pluginsd_process_cleanup(PARSER *parser) {
     if(!parser) return;
 
     pluginsd_cleanup_v2(parser);
-    pluginsd_chart_owner_release_all(parser);
     pluginsd_host_define_cleanup(parser);
 
     rrdlabels_destroy(parser->user.new_host_labels);
@@ -1767,7 +1778,7 @@ inline size_t pluginsd_process(RRDHOST *host, struct plugind *cd, int fd_input, 
         pluginsd_vnodes_index_destroy(parser);
     }
 
-    // mark all charts of this plugin as obsolete; it owns them until pluginsd_process_cleanup()
+    // mark all charts of this plugin as obsolete; it owns them until parser_destroy()
     pluginsd_chart_owner_obsolete_all(parser, localhost);
 
     // Invalidate the collector and drain in-flight dispatchers BEFORE freeing

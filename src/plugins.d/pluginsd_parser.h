@@ -71,8 +71,8 @@ typedef struct parser_user_object {
     // the charts this plugin may write, see pluginsd_chart_owners.h
     struct {
         bool skip;                           // the scope is a chart of another plugin: ignore its lines
-        bool retire;                         // this plugin made the scope chart obsolete: give it up when the scope ends
-        DICTIONARY *refused;                 // the charts whose definition was refused, until they are defined again
+        bool retire;                         // the scope chart is obsolete: give it up when the scope ends, unless END revives it
+        DICTIONARY *refused;                 // the charts refused to this plugin, until it defines them again and gets them
     } chart_owner;
 
     size_t clabel_count;

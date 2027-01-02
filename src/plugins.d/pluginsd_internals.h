@@ -182,7 +182,7 @@ static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keywor
     }
 
     // last, because from here on another plugin can define the chart
-    if(unlikely(parser->user.chart_owner.retire) && st)
+    if(unlikely(parser->user.chart_owner.retire) && st && st != preserve_collector_tid)
         pluginsd_chart_owner_release(parser, st->rrdhost, rrdset_id(st));
 
     parser->user.chart_owner.retire = false;
@@ -302,17 +302,14 @@ static ALWAYS_INLINE bool pluginsd_set_scope_chart(PARSER *parser, RRDSET *st, c
         parser->user.st_ref.scope = NULL;
     }
 
-    // this plugin uses the chart it had made obsolete again
-    if(old_st == st)
-        parser->user.chart_owner.retire = false;
-
-    // Access old_st's array in pluginsd_clear_scope_chart while old_st->collector_tid is still set.
+    // Access old_st's array in pluginsd_clear_scope_chart while old_st->pluginsd.collector_tid is still set.
     // Preserve the new chart tid for the old_st == st re-scope case.
     pluginsd_clear_scope_chart(parser, keyword, st);
 
     __atomic_store_n(&st->pluginsd.pos, 0, __ATOMIC_RELAXED);
     parser->user.st_ref.scope = sta;
     parser->user.st = st;
+    parser->user.chart_owner.retire = SERVING_PLUGINSD(parser) && rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE);
     parser->user.cleanup_slots = false;
     parser->user.clabel_count = 0;
     parser->user.clabel_changed = false;
