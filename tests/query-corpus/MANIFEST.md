@@ -175,8 +175,8 @@ set at the end.
 | CASE-023/mcp-aggregation-accepted-names | MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names | n/a |  |
 | CASE-023/mcp-invalid-time | MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error, instead of using its leading digits, the sum of its numbers or the default | n/a | #26011 |
 | CASE-023/mcp-invalid-time-parameter | the error for an invalid MCP time names the parameter that holds it | n/a | #26011 |
-| CASE-023/mcp-invalid-time-forms | the error for an invalid MCP time lists every accepted form | n/a | #26011 |
-| CASE-023/mcp-time-accepted-forms | MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, seconds relative to now, a duration, now and an empty string for the default, and query the time each of them names | n/a |  |
+| CASE-023/mcp-invalid-time-forms | the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now | n/a | #26011 |
+| CASE-023/mcp-time-accepted-forms | MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, relative seconds, a duration, now and an empty string for the default, and query the time each of them names | n/a |  |
 | CASE-023/weights-invalid-options | the public weights endpoint rejects a malformed expression instead of silently executing the default ==0 condition | n/a |  |
 | CASE-023/badge-invalid-options | the public badge endpoint rejects a malformed expression instead of silently rendering the default ==0 condition | n/a |  |
 | CASE-023/v1-data-invalid-options | the public v1 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |

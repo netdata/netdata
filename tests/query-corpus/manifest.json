@@ -782,12 +782,12 @@
   },
   {
     "name": "CASE-023/mcp-invalid-time-forms",
-    "proves": "the error for an invalid MCP time lists every accepted form",
+    "proves": "the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now",
     "fixed_by": "#26011"
   },
   {
     "name": "CASE-023/mcp-time-accepted-forms",
-    "proves": "MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, seconds relative to now, a duration, now and an empty string for the default, and query the time each of them names"
+    "proves": "MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, relative seconds, a duration, now and an empty string for the default, and query the time each of them names"
   },
   {
     "name": "CASE-023/weights-invalid-options",

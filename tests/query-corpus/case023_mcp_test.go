@@ -1143,14 +1143,19 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 	})
 	t.Run("invalid-time-forms", func(t *testing.T) {
 		trackContract(t, "CASE-023/mcp-invalid-time-forms")
-		for _, parameter := range []string{"after", "before"} {
+		for parameter, relativeTo := range map[string]string{"after": "'before'", "before": "now"} {
 			message := c023MCPAssertInvalidParams(t, callWithTime(t, parameter, "yesterday"), parameter)
 			for _, form := range []string{
-				"RFC3339", "Unix epoch", "seconds relative to now", "duration", `"now"`, "empty string",
+				"RFC3339", "Unix epoch", "seconds relative to " + relativeTo, "duration relative to " + relativeTo,
+				"empty string",
 			} {
 				if !strings.Contains(message, form) {
 					t.Errorf("MCP %s error = %q, want it to list %s", parameter, message, form)
 				}
+			}
+			// as 'after', "now" is an offset of zero from 'before'
+			if got, want := strings.Contains(message, `"now"`), parameter == "before"; got != want {
+				t.Errorf("MCP %s error = %q, lists \"now\": %t, want %t", parameter, message, got, want)
 			}
 		}
 	})

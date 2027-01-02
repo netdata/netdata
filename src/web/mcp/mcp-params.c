@@ -679,7 +679,8 @@ static bool mcp_params_parse_time_value(struct json_object *obj, time_t *t) {
 }
 
 // Refuse a value that mcp_params_parse_time() would replace with its default. An empty string asks for the default.
-static bool mcp_params_check_time(struct json_object *params, const char *name, BUFFER *error) {
+static bool mcp_params_check_time(
+    struct json_object *params, const char *name, const char *relative_to, BUFFER *error) {
     struct json_object *obj = NULL;
     time_t t;
     if (!params || !json_object_object_get_ex(params, name, &obj) || !obj ||
@@ -691,8 +692,11 @@ static bool mcp_params_check_time(struct json_object *params, const char *name, 
         buffer_flush(error);
         buffer_sprintf(error, "Invalid value for parameter '%s'. Use an RFC3339 datetime with a time and a timezone "
                               "(e.g. \"2024-01-15T10:30:00Z\"), a Unix epoch timestamp in seconds, a number of "
-                              "seconds relative to now (e.g. -3600), a duration (e.g. \"-7d\" or \"7 days ago\"), "
-                              "\"now\", or an empty string for the default.", name);
+                              "seconds relative to %s (e.g. -3600), a duration relative to %s (e.g. \"-7d\" or "
+                              "\"7 days ago\"), %sor an empty string for the default.",
+                       name, relative_to, relative_to,
+                       // "now" is an offset of zero, which is no start time when it counts from 'before'
+                       strcmp(relative_to, "now") == 0 ? "\"now\", " : "");
     }
     return false;
 }
@@ -716,7 +720,8 @@ bool mcp_params_parse_time_window(
         return false;
     }
     
-    if (!mcp_params_check_time(params, "after", error) || !mcp_params_check_time(params, "before", error))
+    if (!mcp_params_check_time(params, "after", "'before'", error) ||
+        !mcp_params_check_time(params, "before", "now", error))
         return false;
 
     // Parse both time parameters
