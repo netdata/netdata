@@ -5,6 +5,7 @@ package cloudauth
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -96,6 +97,91 @@ func requestToken(ctx context.Context, p *TokenProvider) <-chan tokenResult {
 		result <- tokenResult{token, expiry, err}
 	}()
 	return result
+}
+
+type credentialResponse struct {
+	token      string
+	expiry     time.Time
+	err        error
+	panicValue any
+}
+
+type blockingCredential struct {
+	mu        sync.Mutex
+	calls     int
+	started   chan struct{}
+	release   chan struct{}
+	gateCall  int
+	responses []credentialResponse
+}
+
+func newBlockingCredential(gateCall int, responses ...credentialResponse) *blockingCredential {
+	return &blockingCredential{
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+		gateCall:  gateCall,
+		responses: responses,
+	}
+}
+
+func (c *blockingCredential) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	c.mu.Lock()
+	c.calls++
+	call := c.calls
+	c.mu.Unlock()
+
+	resp := c.response(call)
+	if call == c.gateCall {
+		close(c.started)
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return azcore.AccessToken{}, ctx.Err()
+		}
+	}
+	if resp.panicValue != nil {
+		panic(resp.panicValue)
+	}
+	return azcore.AccessToken{Token: resp.token, ExpiresOn: resp.expiry}, resp.err
+}
+
+func (c *blockingCredential) response(call int) credentialResponse {
+	idx := call - 1
+	if idx >= len(c.responses) {
+		idx = len(c.responses) - 1
+	}
+	return c.responses[idx]
+}
+
+func (c *blockingCredential) callCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func newTestTokenProvider(t *testing.T, cred azcore.TokenCredential, refreshMargin time.Duration) *TokenProvider {
+	t.Helper()
+	p, err := NewTokenProvider(cred, []string{"scope"}, refreshMargin)
+	require.NoError(t, err)
+	return p
+}
+
+func startTokenOwner(t *testing.T, p *TokenProvider) <-chan tokenResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	return requestToken(ctx, p)
+}
+
+func startTokenWaiters(t *testing.T, p *TokenProvider, count int) []<-chan tokenResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	waiters := make([]<-chan tokenResult, count)
+	for i := range waiters {
+		waiters[i] = requestToken(ctx, p)
+	}
+	return waiters
 }
 
 func TestTokenProviderWaiters(t *testing.T) {
@@ -290,4 +376,126 @@ func TestTokenProviderDoesNotFallbackToExpiredTokenAfterSlowRefreshFailure(t *te
 	_, _, err = p.Token(context.Background())
 	require.Error(t, err)
 	assert.Equal(t, 2, calls)
+}
+
+func TestTokenProviderReturnsCachedTokenDuringRefresh(t *testing.T) {
+	baseNow := time.Date(2026, time.March, 6, 10, 0, 0, 0, time.UTC)
+	currentNow := baseNow
+	cred := newBlockingCredential(2,
+		credentialResponse{token: "cached", expiry: baseNow.Add(10 * time.Minute)},
+		credentialResponse{token: "refreshed", expiry: baseNow.Add(30 * time.Minute)},
+	)
+	p := newTestTokenProvider(t, cred, 5*time.Minute)
+	p.now = func() time.Time { return currentNow }
+
+	token, _, err := p.Token(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "cached", token)
+
+	currentNow = baseNow.Add(6 * time.Minute)
+	owner := startTokenOwner(t, p)
+	<-cred.started
+
+	callCtx, stopCall := context.WithTimeout(t.Context(), time.Second)
+	defer stopCall()
+	token, expiry, err := p.Token(callCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "cached", token)
+	assert.Equal(t, baseNow.Add(10*time.Minute), expiry)
+	assert.Equal(t, 2, cred.callCount())
+
+	close(cred.release)
+	assert.Equal(t, tokenResult{token: "refreshed", expiry: baseNow.Add(30 * time.Minute)}, <-owner)
+	assert.Equal(t, 2, cred.callCount())
+}
+
+func TestTokenProviderSingleFlightRefresh(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	cred := newBlockingCredential(1, credentialResponse{token: "shared", expiry: expires})
+	p := newTestTokenProvider(t, cred, time.Minute)
+
+	owner := startTokenOwner(t, p)
+	<-cred.started
+	waiters := startTokenWaiters(t, p, 2)
+	close(cred.release)
+
+	want := tokenResult{token: "shared", expiry: expires}
+	assert.Equal(t, want, <-owner)
+	for _, waiter := range waiters {
+		assert.Equal(t, want, <-waiter)
+	}
+	assert.Equal(t, 1, cred.callCount())
+}
+
+func TestTokenProviderWaiterRefreshesAfterFailedRefresh(t *testing.T) {
+	errTransient := errors.New("transient failure")
+	expires := time.Now().Add(time.Hour)
+	cred := newBlockingCredential(1,
+		credentialResponse{err: errTransient},
+		credentialResponse{token: "new", expiry: expires},
+	)
+	p := newTestTokenProvider(t, cred, time.Minute)
+
+	owner := startTokenOwner(t, p)
+	<-cred.started
+	waiters := startTokenWaiters(t, p, 2)
+	shortCtx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	_, _, err := p.Token(shortCtx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	close(cred.release)
+
+	require.ErrorIs(t, (<-owner).err, errTransient)
+	want := tokenResult{token: "new", expiry: expires}
+	for _, waiter := range waiters {
+		assert.Equal(t, want, <-waiter)
+	}
+	assert.Equal(t, 2, cred.callCount())
+}
+
+func TestTokenProviderFallsBackAfterBlockingRefreshFailure(t *testing.T) {
+	baseNow := time.Date(2026, time.March, 6, 10, 0, 0, 0, time.UTC)
+	currentNow := baseNow
+	cred := newBlockingCredential(2,
+		credentialResponse{token: "good-token", expiry: baseNow.Add(10 * time.Minute)},
+		credentialResponse{err: errors.New("transient failure")},
+	)
+	p := newTestTokenProvider(t, cred, 5*time.Minute)
+	p.now = func() time.Time { return currentNow }
+
+	token, _, err := p.Token(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "good-token", token)
+
+	currentNow = baseNow.Add(6 * time.Minute)
+	refresh := startTokenOwner(t, p)
+	<-cred.started
+	close(cred.release)
+	assert.Equal(t, tokenResult{token: "good-token", expiry: baseNow.Add(10 * time.Minute)}, <-refresh)
+	assert.Equal(t, 2, cred.callCount())
+}
+
+func TestTokenProviderClearsRefreshAfterPanic(t *testing.T) {
+	expires := time.Now().Add(time.Hour)
+	cred := newBlockingCredential(1,
+		credentialResponse{panicValue: "credential panic"},
+		credentialResponse{token: "recovered", expiry: expires},
+	)
+	p := newTestTokenProvider(t, cred, time.Minute)
+
+	ownerPanic := make(chan any, 1)
+	go func() {
+		defer func() { ownerPanic <- recover() }()
+		_, _, _ = p.Token(t.Context())
+	}()
+	<-cred.started
+
+	waiterCtx, stopWaiter := context.WithTimeout(t.Context(), time.Second)
+	defer stopWaiter()
+	waiter := requestToken(waiterCtx, p)
+	close(cred.release)
+
+	assert.Equal(t, "credential panic", <-ownerPanic)
+	assert.Equal(t, tokenResult{token: "recovered", expiry: expires}, <-waiter)
+	assert.Equal(t, 2, cred.callCount())
 }
