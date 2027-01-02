@@ -1701,8 +1701,8 @@ static usec_t calculate_next_cursor_from_input(MCP_FUNCTION_DATA *data) {
         return 0;
     }
 
-    // Determine direction - default to forward if not specified
-    bool is_backward = (data->request.direction && strcmp(data->request.direction, "backward") == 0);
+    // Determine direction - the schema advertises backward as the default
+    bool is_backward = (!data->request.direction || strcmp(data->request.direction, "backward") == 0);
     
     // Calculate nextCursor based on direction:
     // - Forward: use max timestamp + 1
