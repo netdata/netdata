@@ -1398,6 +1398,7 @@ static int test_dbengine_run(bool full) {
     errors += test_dbengine_burst_retention(host);
     errors += test_dbengine_page_close_time(host);
     errors += test_dbengine_page_phase_seed(host);
+    errors += (size_t)metadata_cleanup_live_dimensions_unittest(host);
 
     RRDSET *st[CHARTS] = { 0 };
     RRDDIM *rd[CHARTS][DIMS] = { 0 };

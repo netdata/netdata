@@ -73,4 +73,7 @@ size_t populate_metrics_from_database(void *mrg, void (*populate_cb)(void *mrg, 
 // UNIT TEST
 int metadata_unittest(void);
 int metadata_final_flush_unittest(void);
+#ifdef ENABLE_DBENGINE
+int metadata_cleanup_live_dimensions_unittest(RRDHOST *host);
+#endif
 #endif //NETDATA_SQLITE_METADATA_H

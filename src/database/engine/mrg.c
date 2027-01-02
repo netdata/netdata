@@ -237,6 +237,11 @@ bool mrg_metric_release(MRG *mrg, METRIC *metric) {
     return metric_release(mrg, metric);
 }
 
+REFCOUNT mrg_metric_references(MRG *mrg __maybe_unused, METRIC *metric) {
+    // acquire: when the other references are gone, what their owners wrote to the metric is visible too
+    return __atomic_load_n(&metric->refcount, __ATOMIC_ACQUIRE);
+}
+
 // The PGC main/open cache key for a metric.
 //
 // This is the metric's UUIDMAP_ID, NOT its address. A bare METRIC pointer is not a

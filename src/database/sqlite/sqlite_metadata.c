@@ -1344,7 +1344,10 @@ done:
     return (rc != SQLITE_DONE);
 }
 
-static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3_stmt **res __maybe_unused, bool flag __maybe_unused)
+// A dimension in memory may have no retention yet: its row must stay, because it is not stored again unless it changes, and
+// without it the samples that follow cannot be found after a restart. Scans of the stored rows need keep_referenced.
+// The uuids queued when a dimension is freed must not use it: they are queued before the dimension releases its metrics.
+static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3_stmt **res __maybe_unused, bool keep_referenced __maybe_unused)
 {
 #ifdef ENABLE_DBENGINE
     if(dbengine_enabled && dim_uuid) {
@@ -1352,6 +1355,11 @@ static bool dimension_can_be_deleted(nd_uuid_t *dim_uuid __maybe_unused, sqlite3
         for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
             if (!multidb_ctx[tier])
                 continue;
+            if (keep_referenced) {
+                if (rrdeng_metric_is_used_by_uuid((void *) multidb_ctx[tier], dim_uuid))
+                    return false;
+                continue;
+            }
             time_t first_time_t = 0, last_time_t = 0;
             if (rrdeng_metric_retention_by_uuid((void *) multidb_ctx[tier], dim_uuid, &first_time_t, &last_time_t)) {
                 if (first_time_t > 0) {
@@ -1651,7 +1659,7 @@ static struct cleanup_cycle dim_cleanup_cycle = {
     .max_rowid_sql        = "SELECT MAX(rowid) FROM dimension",
     .check_cb             = dimension_can_be_deleted,
     .action_cb            = delete_dimension_uuid,
-    .check_flag           = false,
+    .check_flag           = true,
     .action_flag          = false,
     .repeat_after         = METADATA_MAINTENANCE_REPEAT,
     .complete_repeat_after = 604800,                          // re-fire weekly: re-snapshots max(rowid) and rescans dimensions added since the previous pass
@@ -1828,7 +1836,7 @@ static bool clean_host_chart_dimensions(sqlite3_stmt **res, int64_t chart_row_id
 
         int64_t dimension_id = sqlite3_column_int64(*res, 1);
 
-        if (dimension_can_be_deleted(&dim_uuid, NULL, false)) {
+        if (dimension_can_be_deleted(&dim_uuid, NULL, true)) {
             delete_dimension_by_rowid(&dim_del_stmt, dimension_id, &dim_uuid);
             (*deleted)++;
         }
@@ -3698,6 +3706,92 @@ int metadata_final_flush_unittest(void)
     db_meta = saved_db_meta;
     return errors;
 }
+
+#ifdef ENABLE_DBENGINE
+static void cleanup_unittest_run(RRDHOST *host, const char *context)
+{
+    sqlite3_stmt *res = NULL;
+    sql_schedule_host_ctx_cleanup(&res, &host->host_id.uuid, context);
+    SQLITE_FINALIZE(res);
+    ctx_get_context_list_to_cleanup(&host->host_id.uuid, cleanup_host_context_metadata, host);
+}
+
+// The metadata cleanup must keep the row of a dimension that is in memory but has no samples yet, or what it collects
+// next is lost at the restart. Needs a dbengine host.
+int metadata_cleanup_live_dimensions_unittest(RRDHOST *host)
+{
+    fprintf(stderr, "%s() running...\n", __FUNCTION__);
+
+    int errors = 0;
+#define CL_CHECK(cond) do { if (!(cond)) { fprintf(stderr, "%s: failed: %s\n", __FUNCTION__, #cond); errors++; } } while (0)
+
+    sqlite3 *saved_db_meta = db_meta;
+    if (sql_init_meta_database(DB_CHECK_NONE, 1)) { // in memory
+        db_meta = saved_db_meta;
+        return 1;
+    }
+
+    // the unit test host has its own storage instances
+    bool saved_dbengine_enabled = dbengine_enabled;
+    struct rrdengine_instance *saved_ctx[RRD_STORAGE_TIERS];
+    memcpy(saved_ctx, multidb_ctx, sizeof(saved_ctx));
+    for (size_t tier = 0; tier < nd_profile.storage_tiers; tier++)
+        multidb_ctx[tier] = (struct rrdengine_instance *)host->db[tier].si;
+    dbengine_enabled = true;
+
+    const char *context = "unittest.cleanup_live";
+    RRDSET *st = rrdset_create(host, "netdata", "unittest-cleanup-live", NULL, "netdata", context,
+                               "Unit Testing", "x", "unittest", NULL, 1, 10, RRDSET_TYPE_LINE);
+    RRDDIM *rd = rrddim_add(st, "live", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+
+    sqlite3_stmt *store_chart = NULL, *store_dimension = NULL;
+    CL_CHECK(!store_chart_metadata(st, &store_chart));
+    CL_CHECK(!store_dimension_metadata(rd, &store_dimension));
+    SQLITE_FINALIZE(store_chart);
+    SQLITE_FINALIZE(store_dimension);
+
+    // the row of a previous run: same chart, no samples, and nothing uses its uuid
+    CL_CHECK(!db_execute(db_meta,
+        "INSERT INTO dimension (dim_id, chart_id, id, name) SELECT randomblob(16), chart_id, 'stale', 'stale' FROM chart",
+        NULL));
+
+    const char *live = "SELECT COUNT(*) FROM dimension WHERE id = 'live'";
+    const char *stale = "SELECT COUNT(*) FROM dimension WHERE id = 'stale'";
+    const char *queued = "SELECT COUNT(*) FROM ctx_metadata_cleanup";
+    CL_CHECK(unittest_count_rows(live) == 1);
+    CL_CHECK(unittest_count_rows(stale) == 1);
+
+    nd_uuid_t uuid;
+    CL_CHECK(uuidmap_uuid(rd->uuid, uuid));
+
+    cleanup_unittest_run(host, context);
+    CL_CHECK(unittest_count_rows(live) == 1);
+    CL_CHECK(unittest_count_rows(stale) == 0);
+    CL_CHECK(unittest_count_rows(queued) == 0);
+    CL_CHECK(!dim_cleanup_cycle.check_cb(&uuid, NULL, dim_cleanup_cycle.check_flag));
+
+    // an obsolete dimension may be collected again
+    rrddim_finalize_collection_and_check_retention(rd);
+    cleanup_unittest_run(host, context);
+    CL_CHECK(unittest_count_rows(live) == 1);
+    CL_CHECK(!dim_cleanup_cycle.check_cb(&uuid, NULL, dim_cleanup_cycle.check_flag));
+
+    // a dimension that is gone without samples
+    rrdset_free(st);
+    dictionary_garbage_collect(host->rrdset_root_index_name);
+    dictionary_garbage_collect(host->rrdset_root_index);
+    CL_CHECK(dim_cleanup_cycle.check_cb(&uuid, NULL, dim_cleanup_cycle.check_flag));
+    cleanup_unittest_run(host, context);
+    CL_CHECK(unittest_count_rows(live) == 0);
+#undef CL_CHECK
+
+    dbengine_enabled = saved_dbengine_enabled;
+    memcpy(multidb_ctx, saved_ctx, sizeof(saved_ctx));
+    sql_close_database(db_meta, "METADATA");
+    db_meta = saved_db_meta;
+    return errors;
+}
+#endif
 
 int metadata_unittest(void)
 {
