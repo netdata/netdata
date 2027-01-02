@@ -19,50 +19,18 @@ MSYS_REPO: Final = 'https://repo.msys2.org/msys/x86_64'
 #
 # The MSYS2 tree the installer ships.
 BASE: Final = (
-    'https://github.com/msys2/msys2-installer/releases/download/2026-09-27/msys2-base-x86_64-20260927.tar.zst',
-    '8a2095647afbf799d113d0cae35f7544589d059819042635504e75bd2179bd02',
+    'https://github.com/msys2/msys2-installer/releases/download/2026-12-16/msys2-base-x86_64-20261216.tar.zst',
+    '141780c768fa7eaa8c31a50edd48cbcf3190380248423379694d7c0a445dba43',
 )
 
-# Packages package-windows.sh installs over the base, because the base predates fixes netdata needs. Each one must be
+# Packages package-windows.sh installs over the base, when the base predates fixes netdata needs. Each one must be
 # newer than the copy in the base; drop it once the base pin moves to a release that bundles it or later.
-PACKAGES: Final = (
-    # The base's msys2-runtime 3.6.10 kills netdata at startup; 3.6.11 carries the upstream fixes it lacks.
-    (f'{MSYS_REPO}/msys2-runtime-3.6.11-4-x86_64.pkg.tar.zst',
-     '7b1c4b625483ceff9a87f2dfcf3659704dc3da655a0ad414ecb7d9175e7d3ba0'),
-    # OpenSSL 4 (msys-crypto-4.dll, msys-ssl-4.dll), which msys2-dependencies.sh builds netdata against. It replaces
-    # the base's OpenSSL 3 DLLs, so every base package that imports them is pinned to its OpenSSL 4 rebuild as well.
-    (f'{MSYS_REPO}/libopenssl-4.1.1-2-x86_64.pkg.tar.zst',
-     'e232866ef266293ad0ec35e8281a783a91edba95427395454b21405d5615b361'),
-    (f'{MSYS_REPO}/openssl-4.1.1-2-x86_64.pkg.tar.zst',
-     'cdae7ce1e9bd2e4b45a20c4282a3ad72e90798733971c9ed4bc95523e66375a5'),
-    (f'{MSYS_REPO}/libcurl-8.24.0-2-x86_64.pkg.tar.zst',
-     '389c31992347709b44854fbaddf2c9d8138afb51dfa4853418d5c6bec5feac47'),
-    (f'{MSYS_REPO}/curl-8.24.0-2-x86_64.pkg.tar.zst',
-     '4c40494547ee59f5eb563f7a0ad8d3d38ecb89d8e93e06a1a35a8efeca371dc0'),
-    (f'{MSYS_REPO}/libngtcp2-1.26.0-2-x86_64.pkg.tar.zst',
-     'a36645aad55fc2a43ad0c121a91957648a01cbe4006f690338cd9ce0c1987257'),
-    (f'{MSYS_REPO}/libssh2-1.11.1-2-x86_64.pkg.tar.zst',
-     '23edc3dea95daac38e58039256aa6923dcd5cc96313f9b062cd60792881367fa'),
-    (f'{MSYS_REPO}/bsdtar-3.8.11-2-x86_64.pkg.tar.zst',
-     '84b582de0005ff01c9d95347162ea551169c3fb8fd572d341ac4589b4b3cbbb8'),
-    # Newer builds of other libraries netdata loads, directly or through its dependencies.
-    (f'{MSYS_REPO}/brotli-1.2.1-1-x86_64.pkg.tar.zst',
-     '0cfd703cbe467c6b645444c5d1ec03f423dcaca241bb99b5baab61d70447cefd'),
-    (f'{MSYS_REPO}/libpcre2_8-10.50-1-x86_64.pkg.tar.zst',
-     '10333060022fc7108797756c741ef81c101ac736bf9c55a17452733b8ccbb137'),
-    (f'{MSYS_REPO}/zlib-1.4-1-x86_64.pkg.tar.zst',
-     'bafd3abf8b773ec28b6571d465a53a4e7afed4824cc1eec52f3bfbd6fa556ab9'),
-    (f'{MSYS_REPO}/libnghttp2-1.71.0-2-x86_64.pkg.tar.zst',
-     'dd99ffd44d1b0c072aed0f378a2c38d193439c80349900c652087042ec23e911'),
-    # The shipped zstd CLI refuses to run against a libzstd of another version, so the two move together.
-    (f'{MSYS_REPO}/libzstd-1.6.0-1-x86_64.pkg.tar.zst',
-     'a07c65034dccb9a3d6ce86910b540ce90e68c1f4d66a07258ea72b9409b520c6'),
-    (f'{MSYS_REPO}/zstd-1.6.0-1-x86_64.pkg.tar.zst',
-     '4e968f732072277bb7503388f8cfb8c4eb0bfa047aaf451bc64e45eccdba887b'),
-    # The C and C++ runtime of the GCC netdata is compiled with (msys2-dependencies.sh updates the build host).
-    (f'{MSYS_REPO}/gcc-libs-16.2.0-1-x86_64.pkg.tar.zst',
-     '50e1bbbb1b4186ba1ed8c08cdbb5c0a8c2343e4b5747bace24273e26fb148471'),
-)
+#
+# One (URL, sha256) pair per package, for example:
+#     (f'{MSYS_REPO}/<name>-<version>-x86_64.pkg.tar.zst', '<sha256 of the file>'),
+#
+# Empty now: the base above bundles every package the previous base needed a pin for, at that version or later.
+PACKAGES: Final[tuple[tuple[str, str], ...]] = ()
 
 
 def sha256sum(path: Path) -> str:
