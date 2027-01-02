@@ -740,19 +740,23 @@
   },
   {
     "name": "CASE-023/mcp-string-wrong-type",
-    "proves": "the string filters of the MCP tools refuse a value of another type with a structured -32602 INVALID_PARAMS error naming the parameter and both types, instead of returning everything"
+    "proves": "the string filters of the MCP tools refuse a value of another type with a structured -32602 INVALID_PARAMS error naming the parameter and both types, instead of returning everything",
+    "fixed_by": "#26023"
   },
   {
     "name": "CASE-023/mcp-string-empty",
-    "proves": "a null or empty string filter of an MCP list tool gives the same reply as no filter"
+    "proves": "a null or empty string filter of an MCP list tool gives the same reply as no filter",
+    "fixed_by": "#26023"
   },
   {
     "name": "CASE-023/mcp-function-columns-wrong-type",
-    "proves": "MCP execute_function refuses columns that are not an array of strings with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every column"
+    "proves": "MCP execute_function refuses columns that are not an array of strings with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every column",
+    "fixed_by": "#26023"
   },
   {
     "name": "CASE-023/mcp-function-conditions-wrong-type",
-    "proves": "MCP execute_function refuses conditions that are not an array of arrays with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every row"
+    "proves": "MCP execute_function refuses conditions that are not an array of arrays with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every row",
+    "fixed_by": "#26023"
   },
   {
     "name": "CASE-023/mcp-invalid-options",
