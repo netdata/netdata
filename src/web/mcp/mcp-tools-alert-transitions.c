@@ -146,7 +146,8 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
     mcp_schema_add_string_param(buffer, "cursor",
         "Newer transitions only",
         "Return only the transitions that are newer than this one: the 'global_id' of a transition in a previous response. "
-        "To get older transitions, set 'before' to the time of the oldest one you have.",
+        "To get older transitions, set 'before' to the 'global_id' of the oldest one you have, divided by 1000000 and rounded up "
+        "(it is a time in microseconds), and skip the transitions that you have already.",
         NULL, false);
     
     // Timeout parameter
