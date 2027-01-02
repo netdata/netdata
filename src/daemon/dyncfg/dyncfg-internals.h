@@ -16,6 +16,7 @@ enum dyncfg_phase {
     DYNCFG_UNCERTAIN,
     DYNCFG_ADOPTED,
     DYNCFG_BLOCKED,
+    DYNCFG_CONFLICT, // the plugin reserved this saved child without adopting it
     DYNCFG_WITHDRAWN,
 };
 
@@ -143,6 +144,7 @@ struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *
 void dyncfg_restore_children(const char *id, uint64_t binding, DYNCFG_CMDS cmd);
 void dyncfg_deliver(struct dyncfg_delivery *delivery);
 void dyncfg_restore_result(BUFFER *wb, int code, void *data);
+bool dyncfg_restore_conflict(DYNCFG *df, int code, uint64_t revision);
 int dyncfg_restore_dispatch(struct nrpc_request *req, char **words, size_t count);
 bool dyncfg_registration_busy(DYNCFG *df);
 struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd);

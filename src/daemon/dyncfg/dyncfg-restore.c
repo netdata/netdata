@@ -117,7 +117,7 @@ bool dyncfg_registration_accept(const struct dyncfg_add_spec *s, DYNCFG *old) {
     if(!strcmp(s->restore_role, "publish")) {
         // Reserved child generations cannot create nodes after removal.
         if(*s->generation == 's' || *s->generation == 'a')
-            return same && r->phase != DYNCFG_WITHDRAWN;
+            return same && r->phase != DYNCFG_WITHDRAWN && r->phase != DYNCFG_CONFLICT;
         // An authorized stock retry may relist after its DELETE.
         return !r || r->phase == DYNCFG_WITHDRAWN || (r->hidden ? !same : same && r->published);
     }
@@ -254,7 +254,8 @@ struct dyncfg_delivery *dyncfg_registration_start(const struct dyncfg_add_spec *
 
 struct dyncfg_delivery *dyncfg_apply_policy(const char *id, DYNCFG *df, DYNCFG *parent, DYNCFG_CMDS cmd) {
     struct dyncfg_registration *r = &df->registration;
-    if(r->parent != parent->registration.binding || r->phase == DYNCFG_WITHDRAWN ||
+    // A competing child has no work to stop. The handoff reads current policy.
+    if(r->parent != parent->registration.binding || r->phase == DYNCFG_WITHDRAWN || r->phase == DYNCFG_CONFLICT ||
        r->phase == DYNCFG_ADDING || r->phase == DYNCFG_LEGACY)
         return NULL;
 
@@ -291,6 +292,14 @@ void dyncfg_resume_child(const char *id, struct nrpc_transport *transport, const
        df->registration.parent != parent->registration.binding || df->registration.published ||
        !df->registration.via_template || df->registration.revision != revision || !has_replacement(df))
         return;
+    // The plugin selected this child before a concurrent Remove reached
+    // its lane. A late result for the old reservation cannot delete it.
+    struct dyncfg_registration *r = &df->registration;
+    if(r->phase == DYNCFG_CONFLICT && r->mutation == DYNCFG_CMD_REMOVE) {
+        r->mutation = DYNCFG_CMD_NONE;
+        r->edit_revision = 0;
+        r->edit_deadline = 0;
+    }
     struct dyncfg_delivery *delivery = dyncfg_restore_begin(id, df, parent, false);
     dyncfg_unlock(&guard);
     dyncfg_deliver(delivery);
@@ -386,6 +395,25 @@ void dyncfg_pending_disable(const char *id, DYNCFG *df, BUFFER *command, BUFFER 
     delivery_free(d);
 }
 
+// Only an explicit conflict on the current template delivery proves that
+// the unpublished child holds a reservation and cannot be running.
+bool dyncfg_restore_conflict(DYNCFG *df, int code, uint64_t revision) {
+    struct dyncfg_registration *r = &df->registration;
+    if(code != HTTP_RESP_CONFLICT || !r->via_template || r->published || !has_replacement(df))
+        return false;
+
+    // A template policy change can supersede the decision while the
+    // original edit still owns confirmation of a user's Disable.
+    if(revision == r->revision) {
+        r->phase = DYNCFG_CONFLICT;
+        r->deadline = 0;
+        df->current.status = DYNCFG_STATUS_FAILED;
+        df->dyncfg.plugin_rejected = true;
+        df->cmds |= DYNCFG_CMD_REMOVE;
+    }
+    return true;
+}
+
 void dyncfg_restore_result(BUFFER *wb __maybe_unused, int code, void *data) {
     struct dyncfg_delivery *d = data;
     CLEAN_DYNCFG_GUARD guard = dyncfg_lock(d->id);
@@ -411,7 +439,7 @@ void dyncfg_restore_result(BUFFER *wb __maybe_unused, int code, void *data) {
                 if(df->type == DYNCFG_TYPE_JOB && has_replacement(df))
                     df->cmds |= DYNCFG_CMD_REMOVE;
             }
-            else {
+            else if(!dyncfg_restore_conflict(df, code, d->revision)) {
                 r->phase = DYNCFG_UNCERTAIN;
                 df->current.status = DYNCFG_STATUS_INCOMPLETE;
             }

@@ -388,9 +388,10 @@ static int dyncfg_complete_edit(struct dyncfg_call *dc, BUFFER *wb, int code, st
 
     struct dyncfg_registration *r = &df->registration;
     if(dc->restoring_disable) {
-        if(code == DYNCFG_RESP_ACCEPTED_DISABLED || code == 422) {
+        bool conflict = dyncfg_restore_conflict(df, code, dc->revision);
+        if(code == DYNCFG_RESP_ACCEPTED_DISABLED || code == 422 || conflict) {
             r->disable_requested = false;
-            if(dc->revision == r->revision) {
+            if(dc->revision == r->revision && !conflict) {
                 r->deadline = 0;
                 df->dyncfg.plugin_rejected = code == 422;
                 r->phase = code == 422 ? DYNCFG_BLOCKED : DYNCFG_ADOPTED;
@@ -603,6 +604,8 @@ static const char *dyncfg_check_registration(DYNCFG *df, DYNCFG *route, const ch
        (df->dyncfg.invalid_payload && !stop_live && cmd != DYNCFG_CMD_REMOVE && cmd != DYNCFG_CMD_UPDATE))
         return "repair the saved configuration before changing this job";
     if(dyncfg_registration_busy(df)) {
+        if(cmd == DYNCFG_CMD_REMOVE && route == parent && r->phase == DYNCFG_CONFLICT && !r->edit_deadline)
+            return NULL;
         if(cmd == DYNCFG_CMD_DISABLE && !r->edit_deadline && r->phase != DYNCFG_ADDING) {
             // Supersede an outstanding template command on the adopted
             // binding. Only unfinished adoption requires a restore.
@@ -948,7 +951,10 @@ int dyncfg_function_intercept_cb(struct nrpc_request *req, void *data __maybe_un
                 }
             }
             else if(dyncfg_mutation(cmd)) {
-                r->revision = revision;
+                // A handoff can cross this edit. Keep the reservation's
+                // revision addressable until the plugin confirms removal.
+                if(cmd != DYNCFG_CMD_REMOVE || r->phase != DYNCFG_CONFLICT)
+                    r->revision = revision;
                 r->mutation = cmd;
                 r->edit_revision = revision;
                 r->edit_deadline = *req->stop_monotonic_ut;

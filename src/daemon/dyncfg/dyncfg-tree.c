@@ -262,7 +262,8 @@ static int dyncfg_config_execute_cb(struct nrpc_request *req, void *data) {
             bool orphan = dyncfg_orphan(host, df);
 
             if(!orphan && df->registration.via_template && !df->registration.published &&
-               (cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE || cmd == DYNCFG_CMD_RESTART)) {
+               (cmd == DYNCFG_CMD_ENABLE || cmd == DYNCFG_CMD_DISABLE || cmd == DYNCFG_CMD_RESTART ||
+                (cmd == DYNCFG_CMD_REMOVE && df->registration.phase == DYNCFG_CONFLICT))) {
                 // A missing child announcement may mean a lost delivery.
                 // Recheck the live template and permissions at admission.
                 dictionary_acquired_item_release(dyncfg_globals.nodes, item);

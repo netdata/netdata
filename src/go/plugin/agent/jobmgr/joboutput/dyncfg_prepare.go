@@ -527,8 +527,7 @@ func (dcjc *DynCfgJobController) prepareRemove(
 	permit := lifecycle.LongLivedPermit{}
 	if dcjc.templates != nil && target.creator.InstancePolicy != collectorapi.InstancePolicySingle {
 		if state := dcjc.candidates.view(scope.ID); state != nil && state.Restore.blocked() {
-			record.Module, record.Name = target.module, target.name
-			return dcjc.removeAndResolveConflict(ctx, record, current, scope, permit)
+			return dcjc.removeAndResolveConflict(ctx, current, scope, permit)
 		}
 	}
 	if !exists {
@@ -556,5 +555,5 @@ func (dcjc *DynCfgJobController) prepareRemove(
 			message: "removing configurations of type 'single' is not supported, only 'job' configurations can be removed.",
 		})
 	}
-	return dcjc.removeAndResolveConflict(ctx, record, current, scope, permit)
+	return dcjc.removeAndResolveConflict(ctx, current, scope, permit)
 }
