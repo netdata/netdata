@@ -90,7 +90,9 @@ For collectors (`render_collectors`; the other types follow the same shape):
    key test, not any inspection of the output. Last, `html_to_markers` (`markdoc_dialect.py`) turns raw `<details>`
    blocks in the rich variant into `{% details %}` markers; a shape it cannot convert is a fatal warning naming the
    source file (the accepted shape is in the metadata skill, "Safety Of The Markdown").
-7. `_src_path`, `_repo`, `_index` are stripped before serialization.
+7. `render_sections` also sets `agent_prompt` on both variants, before the section loop replaces the source fields
+   ("Stage 1: agent prompts").
+8. `_src_path`, `_repo`, `_index` are stripped before serialization.
 
 Custom Jinja delimiters (`get_jinja_env`): `[[ ]]` for variables, `[% %]` for statements, `[# #]` for comments, so the
 templates can emit the frontend's own `{% details %}`, `{% relatedResource %}`, `{% if $showClaimingOptions %}` and `{{
@@ -101,6 +103,29 @@ entry.integration_type == '<type>' %][% include 'overview/<type>.md' %]` branch 
 its pages then fail the description preflight with "Missing description source" unless every entry carries an explicit
 description. `templates/setup/sample-*-config.md` hold the per-plugin sample configuration blocks `setup-generic.md`
 includes.
+
+## Stage 1: agent prompts
+
+`integrations/agent_prompts.py` builds the `agent_prompt` of every record (contract: `in-app-contract.md`, "Agent
+prompts"; source keys: `schema-reference.md`, "Agent prompt keys").
+
+1. **Body**: `render_agent_prompt` takes the entry's hand-written `agent_prompt`, or else renders the template that
+   `TEMPLATES` names for its `integration_type`, with the variables of `prompt_context`. An empty hand-written prompt
+   means no prompt.
+2. **Variables**: when the record has `variables`, the body is rendered once more with them, as the sections are. Deploy
+   prompts do not get this pass.
+3. **Cleaning and Rules**: `finish_prompt` removes folding tags, makes repository links absolute, reduces other relative
+   links to their text, keeps code as written, and appends `templates/agent_prompt/rules.md`. A blank body stays empty.
+4. **Deploy**: `render_deploy` calls `render_deploy_prompts` instead of `render_sections`. It also finishes the prompt
+   of each method that has one, drops the key where it is empty, and puts the command in the clean variant.
+
+These problems are warnings, so they fail the run:
+
+- a body with its own `## Rules` heading;
+- a relative link that could not be reduced to its text;
+- more than one example marked `agent_prompt: true`, when the entry's template is used;
+- a non-empty deploy prompt without `{% install_command %}` exactly once, alone at column 0 inside a closed code fence,
+  with any other `{%`, or without a command to put there.
 
 ## Stage 1: outputs
 
@@ -228,19 +253,18 @@ that holds exactly one page (multi-integration directories keep their hand-writt
 
 `.github/workflows/generate-integrations.yml` (push to `master`, `netdata/netdata` only, path-filtered on the sources
 including `src/health/health.d/**`, schemas, templates, generators, and tests above, except that
-`integrations/logs/metadata.yaml` is missing from the list): stage 0 (`gen_npm_catalog.py`, `go generate` for ibm.d),
-the "Verify generated runtime outputs" gate (`git diff --exit-code` on ibm.d `config_schema.json` and
+`.github/data/distros.yml` is missing from the list): stage 0 (`gen_npm_catalog.py`, `go generate` for ibm.d), the
+"Verify generated runtime outputs" gate (`git diff --exit-code` on ibm.d `config_schema.json` and
 `zz_generated_contexts.go`, plus a check that both are tracked for every module), stage 1, the unit test modules
 `test_descriptions`, `test_prometheus_profile_docs`, `test_collector_metadata`, `test_health_alerts`,
-`test_context_owners`, `test_markdoc_dialect`, stages 2 to 5,
-`rm` of the gitignored catalogs and the NPM side report, then `peter-evans/create-pull-request` on branch
-`integrations-regen` (label `integrations-update`, title "Regenerate integrations docs", token
-`NETDATABOT_GITHUB_TOKEN`), and a Slack notification on failure.
+`test_context_owners`, `test_markdoc_dialect`, `test_agent_prompts`, stages 2 to 5, `rm` of the gitignored catalogs and
+the NPM side report, then `peter-evans/create-pull-request` on branch `integrations-regen` (label `integrations-update`,
+title "Regenerate integrations docs", token `NETDATABOT_GITHUB_TOKEN`), and a Slack notification on failure.
 
 `.github/workflows/check-markdown.yml` (pull requests, path-filtered on Markdown, docs, metadata, `integrations/**`,
 `src/health/health.d/**`, the profile and ibm.d producer inputs): checks out the PR (with full history) and
 `netdata/learn`, installs Learn's hash-pinned ingest requirements plus `pip.sh`, then runs stage 0, the same
-runtime-output gate, stage 1, the same six test modules (`test_descriptions` with `LEARN_INGEST_PATH` set to Learn's
+runtime-output gate, stage 1, the same seven test modules (`test_descriptions` with `LEARN_INGEST_PATH` set to Learn's
 ingest script), stages 2 to 5, and finally `learn/ingest/ingest.py --local-repo netdata:... --ignore-on-prem-repo
 --fail-links-netdata`. It fails a PR on generation errors, test failures, or unresolved links; it does NOT compare the
 regenerated pages with the committed ones. `integrations/tests/test_collector_page_navigation.py` and `test_taxonomy.py`

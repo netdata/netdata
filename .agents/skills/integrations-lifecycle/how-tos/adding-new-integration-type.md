@@ -30,7 +30,10 @@ a `data-collection.databases` category; a new alert channel is an `agent_notific
 4. **Templates** under `integrations/templates/`: an `overview/<type>.md` file AND its `elif` branch in the dispatcher
    `overview.md` (without the branch the overview renders empty and the description preflight fails with "Missing
    description source"); unless `setup-generic.md` fits, a `setup-<type>.md`; custom delimiters `[[ ]]` and `[% %]`
-   (`../pipeline.md`). Copy the closest type's templates.
+   (`../pipeline.md`). Copy the closest type's templates. Add the type to `TEMPLATES` in
+   `integrations/agent_prompts.py`, with a template under `templates/agent_prompt/`: a type without a template gets an
+   empty prompt, which `test_agent_prompts` rejects. If the type's schema does not `$ref` `collector.json`, declare the
+   `agent_prompt` key in it.
 5. **`integrations/categories.yaml`**: the type's category node. Flat by default; `collector` is sub-categorised because
    of its size, `logs` is flat. `flows` and `device` live under the existing `network-performance-monitoring` tree
    instead of a new top-level node; `gen_doc_collector_page.py` treats that tree's children as Monitor Anything

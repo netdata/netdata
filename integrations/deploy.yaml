@@ -9,6 +9,42 @@
   keywords:
     - linux
   install_description: "Run the following command on your node to install and connect Netdata to your Space:"
+  agent_prompt: |
+    ## Goal
+
+    Netdata is installed and running on this Linux machine and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Confirm with me that this is the machine I want to monitor.
+    - Check whether Netdata is already installed: look for a `netdata` command, `/opt/netdata` and a `netdata` service. If it is, tell me and wait. Running the installer again would change the existing installation.
+    - Check whether you are root. If you are not, ask me whether you may use sudo.
+
+    ## Steps
+
+    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud and runs it as root, and that the installer:
+       - creates a `netdata` user and adds it to some groups if they exist, such as `docker`
+       - sets up a `netdata` service that starts at boot
+       - can add Netdata's package repository
+       - on CentOS, RHEL, AlmaLinux, Rocky Linux and CloudLinux, can also add the EPEL repository and, from version 9, enable the CodeReady Builder (CRB) repository
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
+    2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    3. Run the command with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo password. If sudo needs one, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
+    4. Let it finish. It can take several minutes.
+
+    The install command:
+
+    ```sh
+    {% install_command %}
+    ```
+
+    ## Verify
+
+    1. `curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
+    2. If the command has `--claim-token`, run `sudo netdatacli aclk-state` (`/opt/netdata/bin/netdatacli` on a static install), or ask me to run it and show you the output. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    3. Tell me the installed version and whether the node is connected to Netdata Cloud.
   methods:
     - &ks_wget
       method: wget
@@ -203,6 +239,44 @@
     - mac
     - apple
   install_description: "Run the following command on your Intel based OSX, macOS servers to install and claim Netdata:"
+  agent_prompt: |
+    ## Goal
+
+    Netdata is installed and running on this Mac and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Confirm with me that this is the machine I want to monitor.
+    - Check whether Netdata is already installed: look for a `netdata` command, `/usr/local/netdata` and a Homebrew package (`brew list netdata`). If it is, tell me and wait. Running the installer again could change the existing installation.
+    - Check that you are not root. The installer uses Homebrew, which must run as my normal user.
+    - Check that `brew` works and that `bash --version` shows version 4 or newer. The installer needs both to install its build dependencies. If one is missing or too old, tell me and wait. For `bash`, ask me whether you may run `brew install bash`.
+    - Ask me whether you may use sudo. The installer uses it for the steps that need root.
+
+    ## Steps
+
+    1. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the installer:
+       - installs build dependencies with Homebrew
+       - builds Netdata from source and installs it as root
+       - creates a hidden `netdata` user
+       - sets up a system service that starts at boot
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
+    2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    3. Run the command as my normal user, without sudo in front, with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo password. If sudo needs one, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
+    4. Let it finish. Building from source can take a long time.
+
+    The install command:
+
+    ```sh
+    {% install_command %}
+    ```
+
+    ## Verify
+
+    1. `curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
+    2. If the command has `--claim-token`, run `sudo /usr/local/netdata/usr/sbin/netdatacli aclk-state`, or ask me to run it and show you the output. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    3. Tell me the installed version and whether the node is connected to Netdata Cloud.
   methods:
     - *ks_curl
   additional_info: *ref_containers
@@ -229,6 +303,43 @@
 
     > Netdata container requires different privileges and mounts to provide functionality similar to that provided by Netdata installed on the host. More info [here](https://learn.netdata.cloud/docs/installing/docker?_gl=1*f2xcnf*_ga*MTI1MTUwMzU0OS4xNjg2NjM1MDA1*_ga_J69Z2JCTFB*MTY5MDMxMDIyMS40MS4xLjE2OTAzMTAzNjkuNTguMC4w#create-a-new-netdata-agent-container)
     > Netdata will use the hostname from the container in which it is run instead of that of the host system. To change the default hostname check [here](https://learn.netdata.cloud/docs/agent/packaging/docker?_gl=1*i5weve*_ga*MTI1MTUwMzU0OS4xNjg2NjM1MDA1*_ga_J69Z2JCTFB*MTY5MDMxMjM4Ny40Mi4xLjE2OTAzMTIzOTAuNTcuMC4w#change-the-default-hostname)
+  agent_prompt: |
+    ## Goal
+
+    Netdata is running in a Docker container on this machine and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Confirm with me that this is the machine I want to monitor.
+    - Check that Docker is running: `docker info` shows a server. If Docker needs root, ask me whether you may use sudo.
+    - Check whether a container named `netdata` exists, running or stopped: `docker ps -a --filter name=netdata`. The filter also matches longer names, so look for exactly `netdata`. If it exists, tell me and stop. Do not remove or replace it.
+    - Check that nothing answers on `http://localhost:19999`. The container uses the host's network and needs that port. If something does, tell me and wait.
+
+    ## Steps
+
+    1. Tell me what the container gets:
+       - the host's network and process namespaces
+       - read-only mounts of the host's filesystem
+       - access to the Docker socket
+       - the `SYS_ADMIN` and `SYS_PTRACE` capabilities
+       - no AppArmor confinement
+
+       Wait for my approval. Do not print the claim token.
+    2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    3. Run the command as it is. Docker downloads the image first, which can take several minutes.
+
+    The install command:
+
+    ```sh
+    {% install_command %}
+    ```
+
+    ## Verify
+
+    1. `docker ps --filter name=netdata` shows the container as up.
+    2. `curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version. Allow it a minute.
+    3. If the command has `NETDATA_CLAIM_TOKEN`, run `docker exec netdata netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    4. Tell me the installed version and whether the node is connected to Netdata Cloud.
   methods:
     - method: Docker CLI
       commands:
@@ -289,6 +400,46 @@
             {% /if %}
             netdata/netdata:stable
     - method: Docker Compose
+      agent_prompt: |
+        ## Goal
+
+        Netdata is running in a Docker Compose container on this machine and, if the file below has a claim token, connected to my Netdata Cloud Space.
+
+        ## Before you start
+
+        - The YAML below is the content of a Docker Compose file, not a command.
+        - Confirm with me that this is the machine I want to monitor, and ask me which directory the file belongs in.
+        - Check that Docker is running (`docker info` shows a server) and that `docker compose version` works. If Docker needs root, ask me whether you may use sudo.
+        - Check whether a container named `netdata` exists, running or stopped: `docker ps -a --filter name=netdata`. The filter also matches longer names, so look for exactly `netdata`. If it exists, tell me and stop. Do not remove or replace it.
+        - Check that nothing answers on `http://localhost:19999`. The container uses the host's network and needs that port. If something does, tell me and wait.
+
+        ## Steps
+
+        1. Tell me what the container gets:
+           - the host's network and process namespaces
+           - read-only mounts of the host's filesystem
+           - access to the Docker socket
+           - the `SYS_ADMIN` and `SYS_PTRACE` capabilities
+           - no AppArmor confinement
+
+           Wait for my approval. Do not print the claim token.
+        2. If the file shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you save it.
+        3. Save the content below as `docker-compose.yml` in that directory. If the directory already has a Compose file, under this name or another one such as `compose.yaml`, back it up and merge the `netdata` service and the three volumes into it instead. If it already has a service or volume with one of these names, tell me the name without showing its content, and wait.
+        4. If the file has a claim token, make the file readable only by its owner: `chmod 600`.
+        5. In that directory, run `docker compose up -d`. If you merged into an existing file, run `docker compose up -d netdata` instead, so that my other services stay as they are. Docker downloads the image first, which can take several minutes.
+
+        The file content:
+
+        ```yaml
+        {% install_command %}
+        ```
+
+        ## Verify
+
+        1. In that directory, `docker compose ps` shows the `netdata` service as up.
+        2. `curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version. Allow it a minute.
+        3. If the file has `NETDATA_CLAIM_TOKEN`, run `docker exec netdata netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+        4. Tell me the installed version and whether the node is connected to Netdata Cloud.
       commands:
         - channel: nightly
           command: |
@@ -369,6 +520,43 @@
               netdatalib:
               netdatacache:
     - method: Docker Swarm
+      agent_prompt: |
+        ## Goal
+
+        Netdata is running on every active node of this Docker Swarm and, if the file below has a claim token, the nodes are connected to my Netdata Cloud Space.
+
+        ## Before you start
+
+        - The YAML below is the content of a Docker stack file, not a command.
+        - Check that this machine is a Swarm manager: `docker node ls` works only there. Show me the list of nodes, confirm with me that this is the Swarm I want to monitor, and ask me which directory the file belongs in. If Docker needs root, ask me whether you may use sudo.
+        - Check whether a stack named `netdata` exists: `docker stack ls`. If it does, tell me and stop. Deploying again would change it.
+
+        ## Steps
+
+        1. Tell me what the stack does:
+           - It runs one Netdata container on every active node, now and when a node joins.
+           - Each container gets read-only mounts of its node's filesystem, access to the Docker socket, and the `SYS_ADMIN` and `SYS_PTRACE` capabilities.
+           - The file also asks for the node's network and process namespaces and for no AppArmor confinement (`network_mode`, `pid`, `security_opt`), but `docker stack deploy` ignores these three options. Netdata then sees less of each node, and its port 19999 is not open on the nodes.
+
+           Wait for my approval. Do not print the claim token.
+        2. If the file shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you save it.
+        3. Save the content below as `netdata-stack.yml` in that directory. If the file exists, back it up first.
+        4. If the file has a claim token, make the file readable only by its owner: `chmod 600`.
+        5. In that directory, run `docker stack deploy -c netdata-stack.yml netdata`.
+        6. If Docker says that it ignores an option other than `network_mode`, `pid` and `security_opt`, or rejects any option, show me the message and stop. In that case, if Docker only ignored the option, it still deployed the stack: tell me whether the stack is there (`docker stack ls`) and ask me whether to keep it and go on.
+
+        The file content:
+
+        ```yaml
+        {% install_command %}
+        ```
+
+        ## Verify
+
+        1. `docker stack ps netdata` shows one running task for each active node in `docker node ls`. Nodes download the image first, so allow several minutes. If a task fails, show me its error (`docker stack ps --no-trunc netdata`) and stop.
+        2. Find the Netdata container of this node with `docker ps --filter name=netdata_netdata`. If there is none because the availability of this node in `docker node ls` is not `Active`, do not change its availability: ask me to choose an active node, and to run this check and the next one there. `docker exec <container> curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
+        3. If the file has `NETDATA_CLAIM_TOKEN`, run `docker exec <container> netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute. This checks only one node: ask me to confirm in Netdata Cloud that the others are there.
+        4. Tell me the installed version, how many nodes run Netdata, and whether the node of these checks is connected to Netdata Cloud.
       commands:
         - channel: nightly
           command: |
@@ -475,6 +663,42 @@
     **Use helm install to install Netdata on your Kubernetes cluster**
     For a new installation use `helm install` or for existing clusters add the content below to your `override.yaml` and then run `helm upgrade -f override.yml netdata netdata/netdata`
 
+  agent_prompt: |
+    ## Goal
+
+    Netdata is installed and running on my Kubernetes cluster and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Check that `kubectl` and `helm` work on this machine.
+    - Show me the current context (`kubectl config current-context`) and namespace (`kubectl config view --minify -o jsonpath='{..namespace}'`; if that prints nothing, it is `default`), and wait for me to confirm both. The command below installs into that namespace of that cluster.
+    - Check whether Netdata is already installed: `helm list -A` shows a release named `netdata` or one with a `netdata` chart. If it does, tell me and stop. For that case, Netdata Cloud has other instructions, under "Existing Cluster".
+
+    ## Steps
+
+    1. Tell me that the command below adds the Netdata chart repository to Helm on this machine and installs the chart as the release `netdata`, and that the chart creates:
+       - one parent pod that stores the metrics
+       - one child pod on each node that collects them. It runs with the node's network, process and IPC namespaces, the `SYS_ADMIN` and `SYS_PTRACE` capabilities, and no AppArmor confinement. It mounts the node's `/proc` (read-only), `/sys` and `/var/log`, and keeps its data on the node in `/var/lib/netdata-k8s-child`
+       - a service account that can read resources of the whole cluster, Secrets included
+       - an Ingress for the host `netdata.k8s.local`
+
+       Wait for my approval. Do not print the claim token.
+    2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    3. Run the command. If I chose another namespace, add ` -n <namespace>` at the very end.
+
+    The install command:
+
+    ```sh
+    {% install_command %}
+    ```
+
+    ## Verify
+
+    Use the namespace of the release in place of `<namespace>`.
+
+    1. `kubectl get pods -n <namespace>` shows the `netdata-parent` pod and one `netdata-child` pod for each node (`kubectl get nodes`), all running and ready. The nodes download the image first, so allow several minutes. If a pod does not get ready, show me its events (`kubectl get events -n <namespace> --field-selector involvedObject.name=<pod>`) and stop. Never show me its environment or its full description: they contain the claim token. If a node has no child pod, tell me which one.
+    2. If the command has `claiming.token`, run `kubectl exec -n <namespace> deploy/netdata-parent -- netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    3. Tell me the installed chart version (`helm list -n <namespace>`), how many pods are ready, and whether the parent is connected to Netdata Cloud.
   methods:
     - method: Helm
       commands:
@@ -501,6 +725,41 @@
             --set child.claiming.token={% claim_token %} \
             --set child.claiming.rooms={% $claim_rooms %}{% /if %}
     - method: Existing Cluster
+      agent_prompt: |
+        ## Goal
+
+        The Netdata release that already runs on my Kubernetes cluster uses the Helm values below, keeps my own values and, if the values below have a claim token, is connected to my Netdata Cloud Space.
+
+        ## Before you start
+
+        - The YAML below is a set of Helm values, not a command.
+        - Check that `kubectl` and `helm` work on this machine.
+        - Show me the current context (`kubectl config current-context`) and the Netdata release and its namespace (`helm list -A`), and wait for me to confirm all three. If there is no Netdata release, tell me and stop. If the release has another name than `netdata`, use that name in the commands below: `helm get values <release>` and `helm upgrade -f override.yaml <release> netdata/netdata`.
+        - Check that Helm knows the chart repository: `helm repo list` shows `netdata` with `https://netdata.github.io/helmchart/`. If it does not, ask me whether you may run `helm repo add netdata https://netdata.github.io/helmchart/`.
+        - Ask me which directory the values files belong in. They can hold a claim token, so make them readable only by their owner (`chmod 600`).
+
+        ## Steps
+
+        Use the namespace of the release in place of `<namespace>`.
+
+        1. In that directory, save the current values: `helm get values netdata -n <namespace> -o yaml > current-values.yaml`. Keep this file as the backup, and do not show me its content: it can hold a claim token. If it holds only `null`, the release has no custom values: start with an empty `override.yaml` in step 3.
+        2. If the values show `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you save them.
+        3. Copy the current values to `override.yaml` and merge the values below into it. If `override.yaml` exists, back it up first. Keep every other value: without the merge, Helm drops my custom values. If a value below would replace a different one of mine, ask me which to keep; for a token or another secret, say only that it differs. Do not print the claim token.
+        4. Run `helm repo update`. Then compare the chart version of the release (`helm list -n <namespace>`) with the newest one (`helm search repo netdata/netdata`). The upgrade also moves the release to the newest chart version.
+        5. Show me the difference between `current-values.yaml` and `override.yaml` without any tokens or other secrets, and both chart versions. Tell me that the upgrade can restart the Netdata pods, and that `restarter` adds a scheduled job, with its own service account, that restarts them to update their image. Wait for my approval.
+        6. In that directory, run `helm upgrade -f override.yaml netdata netdata/netdata -n <namespace>`.
+
+        The values:
+
+        ```yaml
+        {% install_command %}
+        ```
+
+        ## Verify
+
+        1. `kubectl get pods -n <namespace>` shows the Netdata pods, all running and ready. Allow them several minutes to restart. If a pod does not get ready, show me its events (`kubectl get events -n <namespace> --field-selector involvedObject.name=<pod>`) and stop. Never show me its environment or its full description: they contain the claim token.
+        2. If the values above have a `token`, run `kubectl exec -n <namespace> deploy/netdata-parent -- netdatacli aclk-state`. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+        3. Tell me the chart version now installed (`helm list -n <namespace>`), how many pods are ready, and whether the parent is connected to Netdata Cloud.
       commands:
         - channel: nightly
           command: |
@@ -575,6 +834,37 @@
     ## Silent Mode (Command line)
 
     If you prefer to install Netdata through the command line, you can do so by running the following command on Windows Powershell with administrator rights.
+  agent_prompt: |
+    ## Goal
+
+    Netdata is installed and running on this Windows machine and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Confirm with me that this is the machine I want to monitor.
+    - Check whether Netdata is already installed: `Get-Service Netdata` finds a service. If it does, tell me and wait. Running the installer again would change the existing installation.
+    - Check whether this PowerShell runs as Administrator: `([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)` returns `True`. The installation needs it.
+
+    ## Steps
+
+    1. Tell me that the command below downloads the Netdata installer (`netdata-x64.msi`) from GitHub into the current directory and installs it silently as a Windows service. Tell me too that a silent installation accepts the GPL-3 license of the Netdata Agent and the NCUL1 license of its web interface (https://app.netdata.cloud/LICENSE.txt), and that the installer can add an inbound Windows Firewall rule that lets any address reach Netdata's high availability plugin (`ha.plugin.exe`). My approval of this step covers that rule and no other firewall change. Wait for my approval. Do not print the claim token.
+    2. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    3. If PowerShell runs as Administrator, run the command. If it does not, tell me to run the command myself in a PowerShell window opened with "Run as administrator", and wait.
+    4. `msiexec` returns before the installation ends, and it shows no errors in this mode. Run `Get-Service Netdata` every few seconds, for up to five minutes, until its status is `Running`. If it does not get there, tell me and stop.
+
+    The install command, for PowerShell:
+
+    ```powershell
+    {% install_command %}
+    ```
+
+    If the command has `TOKEN=` and `ROOMS=`, they are the claim token and the Netdata Cloud Rooms of this node.
+
+    ## Verify
+
+    1. `(Invoke-RestMethod http://localhost:19999/api/v1/info).version` returns the Netdata version. Allow it a minute after the service starts.
+    2. If the command has `TOKEN=`, run `& "C:\Program Files\Netdata\usr\bin\netdatacli.exe" aclk-state` as Administrator, or ask me to run it and show you the output. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    3. Tell me the installed version and whether the node is connected to Netdata Cloud.
   methods:
     - method: Silent Mode (Command line)
       commands:
@@ -621,6 +911,43 @@
     This step needs root privileges. Please respond in the affirmative for any relevant prompts during the installation process.
 
     Run the following command on your node to install and claim Netdata:
+  agent_prompt: |
+    ## Goal
+
+    Netdata is installed and running on this FreeBSD machine and, if the install command below has a claim token, connected to my Netdata Cloud Space.
+
+    ## Before you start
+
+    - Confirm with me that this is the machine I want to monitor.
+    - Check whether Netdata is already installed: look for a `netdata` command, `/usr/local/usr/sbin/netdata`, a package (`pkg info netdata`) and a `netdata` service. If it is, tell me and wait. Running the installer again could change the existing installation.
+    - Check whether you are root. If you are not, ask me whether you may use sudo or doas for the steps below that need root.
+
+    ## Steps
+
+    1. Ask me whether you may install the packages that the installer needs, then run this as root: `pkg install -y bash e2fsprogs-libuuid git curl autoconf automake pkgconf pidof liblz4 libuv json-c cmake gmake`
+    2. Tell me that the command below downloads the Netdata installer from get.netdata.cloud, and that the installer:
+       - builds Netdata from source and installs it as root
+       - creates a `netdata` user and adds it to some groups if they exist, such as `docker`
+       - sets up a `netdata` service that starts at boot
+       - turns on automatic updates where the system supports them
+
+       Wait for my approval. Do not print the claim token.
+    3. If the command shows `<ask me for the claim token>` instead of a token, ask me for the token and put it in that place before you run the command.
+    4. Run the command with ` --non-interactive` added at the very end, so that the installer does not wait for answers. In this mode it cannot ask for a sudo or doas password. If one is needed, do not ask me for it: tell me to run the command myself in a terminal, without ` --non-interactive`, and wait.
+    5. Let it finish. Building from source can take a long time.
+
+    The install command:
+
+    ```sh
+    {% install_command %}
+    ```
+
+    ## Verify
+
+    1. `service netdata status`, run as root, says that Netdata is running. If you cannot run it as root, ask me to run it and show you the output.
+    2. `curl -s http://localhost:19999/api/v1/info` returns JSON with the Netdata version.
+    3. If the command has `--claim-token`, run `/usr/local/usr/sbin/netdatacli aclk-state` as root, or ask me to run it and show you the output. It must show `Claimed: Yes` and `Online: Yes`; allow it a minute.
+    4. Tell me the installed version and whether the node is connected to Netdata Cloud.
   methods:
     - *ks_curl
     - method: fetch

@@ -29,9 +29,9 @@
           title: 'Config Options'
           enabled: true
         list:
-          - name: 'Send_PUSHBULLET'
+          - name: 'SEND_PUSHBULLET'
             default_value: 'YES'
-            description: "Set `Send_PUSHBULLET` to YES"
+            description: "Set `SEND_PUSHBULLET` to YES"
             required: true
           - name: 'PUSHBULLET_ACCESS_TOKEN'
             default_value: ''

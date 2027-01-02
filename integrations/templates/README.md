@@ -43,6 +43,30 @@ type in `gen_integrations.py`:
 - `setup-secretstore.md` for secretstore integrations
 - `setup-service_discovery.md` for service discovery integrations
 
+The `agent_prompt/` directory holds the templates of the `agent_prompt` field, a
+plain Markdown prompt that a user copies into their own AI agent:
+
+- `TEMPLATES` in `integrations/agent_prompts.py` maps each integration type to its
+  template. `_before.md` and `_config_steps.md` are parts that several of them
+  include.
+- The templates get `entry` and the variables that `prompt_context` in that file
+  returns: `name`, `prerequisites`, `file`, `required_options`, `notes`, `example`,
+  `contexts`, `adds_go_d_job`, `long_interval`, `chart_module`, `chart_plugin` and
+  `guide`. For a go.d job, `chart_module` is the name of its configuration file, not
+  the `module_name` of the metadata, because go.d.plugin names the module after the
+  file.
+- They get no `clean` variable: both output files have the same text. Do not
+  write Markdoc markers or folding HTML in them.
+- `deploy.md` holds the line `{% install_command %}`, alone at column 0 inside a code
+  fence. Netdata Cloud replaces it in the `integrations.js` text, and the generator
+  replaces it in the `integrations.json` text.
+- Do not write a `## Rules` section in a template or in a hand-written prompt.
+  `finish_prompt` appends `rules.md` to every prompt, hand-written ones included.
+- cloud-frontend holds a copy of `rules.md` and of step 1 of `_config_steps.md` in
+  `src/domains/agentPrompts/constants.js`: change it there too.
+- A template that renders nothing gives an empty prompt. The tests reject it.
+  To give an integration no prompt, set `agent_prompt: ''` in its source entry.
+
 The `integrations.js` template is used to compose the final file. It gets
 passed the JSON-formatted category, integration, stock alert and context owner
 data using the names `categories`, `integrations`, `alerts` and `contexts`

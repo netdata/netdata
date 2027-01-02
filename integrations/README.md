@@ -38,8 +38,12 @@ python3 integrations/gen_docs_integrations.py --check         # validation: page
 # what CI runs; test_collector_page_navigation is manual
 python3 -m unittest integrations.tests.test_descriptions integrations.tests.test_prometheus_profile_docs \
     integrations.tests.test_collector_metadata integrations.tests.test_health_alerts \
-    integrations.tests.test_context_owners integrations.tests.test_markdoc_dialect
+    integrations.tests.test_context_owners integrations.tests.test_markdoc_dialect \
+    integrations.tests.test_agent_prompts
 ```
+
+`test_agent_prompts` checks the `agent_prompt` of every integration, the prompt a user copies into their own AI agent.
+It reads the generated `integrations.js` and `integrations.json`, so run `gen_integrations.py` first.
 
 For a selected collector page, use the isolated recipe in
 [preview-collector-page](../.agents/skills/integrations-lifecycle/how-tos/preview-collector-page.md). It uses the current

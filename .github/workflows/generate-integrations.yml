@@ -30,7 +30,9 @@ on:
       - 'integrations/deploy.yaml'
       - 'integrations/cloud-notifications/metadata.yaml'
       - 'integrations/cloud-authentication/metadata.yaml'
+      - 'integrations/logs/metadata.yaml'
       - 'integrations/_common.py'
+      - 'integrations/agent_prompts.py'
       - 'integrations/descriptions.py'
       - 'integrations/markdoc_dialect.py'
       - 'integrations/gen_npm_catalog.py'
@@ -130,6 +132,11 @@ jobs:
         run: |
           source ./virtualenv/bin/activate
           python3 -m unittest integrations.tests.test_markdoc_dialect
+      - name: Test Agent Prompts
+        id: test-agent-prompts
+        run: |
+          source ./virtualenv/bin/activate
+          python3 -m unittest integrations.tests.test_agent_prompts
       - name: Generate Integrations Documentation
         id: generate-integrations-documentation
         run: |
@@ -189,6 +196,7 @@ jobs:
               Test Stock Health Alert Metadata: ${{ steps.test-health-alerts.outcome }}
               Test Catalogue Context Owners: ${{ steps.test-context-owners.outcome }}
               Test Markdoc Dialect Conversion: ${{ steps.test-markdoc-dialect.outcome }}
+              Test Agent Prompts: ${{ steps.test-agent-prompts.outcome }}
               Generate Integrations Documentation: ${{ steps.generate-integrations-documentation.outcome }}
               Generate src/collectors/COLLECTORS.md: ${{ steps.generate-collectors-md.outcome }}
               Generate src/collectors/SECRETS.md: ${{ steps.generate-secrets-md.outcome }}

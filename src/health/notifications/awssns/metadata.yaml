@@ -44,18 +44,18 @@
           title: 'Config Options'
           enabled: true
         list:
-          - name: 'aws path'
+          - name: 'aws'
             default_value: ''
             description: "The full path of the aws command. If empty, the system `$PATH` will be searched for it. If not found, Amazon SNS notifications will be silently disabled."
-            required: true
-          - name: 'SEND_AWSNS'
+            required: false
+          - name: 'SEND_AWSSNS'
             default_value: 'YES'
-            description: "Set `SEND_AWSNS` to YES"
+            description: "Set `SEND_AWSSNS` to YES. If the `aws` command is not in the `$PATH` of Netdata, also set `aws` to its full path, or Netdata turns this method off."
             required: true
           - name: 'AWSSNS_MESSAGE_FORMAT'
             default_value: '${status} on ${host} at ${date}: ${chart} ${value_string}'
             description: "Set `AWSSNS_MESSAGE_FORMAT` to the string that you want the alert to be sent into."
-            required: true
+            required: false
             detailed_description: |
               For the complete list of supported notification variables, see the [Alert Notification Variables](../../REFERENCE.md#alert-notification-variables) section in the Health Reference.
 

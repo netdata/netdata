@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 
 from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import LiteralScalarString
 
 from health_alerts import agent_internal_alerts, alert_rows, alert_subject, load_stock_rules
 
@@ -565,6 +566,399 @@ SNMP_TRAPS_SETUP = setup_block(
     }],
 )
 
+# Every key and claim here comes from src/go/plugin/go.d/collector/snmp_traps. The listener accepts any sender and any
+# community unless the job says otherwise, so the prompt has the user choose both.
+SNMP_TRAPS_PROMPT_STEPS_BEFORE = (
+    'Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), '
+    '`/usr/local/netdata/etc/netdata` (macOS), `/opt/homebrew/etc/netdata` (Homebrew), `/usr/local/etc/netdata` '
+    '(Homebrew on Intel, FreeBSD) or `C:\\Program Files\\Netdata\\etc\\netdata` (Windows). If Netdata runs in a '
+    'container, the directory is inside it. If there is none, stop and tell me.',
+    'If `go.d/snmp_traps.conf` exists there, back it up. If it does not, create it from that directory with '
+    '`./edit-config --editor true go.d/snmp_traps.conf`, which creates it from the stock file when there is one, '
+    'without opening an editor.',
+    'If the file already has trap jobs under `jobs:`, tell me for each one its name, address and port, and whether it '
+    'accepts any sender or any community. Never show me its communities or keys. Ask me whether to change one of '
+    'these jobs or add another one. In a job I choose to change, keep the settings it has, except as the steps below '
+    'say, and ask me below only for what is missing or open to everyone. Tell me that this prompt does not restrict a '
+    'job I do not choose to change.\n'
+    '- It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 address) '
+    'or `::/0` (every IPv6 address), or has ranges that together cover every IPv4 or every IPv6 address.\n'
+    '- It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or '
+    'empty.\n'
+    '- If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every IPv4 or every '
+    'IPv6 address, show me that too: any such sender it accepts can then name another address as the source '
+    'of a trap.\n'
+    '\n'
+    'Ask me whether other trap jobs were saved from the Netdata UI. They are not in this file, so this prompt neither '
+    'sees nor restricts them: tell me to check there which senders and communities they accept.',
+    'Ask me for each value below, and never assume one. You may suggest a value you find on this machine, but do '
+    'not use it until I confirm it. When `versions`, `communities` and `allowlist.source_cidrs` are left out, the '
+    'collector accepts SNMPv1 and SNMPv2c traps from every sender with every community.\n'
+    '- The job name: at most 64 letters, digits, `_` or `-`, starting with a letter or a digit.\n'
+    '- `listen.endpoints`: the address of this machine and the UDP port to listen on. Use `0.0.0.0` or `::`, which '
+    'listen on every interface, only if I explicitly choose it.\n'
+    '- `versions`: one or more of `v1`, `v2c` and `v3`. Tell me that v1 and v2c send the community and the trap '
+    'unencrypted.\n'
+    '- `allowlist.source_cidrs`: the addresses the traps come from, as CIDRs (`/32` or `/128` for a single '
+    'address). At least one is required. Refuse `0.0.0.0/0` and `::/0`, or ranges that together cover every '
+    'IPv4 or every IPv6 address, unless I explicitly confirm that any sender is allowed.\n'
+    '- `communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not go '
+    'on without one.\n'
+    '- `usm_users`, for v3: the `username`, `engine_id` (the sender\'s engine ID, in hex), `auth_proto` (`md5`, '
+    '`sha`, `sha224`, `sha256`, `sha384` or `sha512`), `auth_key`, `priv_proto` (`des`, `aes`, `aes192`, `aes256`, '
+    '`aes192c` or `aes256c`) and `priv_key` of each user. Each key has at least 8 characters. Leaving out '
+    '`auth_proto` or `priv_proto`, or setting it to `none`, turns off authentication or encryption: do so only if I '
+    'explicitly say so.\n'
+    '- `engine_id_whitelist`, for v3: the engine IDs of the senders. Only if I choose it, set '
+    '`dynamic_engine_id_discovery: true` instead: Netdata then learns the engine ID of any allowed sender that uses '
+    'a configured user, `engine_id_whitelist` must be left out, and `engine_id` can be.',
+    'For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value. I create '
+    'that file myself, with only that one secret in it, where Netdata runs, and readable only by the user that '
+    'Netdata runs as: `netdata`, or my own user with Homebrew. Do not open it or print it. If I decline, tell me that '
+    'the value will be stored in plain text in `go.d/snmp_traps.conf` and in any backup made of it, which other users '
+    'of this machine may be able to read. Then wait for my answer before you write it.',
+    'Check that the UDP port is free, on Linux with `ss -ulnp`. It shows which process uses a port only for your own '
+    'processes, unless it runs as root. If anything other than the job I chose to change uses the port, show me and '
+    'stop. If Netdata runs in a container without host networking, check that the port is published as '
+    'UDP. If it is not, tell me what to change and stop.',
+    'Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is. Ask me '
+    'whether a job with the same name was saved from the Netdata UI: if so, stop, because it overrides this file. '
+    'Do not uncomment the stock example, because it accepts every sender. Leave out `communities` when neither v1 '
+    'nor v2c is used, and `usm_users` and `engine_id_whitelist` when v3 is not. Leave every setting that this '
+    'prompt does not name at its default.\n'
+    '\n'
+    '```yaml\n'
+    'jobs:\n'
+    '  - name: <job name>\n'
+    '    listen:\n'
+    '      endpoints:\n'
+    '        - protocol: udp\n'
+    '          address: <listen address>\n'
+    '          port: <listen port>\n'
+    '    versions:\n'
+    '      - <version>\n'
+    '    allowlist:\n'
+    '      source_cidrs:\n'
+    '        - <sender CIDR>\n'
+    '    communities:\n'
+    '      - "<community or file reference>"\n'
+    '    usm_users:\n'
+    '      - username: "<user name>"\n'
+    '        engine_id: "<sender engine ID>"\n'
+    '        auth_proto: <authentication protocol>\n'
+    '        auth_key: "<authentication key or file reference>"\n'
+    '        priv_proto: <privacy protocol>\n'
+    '        priv_key: "<privacy key or file reference>"\n'
+    '    engine_id_whitelist:\n'
+    '      - "<sender engine ID>"\n'
+    '```',
+    'In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I '
+    'ask for them. If the job I choose to change already has trusted relays, show me them and ask me which to keep. '
+    'Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.',
+)
+SNMP_TRAPS_PROMPT_STEPS_AFTER = (
+    'Show me the job without its communities and keys. Ask me, then restart Netdata in the way that fits this '
+    'installation:\n'
+    '- Linux with systemd: `sudo systemctl restart netdata`\n'
+    '- Linux without systemd, or FreeBSD: `sudo service netdata restart`\n'
+    '- macOS with Homebrew: `brew services restart netdata`\n'
+    '- macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `pgrep -x netdata` prints '
+    'nothing (if it still prints something after three minutes, tell me and stop), then `sudo launchctl start '
+    'com.github.netdata` and check that `pgrep -x netdata` prints a process id (if it does not, tell me)\n'
+    '- Windows: `Restart-Service Netdata`\n'
+    '- Container: restart the container that runs Netdata\n'
+    '\n'
+    'On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata\'s packages and static '
+    'installs already grant. If Netdata cannot bind the port, show me the error and stop.',
+    'Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send '
+    'traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell '
+    'me which UDP port a firewall in between must let through.',
+)
+SNMP_TRAPS_PROMPT_VERIFY = (
+    '1. Wait a minute, then run `curl -s '
+    '\'http://localhost:19999/api/v1/allmetrics?format=json&filter=netdata.go_d_snmp_traps*_data_collection_status\'` '
+    'and find the chart of the job: `netdata.go_d_snmp_traps_<job>_data_collection_status`, where `<job>` is the '
+    'job name, or `netdata.go_d_snmp_traps_data_collection_status` when the job is named `snmp_traps`. It must show '
+    'the job collecting successfully: `success` is 1 and `failed` is 0. If the chart is missing or failing, show me '
+    'the recent Netdata log lines about it, without any community or key, and stop.\n'
+    '2. On Linux, run `ss -ulnp`. It must list the address and port of the job.\n'
+    '3. Run this command. It shows the highest rate per second in the last 5 minutes for each stage of the job, and no '
+    'trap content:\n'
+    '\n'
+    '   ```bash\n'
+    '   curl -s \'http://localhost:19999/api/v1/data?context=snmp.trap.pipeline&chart_labels_filter=job_name:<job>'
+    '&after=-300&points=1&group=max&options=unaligned&format=json\'\n'
+    '   ```\n'
+    '\n'
+    '   Then ask me to send a test trap from an allowed sender. Do not send one yourself, because the command would '
+    'show the community or keys. Wait a minute, but no more than 5, and run the command again. `committed` must now be '
+    'above 0: the job accepted a trap and passed it to its journal or OTLP output. If `write_failed` is above 0, the '
+    'output could not keep a trap: show me and stop. If `received` is 0, no packet reached the job. If `dropped` is '
+    'above 0, the job rejected a packet. The numbers cover all senders: if `committed` was above 0 before the test, '
+    'tell me that only the next check can show my trap.\n'
+    '4. If the journal of the job can be read, look at the trap itself. The job stores each trap in its own directory, '
+    '`/var/log/netdata/traps/<job>/` or `/opt/netdata/var/log/netdata/traps/<job>/` (static install), in a '
+    'subdirectory named after the machine ID. On Linux with systemd 252 or later, read that subdirectory with `sudo '
+    'journalctl --directory=<subdirectory> --since \'10 minutes ago\' --no-pager --output=json '
+    '--output-fields=TRAP_REPORT_TYPE,TRAP_NAME,TRAP_OID,TRAP_SOURCE_IP,TRAP_SOURCE_UDP_PEER,TRAP_REVERSE_DNS,'
+    'ND_NIDL_NODE`. There must be a new entry with `TRAP_REPORT_TYPE` `trap` and the sender\'s address. Elsewhere, ask '
+    'me to look for it in the Logs tab of Netdata Cloud, under SNMP Trap Logs. That needs a signed-in member of the '
+    'node\'s Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial. Without '
+    'it, if `committed` was 0 before the test, check 3 shows that a trap arrived, not that it was stored; otherwise '
+    'tell me that my trap is not confirmed.\n'
+    '\n'
+    'If the trap does not arrive, tell me what check 3 shows and stop. Do not widen `allowlist.source_cidrs`, '
+    '`communities` or `versions` to make it arrive.'
+)
+
+
+def snmp_traps_prompt(goal, feature_steps='', anchor='snmp_traps_prompt'):
+    """The agent prompt of a trap entry. `feature_steps` is one more step, taken before the restart. The dump writes the
+    text once, under `anchor`, and refers to it from the other entries that share it. Each text needs its own anchor."""
+    steps = [*SNMP_TRAPS_PROMPT_STEPS_BEFORE, *([feature_steps] if feature_steps else []),
+             *SNMP_TRAPS_PROMPT_STEPS_AFTER]
+    numbered = '\n'.join(_list_item(number, step) for number, step in enumerate(steps, 1))
+
+    return LiteralScalarString(f'## Goal\n\n{goal}\n\n## Steps\n\n{numbered}\n\n## Verify\n\n'
+                               f'{SNMP_TRAPS_PROMPT_VERIFY}\n', anchor=anchor)
+
+
+def _list_item(number, step):
+    marker = f'{number}. '
+    first, *rest = step.split('\n')
+    return '\n'.join([marker + first, *(' ' * len(marker) + line if line else '' for line in rest)])
+
+
+SNMP_TRAPS_GOAL = 'Netdata on this machine receives SNMP traps from the devices I name, and rejects all others.'
+SNMP_TRAPS_PROMPT = snmp_traps_prompt(SNMP_TRAPS_GOAL)
+SNMP_TRAPS_REVERSE_DNS_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} Each trap also shows the DNS name of the address it came from.',
+    'I asked for reverse DNS. Set `reverse_dns.enabled: true` in the job. Netdata then asks the DNS resolver of this '
+    'machine for the name of each trap\'s source address, in the background, and adds it as `TRAP_REVERSE_DNS`. The '
+    'first trap from an address can come without the name, so in Verify ask me for a second test trap a little later. '
+    'The name is a note, not proof of identity: `TRAP_SOURCE_IP` stays the source address. If there is still no name, '
+    'check whether the address has one in DNS, and tell me.',
+    anchor='snmp_traps_reverse_dns_prompt')
+SNMP_TRAPS_NODE_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} A trap from a device that this Netdata monitors over SNMP is attributed to the node of that '
+    'device.',
+    'There is nothing to enable for the attribution: it is always on. Netdata compares the source address of each trap '
+    'with the devices that this same Netdata Agent collects over SNMP. When exactly one matches and has its own node, '
+    'the trap entry has the ID of that node in `ND_NIDL_NODE`. Ask me which senders this Agent collects over SNMP. If '
+    'an entry has no `ND_NIDL_NODE`, tell me, and '
+    'do not add or change SNMP jobs. Do not print `go.d/snmp.conf`, because it can hold communities and keys.',
+    anchor='snmp_traps_node_prompt')
+SNMP_TRAPS_RELAY_PROMPT = snmp_traps_prompt(
+    f'{SNMP_TRAPS_GOAL} A trap forwarded by a relay I trust shows the address of the original device.',
+    'I asked for relays. Ask me for the address of each relay, and add it, as `/32` or `/128`, to '
+    '`source.trusted_relays` and to `allowlist.source_cidrs`, which is checked against the relay and not against the '
+    'original device. Before you do, explain the risk to me: Netdata takes the original source from '
+    '`snmpTrapAddress.0` in the trap, so a trusted relay can name any address as the source. In Verify, ask me to send '
+    'the test trap through the relay: `TRAP_SOURCE_IP` must be the address of the original device and '
+    '`TRAP_SOURCE_UDP_PEER` the address of the relay. If both are the relay, tell me: the relay does not send the '
+    'original address, or it is not trusted.',
+    anchor='snmp_traps_relay_prompt')
+
+# Netdata opens no syslog listener: the Collector does. Its configuration is the one of
+# docs/npm/syslog/otel-collector.md, which has neither authentication nor a list of allowed senders. The prompt never
+# changes the address of Netdata's OTLP receiver, and its checks are those of the prompt in
+# src/crates/otel-plugin/metadata.yaml.
+SYSLOG_PROMPT = LiteralScalarString(
+    '## Goal\n'
+    '\n'
+    'My network devices send syslog to an OpenTelemetry Collector on this machine, and the Collector sends it to '
+    'Netdata on the same machine, which shows it in the Logs tab.\n'
+    '\n'
+    'In scope for this task: the configuration of the one OpenTelemetry Collector that I name, only to make it '
+    'receive syslog from my devices and send it to Netdata.\n'
+    '\n'
+    'The Collector counts as another service in the rules below, even when Netdata runs it: prepare its '
+    'configuration, show it to me, and wait until I have applied it. Write to its configuration file or restart it '
+    'only if I explicitly tell you to do that yourself. Never change Netdata, any other program, a network device or '
+    'a firewall: tell me exactly what to change there, and wait for me.\n'
+    '\n'
+    '## Before you start\n'
+    '\n'
+    'Tell me all of this first:\n'
+    '\n'
+    '- Netdata does not listen for syslog. The Collector opens a listener for it. In the configuration that Netdata '
+    'documents, this listener has no authentication and no encryption: whoever can reach it can send messages that '
+    'look like those of my devices, and so many that Netdata deletes older, real logs to make room, and whoever can '
+    'read the traffic can read the messages.\n'
+    "- Netdata's documentation does not say whether the Collector can restrict who sends to this listener. Do not "
+    'tell me that it can or that it cannot. If I want that, ask me for the documentation of my Collector. Otherwise '
+    'only the network can restrict it.\n'
+    '\n'
+    'Then ask me for each of these, and wait for my answers. You may suggest what you find, but do not use it until '
+    'I confirm it.\n'
+    '\n'
+    '- The Collector: which one it is, its version, where its configuration file is, and how it is started.\n'
+    '- The address of this machine and the port on which the Collector must listen for syslog.\n'
+    '- Whether my devices send over UDP or TCP, and in which format: `rfc3164` or `rfc5424`.\n'
+    '- For `rfc3164`, the time zone of my devices as a name such as `Europe/Athens`, because these messages do not '
+    'carry one.\n'
+    '- The devices, and the address that each one sends from. If I do not know these addresses, tell me where to '
+    'look, and stop.\n'
+    '- The service name under which Netdata must show these messages.\n'
+    '- Whether the Collector and Netdata run directly on this machine or in containers.\n'
+    '\n'
+    'Never use or keep `0.0.0.0` or `::`, which listen on every interface, or a public address, unless I explicitly '
+    'choose it after you have told me that anyone who can reach this machine over any of its networks, or over the '
+    "internet, can then send it messages. 'Use the default' or 'whatever works' is not such a choice. The example in "
+    "Netdata's guide listens on every interface: do not copy its address.\n"
+    '\n'
+    'If there is no Collector on this machine, do not install one and do not turn one on. Tell me that I can turn on '
+    'the Collector that comes with Netdata on Linux, which is off by default, with the guide [Run a Collector as a '
+    'Netdata job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job), or install OpenTelemetry '
+    'Collector Contrib. Tell me not to save or start the configuration of that guide yet, because it listens on '
+    'every interface: you prepare one with the address I choose in step 7, and I come back to the guide with it in '
+    'step 8. Wait until I tell you which one I use, even if it does not run yet.\n'
+    '\n'
+    'Never show me the value of a key, token or password in the configuration of the Collector, or of '
+    '`remote_storage.uri` in `otel.yaml`: say only that it is set.\n'
+    '\n'
+    '## Steps\n'
+    '\n'
+    "1. Check that Netdata's OpenTelemetry plugin runs: `curl -s http://localhost:19999/api/v1/charts` must list a "
+    'chart with the context `netdata.otel.log_records`. If it does not, change nothing, tell me which of these is '
+    'the reason, and stop. If it is none of these, say so and show me the recent Netdata log lines about the '
+    'plugin.\n'
+    '   - The plugin is not available on Windows, on FreeBSD and in the static build for 32-bit ARMv6.\n'
+    '   - The package `netdata-plugin-otel` is not installed. Check this only if Netdata was installed from Linux '
+    'packages, with `dpkg -s netdata-plugin-otel` or `rpm -q netdata-plugin-otel`.\n'
+    '   - Netdata was built from source without the plugin.\n'
+    '   - Netdata is older than v2.13.0, which does not have this chart.\n'
+    '   - `netdata.conf` has `otel = no` under `[plugins]`.\n'
+    '   - The plugin is still starting. It first indexes the files that its last run left. Wait a few minutes and '
+    'check again.\n'
+    '   - A setting in `otel.yaml` is not valid. The recent Netdata log lines about the plugin name it.\n'
+    '   - Another program, often an OpenTelemetry Collector, uses port 4317, or 4318 when OTLP/HTTP is on. The '
+    'plugin then stays off until that program uses another port and Netdata is restarted.\n'
+    '2. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), '
+    '`/usr/local/netdata/etc/netdata` (macOS), or `/opt/homebrew/etc/netdata` or `/usr/local/etc/netdata` '
+    '(Homebrew). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me. If '
+    'it has an `otel.yaml`, read it, but do not change it. By default the plugin receives OTLP/gRPC on '
+    "`127.0.0.1:4317`. `NETDATA_OTEL_CFG_*` variables in Netdata's environment override the file: ask me whether I "
+    'set any. Older files set the address of the OTLP/gRPC listener in `endpoint.path`. If only its port differs, '
+    'use that port in the steps below.\n'
+    '3. This prompt covers only a Collector that sends to Netdata over `127.0.0.1`. Never change the address of a '
+    'listener of Netdata. Check whether one of these is the case:\n'
+    '   - The Collector is on another machine, or must be.\n'
+    "   - The Collector or Netdata is in a container that does not use the host's network, so the Collector cannot "
+    'reach `127.0.0.1` of Netdata.\n'
+    '   - The OTLP/gRPC listener of Netdata is off, has an address other than `127.0.0.1`, or has a certificate.\n'
+    '   - I ask you to expose the receiver of Netdata.\n'
+    '\n'
+    '   If so, change nothing and tell me which one it is. Tell me that the receiver has no authentication by '
+    'default, so whoever can reach it can send data to Netdata, that exposing it needs TLS, and that I must set this '
+    "up by hand with Netdata's guide, [Securing the OTLP "
+    'Endpoint](/docs/opentelemetry/securing-the-otlp-endpoint.md). Then stop and wait for me.\n'
+    '4. If the Collector has a configuration file, read it, but do not change it. If it already receives syslog, '
+    'tell me the address and port, and whether that is every interface, and ask me whether to change that receiver '
+    'or add another one. The configuration of step 7 needs the `syslog` receiver, the `transform` processor and the '
+    "`otlp_grpc` exporter. The Collector that comes with Netdata has them, and Netdata's general Collector examples "
+    'are tested with OpenTelemetry Collector Contrib 0.157.0. For any other Collector or version, ask me for its '
+    'documentation, and do not guess a name or a setting.\n'
+    "5. Check that the port is free. On Linux, `ss -ulnp 'sport = :<port>'` for UDP, or `ss -ltnp 'sport = :<port>'` "
+    'for TCP, must show no listener. It names the program that uses the port only for your own processes, unless it '
+    "runs as root. On macOS, `netstat -an -p udp | grep '[.]<port> '` for UDP, or `netstat -an -p tcp | grep "
+    "'[.]<port> .*LISTEN'` for TCP, must show nothing. If anything other than the receiver I chose to change uses "
+    'the port, show me and stop. Do not stop that program. For a port below 1024, ask me whether my Collector may '
+    'open it. The one that comes with Netdata gets this right when it is installed.\n'
+    '6. Tell me what the network must restrict: only the addresses of my devices may reach the port on the address I '
+    'chose. Do not change a firewall yourself. Wait until I say that this is done, or that I accept that whoever can '
+    'reach the port can send messages.\n'
+    "7. Prepare this configuration, without applying it. It is the one of Netdata's guide, [OpenTelemetry Collector "
+    'Setup](/docs/npm/syslog/otel-collector.md), with the address I chose and a service name:\n'
+    '\n'
+    '   ```yaml\n'
+    '   receivers:\n'
+    '     syslog:\n'
+    '       location: "<time zone>"\n'
+    '       udp:\n'
+    '         listen_address: "<listen address>:<listen port>"\n'
+    '       protocol: <rfc3164 or rfc5424>\n'
+    '\n'
+    '   processors:\n'
+    '     transform/syslog:\n'
+    '       error_mode: ignore\n'
+    '       log_statements:\n'
+    '         - set(resource.attributes["service.name"], "<service name>")\n'
+    '         - set(resource.attributes["host.name"], log.attributes["hostname"])\n'
+    '         - set(resource.attributes["syslog.appname"], log.attributes["appname"])\n'
+    '\n'
+    '   exporters:\n'
+    '     otlp_grpc/netdata:\n'
+    '       endpoint: "127.0.0.1:4317"\n'
+    '       tls:\n'
+    '         insecure: true\n'
+    '\n'
+    '   service:\n'
+    '     pipelines:\n'
+    '       logs:\n'
+    '         receivers: [syslog]\n'
+    '         processors: [transform/syslog]\n'
+    '         exporters: [otlp_grpc/netdata]\n'
+    '   ```\n'
+    '\n'
+    '   - For TCP, write `tcp:` in place of `udp:`. For `rfc5424`, set `location` to `UTC`.\n'
+    '   - `tls.insecure: true` is right only for this loopback address. Leave the encoding and the compression of '
+    'the exporter at their defaults.\n'
+    '   - If the Collector already has a configuration, add these parts to it and keep everything else as it is. If '
+    'it already uses one of these names, ask me before you choose another one.\n'
+    '   - If `auth.enabled` is `true` in Netdata, the exporter must also send the header `x-scope-orgid` with the '
+    'name of my tenant. Ask me for that name, and for the documentation of the exporter.\n'
+    '   - A Collector also opens a listener for its own metrics, on port 8888 by default. If this is a new '
+    'Collector, tell me, and ask me whether to turn it off with `level: none` under `service.telemetry.metrics`.\n'
+    '\n'
+    '   Show me the complete change, and wait for my approval.\n'
+    '8. Ask me to apply the change and to start or restart the Collector, and wait until I say that it is done. For '
+    'the Collector that comes with Netdata, I do this myself, with its guide: I save your configuration, not the '
+    "guide's, as `otelcol/pipelines/syslog.yaml` in the Netdata configuration directory, turn the Collector on if it "
+    'is off, which needs `otelcol = yes` under `[plugins]` in `netdata.conf` and a restart of Netdata, and add its '
+    'job in Dynamic Configuration, or restart the job if it has one. Do not edit `netdata.conf` or restart Netdata '
+    'yourself. If I tell you to write the file, there is no restart command: I restart the job. If I explicitly tell '
+    'you to do it yourself, back up the configuration file first, with the same owner and permissions, and write '
+    'only what I approved. Ask me for the command that restarts this Collector, and ask me again before you run it. '
+    'If the Collector does not start, show me the error and offer to restore the backup. Do that only after I agree, '
+    'and ask me again before you restart the Collector.\n'
+    '9. Never log in to a device, and never change the configuration of one. Tell me what to set on each device, and '
+    'wait until I say that it is done: the address and port to send syslog to, UDP or TCP, and the format.\n'
+    '\n'
+    '## Verify\n'
+    '\n'
+    '1. On Linux, run the command of step 5 again. It must now show a listener on the address I chose, and on no '
+    'other address. On macOS, do the same with its command. In its output, a wildcard address shows as `*`. If there '
+    'is no such listener, or one on another address, tell me and stop.\n'
+    '2. Ask me to make one of the devices send a message. Do not send one yourself, because that does not show that '
+    'a device can reach the Collector. Wait a minute, then run `curl -s http://localhost:19999/api/v1/charts` and '
+    'look for the chart with the context `otel.derived_metrics.log_records` whose label '
+    '`resource.attributes.service.name`, in `chart_labels`, is my service name. It counts the messages by severity.\n'
+    '3. The chart can be left from before the change. Read it, with its `id`:\n'
+    '\n'
+    '   ```bash\n'
+    "   curl -s 'http://localhost:19999/api/v1/data?chart=<chart "
+    "id>&after=-90&points=1&group=max&options=unaligned&format=json'\n"
+    '   ```\n'
+    '\n'
+    '   A dimension above 0 shows that a message arrived in the last 90 seconds. It does not show which device sent '
+    'it.\n'
+    "4. Ask me to open the node's Logs tab in Netdata Cloud, select `otel-logs`, look for my service name under "
+    'Services, and check that the message is there with the host name of the device. This needs a signed-in member '
+    "of the node's Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial. If "
+    'the message is not there, look at the last 24 hours: a wrong time zone in `location` can show it at another '
+    'time. The host name is what the message says, so it does not prove which device sent it.\n'
+    '\n'
+    'If check 2 or 3 finds nothing, run the command of check 3 with the chart `netdata.otel.log_records`. It counts '
+    'the logs of all senders. If `rejected` is above 0, the usual cause is a time more than 24 hours in the past or '
+    'more than 10 minutes in the future: check the time zone in `location` and the clock of the device. If `failed` '
+    'is above 0, Netdata could not store the data: check the free disk space. If only `accepted` is above 0, data '
+    'arrives, but it can be that of others: do check 4. If all are 0, nothing reached Netdata in the last 90 '
+    'seconds: ask me for the errors of the Collector. Netdata does not keep the log of the Collector it runs, and '
+    'the guide of that Collector says how to see its errors. Show me what the checks show and stop. Do not change '
+    'the address of a listener or a firewall to make a message arrive.\n'
+)
+
 TROUBLESHOOTING = {
     'problems': {
         'list': [{
@@ -582,7 +976,7 @@ METRICS = {'folding': {'title': 'Metrics', 'enabled': False}, 'description': '',
 
 
 def make_entry(name, link, categories, icon, keywords, ov, plugin_name=PLUGIN_GO_D, module_name='snmp', metrics=None,
-               setup=None, alerts=()):
+               setup=None, alerts=(), agent_prompt=None):
     monitored_instance = {'name': name, 'link': link, 'categories': categories, 'icon_filename': icon}
     if name in PAGE_DESCRIPTIONS:
         monitored_instance['description'] = PAGE_DESCRIPTIONS[name]
@@ -603,6 +997,8 @@ def make_entry(name, link, categories, icon, keywords, ov, plugin_name=PLUGIN_GO
     if alerts:
         entry['alerts'] = list(alerts)
     entry['metrics'] = metrics if metrics is not None else METRICS
+    if agent_prompt is not None:
+        entry['agent_prompt'] = agent_prompt
     return entry
 
 
@@ -856,6 +1252,11 @@ def build_capability_modules(vendors):
     return modules
 
 
+# The view shows the streaming that is already configured. A generated prompt would tell an agent to change stream.conf,
+# which the reader did not ask for.
+TOPOLOGY_AGENT_PROMPTS = {'Netdata Streaming Topology': ''}
+
+
 def build_topology_modules():
     """Static topology catalog entries (not profile-derived).
 
@@ -995,7 +1396,7 @@ def build_topology_modules():
             name=name, link='', categories=[CAT_TOPOLOGY], icon=icon,
             keywords=keywords,
             ov=overview(metrics_desc, method_desc, auto, platforms, multi, limits, perf, perms),
-            plugin_name=plugin, module_name=module, setup=setup))
+            plugin_name=plugin, module_name=module, setup=setup, agent_prompt=TOPOLOGY_AGENT_PROMPTS.get(name)))
     return modules
 
 
@@ -1031,6 +1432,7 @@ def build_syslog_modules():
         plugin_name='otel.plugin',
         module_name='otel',
         setup=SYSLOG_SETUP,
+        agent_prompt=SYSLOG_PROMPT,
     )]
 
 
@@ -1073,6 +1475,7 @@ def build_trap_modules():
             plugin_name=PLUGIN_GO_D,
             module_name='snmp_traps',
             setup=SNMP_TRAPS_SETUP,
+            agent_prompt=SNMP_TRAPS_PROMPT,
         ))
     return modules
 
@@ -1164,7 +1567,8 @@ def build_trap_enrichment_modules():
          'Netdata performs a best-effort, cached PTR lookup on the trap source IP; results never override '
          'authoritative '
          'identity fields.',
-         'Optional; enable reverse DNS in the trap listener configuration.'),
+         'Optional; enable reverse DNS in the trap listener configuration.',
+         SNMP_TRAPS_REVERSE_DNS_PROMPT),
         ('SNMP Trap Node Attribution', ['vnode', 'identity', 'attribution', 'enrichment', 'traps', 'npm'],
          'Attribute each trap to the right Netdata node. When enrichment resolves the trap source to an unambiguous '
          'vnode, '
@@ -1172,20 +1576,22 @@ def build_trap_enrichment_modules():
          'Netdata matches the trap source identity against known vnodes and host scopes, falling back to a bounded '
          'source '
          'label when attribution is ambiguous.',
-         'Always on; attribution uses the configured vnodes and host scopes.'),
+         'Always on; attribution uses the configured vnodes and host scopes.',
+         SNMP_TRAPS_NODE_PROMPT),
         ('SNMP Trap Relay Source Resolution', ['relay', 'snmptrapaddress', 'source', 'enrichment', 'traps', 'npm'],
          'Recover the original device identity when traps arrive through a relay. For trusted relay CIDRs, Netdata '
          'reads '
          '`snmpTrapAddress.0` to attribute the trap to the originating device rather than the relay.',
          'Netdata trusts `snmpTrapAddress.0` only from the configured relay CIDR allowlist, then resolves the original '
          'source identity.',
-         'Optional; configure the trusted relay CIDR allowlist.'),
+         'Optional; configure the trusted relay CIDR allowlist.',
+         SNMP_TRAPS_RELAY_PROMPT),
     ]
     return [make_entry(
         name=name, link='', categories=[CAT_TRAPS], icon=FALLBACK_ICON,
         keywords=keywords, ov=overview(metrics_desc, method_desc, auto),
-        plugin_name=PLUGIN_GO_D, module_name='snmp_traps', setup=SNMP_TRAPS_SETUP)
-        for name, keywords, metrics_desc, method_desc, auto in enrichment]
+        plugin_name=PLUGIN_GO_D, module_name='snmp_traps', setup=SNMP_TRAPS_SETUP, agent_prompt=agent_prompt)
+        for name, keywords, metrics_desc, method_desc, auto, agent_prompt in enrichment]
 
 
 def write_gap_report(profiles):

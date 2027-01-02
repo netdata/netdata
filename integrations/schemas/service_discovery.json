@@ -221,6 +221,9 @@
         "keywords": {
           "$ref": "./shared.json#/$defs/keywords"
         },
+        "agent_prompt": {
+          "$ref": "./shared.json#/$defs/agent_prompt"
+        },
         "overview": {
           "$ref": "#/$defs/overview"
         },

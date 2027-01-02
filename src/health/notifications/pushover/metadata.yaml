@@ -37,9 +37,9 @@
             default_value: 'YES'
             description: "Set `SEND_PUSHOVER` to YES"
             required: true
-          - name: 'PUSHOVER_WEBHOOK_URL'
+          - name: 'PUSHOVER_APP_TOKEN'
             default_value: ''
-            description: "set `PUSHOVER_WEBHOOK_URL` to your Pushover Application token."
+            description: "set `PUSHOVER_APP_TOKEN` to your Pushover Application token."
             required: true
           - name: 'DEFAULT_RECIPIENT_PUSHOVER'
             default_value: ''

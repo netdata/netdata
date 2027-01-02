@@ -29,10 +29,10 @@
           title: 'Config Options'
           enabled: true
         list:
-          - name: 'nc path'
+          - name: 'nc'
             default_value: ''
             description: "Set the path for nc, otherwise Netdata will search for it in your system $PATH"
-            required: true
+            required: false
             detailed_description: |
               ```sh
               #------------------------------------------------------------------------------
@@ -45,14 +45,14 @@
               ```
           - name: 'SEND_IRC'
             default_value: 'YES'
-            description: "Set `SEND_IRC` YES."
+            description: "Set `SEND_IRC` YES. If the `nc` command is not in the `$PATH` of Netdata, also set `nc` to its full path, or Netdata turns this method off."
             required: true
           - name: 'IRC_NETWORK'
             default_value: ''
             description: "Set `IRC_NETWORK` to the IRC network which your preferred channels belong to."
             required: true
-          - name: 'IRC_PORT '
-            default_value: ''
+          - name: 'IRC_PORT'
+            default_value: '6667'
             description: "Set `IRC_PORT` to the IRC port to which a connection will occur."
             required: false
           - name: 'IRC_NICKNAME'

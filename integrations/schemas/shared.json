@@ -15,6 +15,14 @@
       "maxLength": 160,
       "pattern": "^(?!-)(?!\\s)(?!.*\\s$)(?!.*[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029\\uD800-\\uDFFF])(?!.*(?:[A-Za-z][A-Za-z0-9+.-]*://|[Mm][Aa][Ii][Ll][Tt][Oo]:|[Ww][Ww][Ww]\\.))(?!.*[*_\\[\\]<>#`~])(?![-+*] )(?![0-9]{1,9}[.)] )(?!-(?: *-){2,}$)(?!.*:$)(?!.*(?:…|\\.\\.\\.)$)[^\"\\\\]+$"
     },
+    "agent_prompt": {
+      "type": "string",
+      "description": "Hand-written prompt for a user's own AI agent. It replaces the generated one; an empty string means the integration has no prompt. It must not contain a Rules section, which the generator appends."
+    },
+    "agent_prompt_vetted": {
+      "type": "boolean",
+      "description": "True only when this content is safe for an agent to apply as written."
+    },
     "instance": {
       "type": "object",
       "description": "Information about the integration instance.",
@@ -114,6 +122,9 @@
                   "description": {
                     "type": "string",
                     "description": "Steps to follow to meet this prerequisite."
+                  },
+                  "agent_prompt": {
+                    "$ref": "./shared.json#/$defs/agent_prompt_vetted"
                   }
                 },
                 "required": [
@@ -237,6 +248,9 @@
                       "config": {
                         "type": "string",
                         "description": "Example configuration."
+                      },
+                      "agent_prompt": {
+                        "$ref": "./shared.json#/$defs/agent_prompt_vetted"
                       }
                     },
                     "required": [

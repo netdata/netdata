@@ -37,7 +37,7 @@
             default_value: ''
             description: "set `TWILIO_ACCOUNT_SID`  to your account SID."
             required: true
-          - name: 'TWILIO_ACCOUNT_TOKEN '
+          - name: 'TWILIO_ACCOUNT_TOKEN'
             default_value: ''
             description: "Set `TWILIO_ACCOUNT_TOKEN` to your account token."
             required: true

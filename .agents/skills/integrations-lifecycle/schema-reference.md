@@ -28,6 +28,43 @@ Referenced by most other schemas as `./shared.json#/$defs/<name>`, so an edit he
   and `charts.d.plugin` collectors and `### Test Notification` for agent notifications. Entry content:
   `.agents/skills/collectors-metadata-yaml/troubleshooting.md`.
 - `_folding` and `_folding_relaxed` (title optional).
+- `agent_prompt` and `agent_prompt_vetted`: "Agent prompt keys" below.
+
+## Agent prompt keys
+
+Every integration gets a generated `agent_prompt` (`pipeline.md`, "Stage 1: agent prompts"). Two optional source keys,
+both named `agent_prompt`, change it.
+
+**The override** is a string on the entry (for collectors, on the module) or on a deploy method. On an entry it replaces
+the generated prompt; on a deploy method it adds that method's own prompt.
+
+- Write it as a YAML literal block scalar (`agent_prompt: |`). Start at `## Goal` and end before Rules.
+- It MUST NOT have its own `## Rules` section: the generator appends the shared one, and fails on a second one.
+- On a deploy entry or method, it MUST have the line `{% install_command %}` once, alone at column 0 inside a code
+  fence. Generation fails without it.
+- Write one by hand when the generated prompt would not be safe. The BMP entry of `netflow-plugin` and the NPM catalog's
+  syslog entry are examples: each opens a listener without authentication. Such a prompt MUST make the agent ask for the
+  address, refuse a wildcard address unless the user explicitly chooses it, and wait before it applies anything. Pin
+  every sentence that restricts the agent in `integrations/tests/test_agent_prompts.py`.
+- `agent_prompt: ''` on an entry means that the integration has no prompt. Use it only when no prompt would help, or when
+  neither a generated nor a hand-written one would be safe, say why in a comment in the source, and add the id to
+  `WITHOUT_PROMPT` in `integrations/tests/test_agent_prompts.py`. No other empty prompt passes the tests. An empty
+  string on a deploy method is the same as no key.
+
+**The marker** is `agent_prompt: true` on an item of `setup.prerequisites.list` or `setup.configuration.examples.list`,
+in `full_setup` only. It lets the generated prompt carry that content. Without it, the prompt names a prerequisite by
+its title only and has no example.
+
+- Mark content only when an agent can apply it as written, safely, on any machine.
+- Do not mark content that has a change to another product as a step to carry out: the Rules forbid the agent to do it.
+- Mark at most one example of an entry. Generation fails on a second one.
+- The marker has no effect on an entry with an override. An option's `default_value` never reaches the
+  prompt, except the interval of a go.d collector that collects less often than every 30 seconds: the Verify section
+  names its `update_every`, to say how long to wait.
+
+Metadata that a producer generates needs the key in the producer. The ibm.d `docgen` emits neither key, so ibm.d modules
+always get the generated prompt. The NPM catalog sets the override of its SNMP trap entries in
+`integrations/gen_npm_catalog.py` (`SNMP_TRAPS_PROMPT`), and the one of its syslog entry (`SYSLOG_PROMPT`).
 
 ## Collector-shaped schemas
 

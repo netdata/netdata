@@ -42,6 +42,10 @@
             default_value: ''
             description: "Set `GOTIFY_APP_URL` to point to your Gotify instance, for example `https://push.example.domain/`"
             required: true
+          - name: 'DEFAULT_RECIPIENT_GOTIFY'
+            default_value: ''
+            description: "Set `DEFAULT_RECIPIENT_GOTIFY` to any text except `disabled`. Netdata sends Gotify notifications for a role only if that role has a recipient (this one, or `role_recipients_gotify[...]`). The text is not sent anywhere."
+            required: true
       examples:
         folding:
           enabled: true
@@ -55,6 +59,7 @@
               SEND_GOTIFY="YES"
               GOTIFY_APP_TOKEN="XXXXXXXXXXXXXXX"
               GOTIFY_APP_URL="https://push.example.domain/"
+              DEFAULT_RECIPIENT_GOTIFY="netdata"
   troubleshooting:
     problems:
       list: []

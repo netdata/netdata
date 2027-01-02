@@ -123,6 +123,11 @@ jobs:
           source ./venv/bin/activate
           cd netdata && python3 -m unittest integrations.tests.test_markdoc_dialect
 
+      - name: Test Agent Prompts
+        run: |
+          source ./venv/bin/activate
+          cd netdata && python3 -m unittest integrations.tests.test_agent_prompts
+
       - name: Generate Integrations Documentation
         run: |
           source ./venv/bin/activate

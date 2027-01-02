@@ -21,6 +21,7 @@ from _common import (
     make_validator,
     warn,
 )
+from agent_prompts import render_agent_prompt, render_deploy_prompts
 from context_owners import context_owners, context_subject
 from descriptions import build_description_index
 from markdoc_dialect import escape_attribute, html_to_markers, markdown_table_cell, table_code_cell
@@ -258,7 +259,8 @@ def load_categories():
         CATEGORY_VALIDATOR.validate(categories)
     except ValidationError as e:
         warn(
-            f'Failed to validate {CATEGORIES_FILE} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {CATEGORIES_FILE} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             CATEGORIES_FILE)
         sys.exit(1)
 
@@ -287,7 +289,8 @@ def load_flows():
                 FLOWS_VALIDATOR.validate(data)
             except ValidationError as e:
                 warn(
-                    f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+                    f'Failed to validate {file} against the schema: {e.message} '
+                    f'(path: {"/".join(str(p) for p in e.absolute_path)})',
                     file)
                 continue
 
@@ -354,7 +357,8 @@ def _load_deploy_file(file, repo):
         DEPLOY_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -392,7 +396,8 @@ def _load_exporter_file(file, repo):
         EXPORTER_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -440,7 +445,8 @@ def _load_agent_notification_file(file, repo):
         AGENT_NOTIFICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -488,7 +494,8 @@ def _load_cloud_notification_file(file, repo):
         CLOUD_NOTIFICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -536,7 +543,8 @@ def _load_logs_file(file, repo):
         LOGS_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -584,7 +592,8 @@ def _load_authentication_file(file, repo):
         AUTHENTICATION_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -632,7 +641,8 @@ def _load_secretstore_file(file, repo):
         SECRETSTORE_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -680,7 +690,8 @@ def _load_service_discovery_file(file, repo):
         SERVICE_DISCOVERY_VALIDATOR.validate(data)
     except ValidationError as e:
         warn(
-            f'Failed to validate {file} against the schema: {e.message} (path: {"/".join(str(p) for p in e.absolute_path)})',
+            f'Failed to validate {file} against the schema: {e.message} '
+            f'(path: {"/".join(str(p) for p in e.absolute_path)})',
             file)
         return []
 
@@ -736,7 +747,8 @@ def dedupe_integrations(integrations, ids):
         if ids.get(i['id'], False):
             first_path, first_index = ids[i['id']]
             warn(
-                f'Duplicate integration ID found at {i["_src_path"]} index {i["_index"]} (original definition at {first_path} index {first_index}), ignoring that integration.',
+                f'Duplicate integration ID found at {i["_src_path"]} index {i["_index"]} '
+                f'(original definition at {first_path} index {first_index}), ignoring that integration.',
                 i['_src_path'])
         else:
             tmp_integrations.append(i)
@@ -751,7 +763,15 @@ def render_sections(item, clean_item, keys, variables_owner, **context):
 
     Section text is rendered once more as a template with `variables` when variables_owner has them. In the rich
     variant, raw <details> blocks from metadata field text become Markdoc details markers.
+
+    Both variants get the same agent_prompt, built before the loop replaces the source fields with rendered text.
     """
+    prompt, problems = render_agent_prompt(get_jinja_env(), item, variables_owner.get('variables'))
+    for problem in problems:
+        warn(f'agent_prompt: {problem}', item['_src_path'])
+
+    item['agent_prompt'] = clean_item['agent_prompt'] = prompt
+
     for key in keys:
         if key not in item:
             item[key] = clean_item[key] = ''
@@ -919,6 +939,8 @@ def render_deploy(distros, categories, deploy, ids):
     for item in deploy:
         debug(f'Processing {item["id"]}.')
         item['edit_link'] = make_edit_link(item)
+        # YAML anchors make several entries share one list.
+        item['methods'] = deepcopy(item['methods'])
         clean_item = deepcopy(item)
 
         if item['platform_info']['group']:
@@ -940,6 +962,9 @@ def render_deploy(distros, categories, deploy, ids):
             for command in method['commands']:
                 command['command'] = CUSTOM_TAG_PATTERN.sub('', command['command'])
                 command['command'] = FIXUP_BLANK_PATTERN.sub('', command['command'])
+
+        for problem in render_deploy_prompts(get_jinja_env(), item, clean_item):
+            warn(f'agent_prompt: {problem}', item['_src_path'])
 
         item['platform_info'] = data
         clean_item['platform_info'] = clean_data

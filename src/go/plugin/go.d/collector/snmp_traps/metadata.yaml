@@ -666,3 +666,82 @@ modules:
               The default direct journal retention evicts by size (10 GB) within the job's current machine-ID chain. Files from previous machine IDs remain readable. The default has no time-based age limit.
               For high-trap environments, reduce `max_size` or enable `max_duration` to age-out old entries.
               OTLP-only jobs can set `journal.enabled: false`; they do not create local journal files and do not appear as sources in the local logs Function.
+    # Must equal SNMP_TRAPS_PROMPT in integrations/gen_npm_catalog.py: change both together.
+    agent_prompt: |
+      ## Goal
+
+      Netdata on this machine receives SNMP traps from the devices I name, and rejects all others.
+
+      ## Steps
+
+      1. Find the Netdata configuration directory: `/etc/netdata`, `/opt/netdata/etc/netdata` (static install), `/usr/local/netdata/etc/netdata` (macOS), `/opt/homebrew/etc/netdata` (Homebrew), `/usr/local/etc/netdata` (Homebrew on Intel, FreeBSD) or `C:\Program Files\Netdata\etc\netdata` (Windows). If Netdata runs in a container, the directory is inside it. If there is none, stop and tell me.
+      2. If `go.d/snmp_traps.conf` exists there, back it up. If it does not, create it from that directory with `./edit-config --editor true go.d/snmp_traps.conf`, which creates it from the stock file when there is one, without opening an editor.
+      3. If the file already has trap jobs under `jobs:`, tell me for each one its name, address and port, and whether it accepts any sender or any community. Never show me its communities or keys. Ask me whether to change one of these jobs or add another one. In a job I choose to change, keep the settings it has, except as the steps below say, and ask me below only for what is missing or open to everyone. Tell me that this prompt does not restrict a job I do not choose to change.
+         - It accepts any sender when `allowlist.source_cidrs` is missing or empty, has `0.0.0.0/0` (every IPv4 address) or `::/0` (every IPv6 address), or has ranges that together cover every IPv4 or every IPv6 address.
+         - It accepts any community when `versions` is missing or has `v1` or `v2c`, and `communities` is missing or empty.
+         - If its `source.trusted_relays` has `0.0.0.0/0` or `::/0`, or ranges that together cover every IPv4 or every IPv6 address, show me that too: any such sender it accepts can then name another address as the source of a trap.
+
+         Ask me whether other trap jobs were saved from the Netdata UI. They are not in this file, so this prompt neither sees nor restricts them: tell me to check there which senders and communities they accept.
+      4. Ask me for each value below, and never assume one. You may suggest a value you find on this machine, but do not use it until I confirm it. When `versions`, `communities` and `allowlist.source_cidrs` are left out, the collector accepts SNMPv1 and SNMPv2c traps from every sender with every community.
+         - The job name: at most 64 letters, digits, `_` or `-`, starting with a letter or a digit.
+         - `listen.endpoints`: the address of this machine and the UDP port to listen on. Use `0.0.0.0` or `::`, which listen on every interface, only if I explicitly choose it.
+         - `versions`: one or more of `v1`, `v2c` and `v3`. Tell me that v1 and v2c send the community and the trap unencrypted.
+         - `allowlist.source_cidrs`: the addresses the traps come from, as CIDRs (`/32` or `/128` for a single address). At least one is required. Refuse `0.0.0.0/0` and `::/0`, or ranges that together cover every IPv4 or every IPv6 address, unless I explicitly confirm that any sender is allowed.
+         - `communities`, for v1 or v2c: at least one is required. An empty list accepts every community, so do not go on without one.
+         - `usm_users`, for v3: the `username`, `engine_id` (the sender's engine ID, in hex), `auth_proto` (`md5`, `sha`, `sha224`, `sha256`, `sha384` or `sha512`), `auth_key`, `priv_proto` (`des`, `aes`, `aes192`, `aes256`, `aes192c` or `aes256c`) and `priv_key` of each user. Each key has at least 8 characters. Leaving out `auth_proto` or `priv_proto`, or setting it to `none`, turns off authentication or encryption: do so only if I explicitly say so.
+         - `engine_id_whitelist`, for v3: the engine IDs of the senders. Only if I choose it, set `dynamic_engine_id_discovery: true` instead: Netdata then learns the engine ID of any allowed sender that uses a configured user, `engine_id_whitelist` must be left out, and `engine_id` can be.
+      5. For each community and key, recommend a reference, `"${file:/absolute/path}"`, in place of the value. I create that file myself, with only that one secret in it, where Netdata runs, and readable only by the user that Netdata runs as: `netdata`, or my own user with Homebrew. Do not open it or print it. If I decline, tell me that the value will be stored in plain text in `go.d/snmp_traps.conf` and in any backup made of it, which other users of this machine may be able to read. Then wait for my answer before you write it.
+      6. Check that the UDP port is free, on Linux with `ss -ulnp`. It shows which process uses a port only for your own processes, unless it runs as root. If anything other than the job I chose to change uses the port, show me and stop. If Netdata runs in a container without host networking, check that the port is published as UDP. If it is not, tell me what to change and stop.
+      7. Write the job to `go.d/snmp_traps.conf`, under `jobs:`. Keep everything else in the file as it is. Ask me whether a job with the same name was saved from the Netdata UI: if so, stop, because it overrides this file. Do not uncomment the stock example, because it accepts every sender. Leave out `communities` when neither v1 nor v2c is used, and `usm_users` and `engine_id_whitelist` when v3 is not. Leave every setting that this prompt does not name at its default.
+
+         ```yaml
+         jobs:
+           - name: <job name>
+             listen:
+               endpoints:
+                 - protocol: udp
+                   address: <listen address>
+                   port: <listen port>
+             versions:
+               - <version>
+             allowlist:
+               source_cidrs:
+                 - <sender CIDR>
+             communities:
+               - "<community or file reference>"
+             usm_users:
+               - username: "<user name>"
+                 engine_id: "<sender engine ID>"
+                 auth_proto: <authentication protocol>
+                 auth_key: "<authentication key or file reference>"
+                 priv_proto: <privacy protocol>
+                 priv_key: "<privacy key or file reference>"
+             engine_id_whitelist:
+               - "<sender engine ID>"
+         ```
+      8. In a new job, keep `reverse_dns.enabled: false` and `source.trusted_relays: []`, which are the defaults, unless I ask for them. If the job I choose to change already has trusted relays, show me them and ask me which to keep. Trust a relay only by an address I give you, never by a subnet, `0.0.0.0/0` or `::/0`.
+      9. Show me the job without its communities and keys. Ask me, then restart Netdata in the way that fits this installation:
+         - Linux with systemd: `sudo systemctl restart netdata`
+         - Linux without systemd, or FreeBSD: `sudo service netdata restart`
+         - macOS with Homebrew: `brew services restart netdata`
+         - macOS without Homebrew: `sudo launchctl stop com.github.netdata`, wait until `pgrep -x netdata` prints nothing (if it still prints something after three minutes, tell me and stop), then `sudo launchctl start com.github.netdata` and check that `pgrep -x netdata` prints a process id (if it does not, tell me)
+         - Windows: `Restart-Service Netdata`
+         - Container: restart the container that runs Netdata
+
+         On Linux, a port below 1024 needs the `CAP_NET_BIND_SERVICE` capability, which Netdata's packages and static installs already grant. If Netdata cannot bind the port, show me the error and stop.
+      10. Do not change any device or firewall. Tell me what to set on each device: the address of this machine to send traps to, the UDP port and the SNMP version, with the community or user I gave you, which you do not repeat. Tell me which UDP port a firewall in between must let through.
+
+      ## Verify
+
+      1. Wait a minute, then run `curl -s 'http://localhost:19999/api/v1/allmetrics?format=json&filter=netdata.go_d_snmp_traps*_data_collection_status'` and find the chart of the job: `netdata.go_d_snmp_traps_<job>_data_collection_status`, where `<job>` is the job name, or `netdata.go_d_snmp_traps_data_collection_status` when the job is named `snmp_traps`. It must show the job collecting successfully: `success` is 1 and `failed` is 0. If the chart is missing or failing, show me the recent Netdata log lines about it, without any community or key, and stop.
+      2. On Linux, run `ss -ulnp`. It must list the address and port of the job.
+      3. Run this command. It shows the highest rate per second in the last 5 minutes for each stage of the job, and no trap content:
+
+         ```bash
+         curl -s 'http://localhost:19999/api/v1/data?context=snmp.trap.pipeline&chart_labels_filter=job_name:<job>&after=-300&points=1&group=max&options=unaligned&format=json'
+         ```
+
+         Then ask me to send a test trap from an allowed sender. Do not send one yourself, because the command would show the community or keys. Wait a minute, but no more than 5, and run the command again. `committed` must now be above 0: the job accepted a trap and passed it to its journal or OTLP output. If `write_failed` is above 0, the output could not keep a trap: show me and stop. If `received` is 0, no packet reached the job. If `dropped` is above 0, the job rejected a packet. The numbers cover all senders: if `committed` was above 0 before the test, tell me that only the next check can show my trap.
+      4. If the journal of the job can be read, look at the trap itself. The job stores each trap in its own directory, `/var/log/netdata/traps/<job>/` or `/opt/netdata/var/log/netdata/traps/<job>/` (static install), in a subdirectory named after the machine ID. On Linux with systemd 252 or later, read that subdirectory with `sudo journalctl --directory=<subdirectory> --since '10 minutes ago' --no-pager --output=json --output-fields=TRAP_REPORT_TYPE,TRAP_NAME,TRAP_OID,TRAP_SOURCE_IP,TRAP_SOURCE_UDP_PEER,TRAP_REVERSE_DNS,ND_NIDL_NODE`. There must be a new entry with `TRAP_REPORT_TYPE` `trap` and the sender's address. Elsewhere, ask me to look for it in the Logs tab of Netdata Cloud, under SNMP Trap Logs. That needs a signed-in member of the node's Netdata Cloud Space with permission to view sensitive data, on a paid plan or an active trial. Without it, if `committed` was 0 before the test, check 3 shows that a trap arrived, not that it was stored; otherwise tell me that my trap is not confirmed.
+
+      If the trap does not arrive, tell me what check 3 shows and stop. Do not widen `allowlist.source_cidrs`, `communities` or `versions` to make it arrive.
