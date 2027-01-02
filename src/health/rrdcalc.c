@@ -794,6 +794,13 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
         return false;
     }
 
+    // the obsolete charts cleanup has deleted the alerts of this chart, under this lock, and is freeing it: an alert
+    // added now would keep the key from a chart re-created with the same id
+    if(unlikely(rrdset_flag_check(st, RRDSET_FLAG_DELETE_COMMITTED))) {
+        dictionary_write_unlock(dict);
+        return false;
+    }
+
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
     dictionary_write_unlock(dict);
 
@@ -814,6 +821,13 @@ void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock
     // and keeps out the health thread, which reads rc->rrdset under the read lock. The lock is recursive:
     // chart and host cleanup already hold it; reentrant prototype walkers acquire it here.
     dictionary_write_lock(dict);
+
+    // a reentrant walker can hold an alert that was deleted meanwhile; its key may now belong to the alert of a
+    // chart re-created with the same id, which the delete by key below would remove
+    if(unlikely(!rc->rrdset)) {
+        dictionary_write_unlock(dict);
+        return;
+    }
 
     // remove from the name index first, while rc and host are both in hand and
     // the caller's lock state is known; the delete callback repeats this
@@ -862,6 +876,17 @@ void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
 
     rw_spinlock_write_unlock(&st->alerts.spinlock);
     dictionary_write_unlock(dict);
+}
+
+// For the chart's delete callback only: nothing can link an alert to the chart anymore, so when it has none there is
+// no need to wait for the host's alert dictionary, which the health thread holds while it queries the database.
+void rrdcalc_delete_all_alerts_of_unreachable_rrdset(RRDSET *st) {
+    rw_spinlock_read_lock(&st->alerts.spinlock);
+    bool has_alerts = st->alerts.base != NULL;
+    rw_spinlock_read_unlock(&st->alerts.spinlock);
+
+    if(has_alerts)
+        rrdcalc_unlink_and_delete_all_rrdset_alerts(st);
 }
 
 void rrdcalc_delete_all(RRDHOST *host) {

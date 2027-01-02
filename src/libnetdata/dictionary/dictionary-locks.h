@@ -61,6 +61,24 @@ static inline void ll_recursive_lock(DICTIONARY *dict, char rw) {
     }
 }
 
+// Like ll_recursive_lock() for writing, but returns false instead of waiting for another thread.
+// A successful call is released with ll_recursive_unlock(dict, DICTIONARY_LOCK_WRITE).
+static inline bool ll_recursive_trylock_write(DICTIONARY *dict) {
+    if(unlikely(is_dictionary_single_threaded(dict)))
+        return true;
+
+    if(ll_recursive_lock_is_thread_the_writer(dict)) {
+        dict->items.writer_depth++;
+        return true;
+    }
+
+    if(!rw_spinlock_trywrite_lock(&dict->items.rw_spinlock))
+        return false;
+
+    ll_recursive_lock_set_thread_as_writer(dict);
+    return true;
+}
+
 static inline void ll_recursive_unlock(DICTIONARY *dict, char rw) {
     if(unlikely(is_dictionary_single_threaded(dict)))
         return;

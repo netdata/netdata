@@ -1387,6 +1387,134 @@ static size_t dictionary_gc_view_lookup_unittest(void) {
     return errors;
 }
 
+// dictionary_write_trylock() never waits for another thread, nests like dictionary_write_lock(), and leaves nothing
+// behind when it fails
+
+struct dict_trylock_test {
+    DICTIONARY *dict;
+    char rw;
+    bool locked;
+    bool done;      // the thread will not lock the dictionary (again)
+    bool release;
+};
+
+static int dict_trylock_test_reader_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value __maybe_unused, void *data) {
+    struct dict_trylock_test *t = data;
+    __atomic_store_n(&t->locked, true, __ATOMIC_RELEASE);
+
+    // the limit only bounds a trylock that waits for this thread
+    usec_t started = now_monotonic_usec();
+    while(!__atomic_load_n(&t->release, __ATOMIC_ACQUIRE) && now_monotonic_usec() - started < 5 * USEC_PER_SEC)
+        sleep_usec(1000);
+    return -1;
+}
+
+static void dict_trylock_test_thread(void *arg) {
+    struct dict_trylock_test *t = arg;
+
+    if(t->rw == DICTIONARY_LOCK_READ)
+        dictionary_walkthrough_read(t->dict, dict_trylock_test_reader_cb, t);
+    else if(dictionary_write_trylock(t->dict)) {
+        dict_trylock_test_reader_cb(NULL, NULL, t);
+        dictionary_write_unlock(t->dict);
+    }
+
+    __atomic_store_n(&t->done, true, __ATOMIC_RELEASE);
+}
+
+static size_t dictionary_write_trylock_unittest(void) {
+    size_t errors = 0;
+
+    fprintf(stderr, "\n\nChecking dictionary_write_trylock()...\n");
+
+    DICTIONARY *dict = dictionary_create(DICT_OPTION_NONE);
+    dictionary_set(dict, "a", "1", 2);
+
+    const char modes[] = { DICTIONARY_LOCK_READ, DICTIONARY_LOCK_WRITE };
+    for(size_t i = 0; i < _countof(modes); i++) {
+        struct dict_trylock_test t = { .dict = dict, .rw = modes[i] };
+        ND_THREAD *thread = nd_thread_create("dicttrylock", NETDATA_THREAD_OPTION_DONT_LOG, dict_trylock_test_thread, &t);
+        if(!thread) {
+            fprintf(stderr, "WRITE TRYLOCK: cannot create the '%c' thread\n", modes[i]);
+            errors++;
+            continue;
+        }
+        while(!__atomic_load_n(&t.locked, __ATOMIC_ACQUIRE) && !__atomic_load_n(&t.done, __ATOMIC_ACQUIRE))
+            sleep_usec(1000);
+
+        if(!__atomic_load_n(&t.locked, __ATOMIC_ACQUIRE)) {
+            fprintf(stderr, "WRITE TRYLOCK: the '%c' thread did not lock a free dictionary\n", modes[i]);
+            nd_thread_join(thread);
+            errors++;
+            continue;
+        }
+
+        for(size_t tries = 0; tries < 100; tries++) {
+            if(dictionary_write_trylock(dict)) {
+                fprintf(stderr, "WRITE TRYLOCK: succeeded while a '%c' lock is held\n", modes[i]);
+                dictionary_write_unlock(dict);
+                errors++;
+                break;
+            }
+        }
+
+        __atomic_store_n(&t.release, true, __ATOMIC_RELEASE);
+        nd_thread_join(thread);
+    }
+
+    // the thread's own read lock is not upgraded
+    void *value;
+    dfe_start_read(dict, value) {
+        if(dictionary_write_trylock(dict)) {
+            fprintf(stderr, "WRITE TRYLOCK: succeeded in a thread that has a read lock\n");
+            dictionary_write_unlock(dict);
+            errors++;
+        }
+    }
+    dfe_done(value);
+
+    // nested, in both orders; every level has to be released before another thread can lock it
+    if(!dictionary_write_trylock(dict)) {
+        fprintf(stderr, "WRITE TRYLOCK: failed on a free dictionary\n");
+        errors++;
+    }
+    else {
+        dictionary_write_lock(dict);
+        if(!dictionary_write_trylock(dict)) {
+            fprintf(stderr, "WRITE TRYLOCK: failed in the thread that has the lock\n");
+            errors++;
+        }
+        else
+            dictionary_write_unlock(dict);
+        dictionary_write_unlock(dict);
+
+        dictionary_set(dict, "b", "2", 2);
+        dictionary_write_unlock(dict);
+    }
+
+    if(dict->items.writer_pid || dict->items.writer_depth || dict->items.rw_spinlock.counter || dictionary_inflight(dict)) {
+        fprintf(stderr, "WRITE TRYLOCK: the dictionary is still locked or in use\n");
+        errors++;
+    }
+
+    errors += unittest_check_dictionary("write trylock", dict, 2, 2, 0, 0, 0);
+    dictionary_destroy(dict);
+
+    dict = dictionary_create(DICT_OPTION_SINGLE_THREADED);
+    if(!dictionary_write_trylock(dict)) {
+        fprintf(stderr, "WRITE TRYLOCK: failed on a single threaded dictionary\n");
+        errors++;
+    }
+    else
+        dictionary_write_unlock(dict);
+    dictionary_destroy(dict);
+
+    if(!errors)
+        fprintf(stderr, "Write trylock test OK\n");
+
+    return errors;
+}
+
 size_t dictionary_unittest_views(void) {
     size_t errors = 0;
     struct dictionary_stats stats = {};
@@ -2697,6 +2825,7 @@ int dictionary_unittest(size_t entries, unsigned stress_ms) {
     errors += dictionary_gc_cursor_unittest();
     errors += dictionary_gc_view_orphans_unittest();
     errors += dictionary_gc_view_lookup_unittest();
+    errors += dictionary_write_trylock_unittest();
 
     errors += dictionary_destroy_race_unittest();
     errors += dictionary_nested_destroy_unittest();

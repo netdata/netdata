@@ -19,6 +19,16 @@ inline void dictionary_write_lock(DICTIONARY *dict) {
     ll_recursive_lock(dict, DICTIONARY_LOCK_WRITE);
 }
 
+inline bool dictionary_write_trylock(DICTIONARY *dict) {
+    // when it succeeds, paired with dictionary_write_unlock()
+    dictionary_api_enter(dict);
+    if(ll_recursive_trylock_write(dict))
+        return true;
+
+    dictionary_api_exit(dict);
+    return false;
+}
+
 inline void dictionary_write_unlock(DICTIONARY *dict) {
     ll_recursive_unlock(dict, DICTIONARY_LOCK_WRITE);
     dictionary_api_exit(dict);
