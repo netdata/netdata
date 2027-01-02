@@ -1363,11 +1363,13 @@
   },
   {
     "name": "L8/mcp-list-nodes-limit",
-    "proves": "MCP list_nodes returns no more nodes than cardinality_limit and states how many nodes matched when it omits some"
+    "proves": "MCP list_nodes returns no more nodes than cardinality_limit and states how many nodes matched when it omits some",
+    "fixed_by": "#26019"
   },
   {
     "name": "L8/mcp-nodes-details-limit",
-    "proves": "MCP get_nodes_details returns no more nodes than cardinality_limit and states how many nodes matched when it omits some"
+    "proves": "MCP get_nodes_details returns no more nodes than cardinality_limit and states how many nodes matched when it omits some",
+    "fixed_by": "#26019"
   },
   {
     "name": "W/limit-aliases",
