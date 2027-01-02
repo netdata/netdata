@@ -356,6 +356,30 @@ int mcp_execute_function_access_unittest(void) {
         mcp_free_client(mcpc);
     }
 
+    // ---- CASE 3: a function that does not exist is not reported as a lack of access.
+    {
+        MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+        USER_AUTH anon;
+        memset(&anon, 0, sizeof(anon));
+        anon.access = HTTP_ACCESS_ANONYMOUS_DATA;
+        mcpc->user_auth = &anon;
+
+        struct json_object *params = mcp_ut_params(node, "unittest-mcp-no-such-function");
+        MCP_RETURN_CODE rc = mcp_tool_execute_function_execute(mcpc, params, 0);
+
+        if (rc != MCP_RC_INVALID_PARAMS || mcp_ut_output_contains(mcpc, "not authorized") ||
+            !mcp_ut_output_contains(mcpc, MCP_TOOL_LIST_FUNCTIONS)) {
+            fprintf(stderr, "  FAILED: unknown function: rc %d, error '%s' (expected invalid params that name '%s')\n",
+                    (int)rc, buffer_tostring(mcpc->error), MCP_TOOL_LIST_FUNCTIONS);
+            errors++;
+        }
+        else
+            fprintf(stderr, "  OK: unknown function: %s\n", buffer_tostring(mcpc->error));
+
+        json_object_put(params);
+        mcp_free_client(mcpc);
+    }
+
     errors += mcp_ut_probe_cases(host);
 
     nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_FN, NRPC_SOURCE_DAEMON);
