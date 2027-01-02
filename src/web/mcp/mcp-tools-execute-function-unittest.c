@@ -250,6 +250,25 @@ static int mcp_ut_probe_cases(RRDHOST *host) {
     return errors;
 }
 
+#define MCP_UT_STOPPED_FN "unittest-mcp-stopped"
+
+// Registers a function and stops serving it, as a plugin that exits does.
+static void mcp_ut_stopped_plugin(void *arg) {
+    RRDHOST *host = arg;
+    nrpc_method_register_builtin(&(struct nrpc_builtin_desc) {
+        .owner = rrdhost_nrpc_owner(host),
+        .name = MCP_UT_STOPPED_FN,
+        .help = "unittest function of a stopped plugin",
+        .tags = "top",
+        .timeout_s = 10,
+        .priority = 0,
+        .version = 1,
+        .access = HTTP_ACCESS_ANONYMOUS_DATA,
+        .handler = mcp_ut_protected_cb,
+    });
+    nrpc_serving_finished();
+}
+
 int mcp_execute_function_access_unittest(void) {
     fprintf(stderr, "\n%s() running...\n", __FUNCTION__);
 
@@ -356,29 +375,46 @@ int mcp_execute_function_access_unittest(void) {
         mcp_free_client(mcpc);
     }
 
-    // ---- CASE 3: a function that does not exist is not reported as a lack of access.
-    {
+    // ---- CASE 3: a function that cannot run is not reported as a lack of access:
+    // neither a name that the node does not have, nor a function whose plugin has stopped.
+    ND_THREAD *t = nd_thread_create("mcp-ut-stopped", NETDATA_THREAD_OPTION_DONT_LOG, mcp_ut_stopped_plugin, host);
+    if (t)
+        nd_thread_join(t);
+
+    struct {
+        const char *title;
+        const char *function;
+        MCP_RETURN_CODE rc;
+        const char *says;
+    } cases[] = {
+        { "unknown function", "unittest-mcp-no-such-function", MCP_RC_INVALID_PARAMS, MCP_TOOL_LIST_FUNCTIONS },
+        { "function of a stopped plugin", MCP_UT_STOPPED_FN, MCP_RC_ERROR, "is not available now" },
+    };
+
+    for (size_t i = 0; i < _countof(cases); i++) {
         MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
         USER_AUTH anon;
         memset(&anon, 0, sizeof(anon));
         anon.access = HTTP_ACCESS_ANONYMOUS_DATA;
         mcpc->user_auth = &anon;
 
-        struct json_object *params = mcp_ut_params(node, "unittest-mcp-no-such-function");
+        struct json_object *params = mcp_ut_params(node, cases[i].function);
         MCP_RETURN_CODE rc = mcp_tool_execute_function_execute(mcpc, params, 0);
 
-        if (rc != MCP_RC_INVALID_PARAMS || mcp_ut_output_contains(mcpc, "not authorized") ||
-            !mcp_ut_output_contains(mcpc, MCP_TOOL_LIST_FUNCTIONS)) {
-            fprintf(stderr, "  FAILED: unknown function: rc %d, error '%s' (expected invalid params that name '%s')\n",
-                    (int)rc, buffer_tostring(mcpc->error), MCP_TOOL_LIST_FUNCTIONS);
+        if (rc != cases[i].rc || mcp_ut_output_contains(mcpc, "not authorized") ||
+            !mcp_ut_output_contains(mcpc, cases[i].says)) {
+            fprintf(stderr, "  FAILED: %s: rc %d, error '%s' (expected rc %d and '%s')\n",
+                    cases[i].title, (int)rc, buffer_tostring(mcpc->error), (int)cases[i].rc, cases[i].says);
             errors++;
         }
         else
-            fprintf(stderr, "  OK: unknown function: %s\n", buffer_tostring(mcpc->error));
+            fprintf(stderr, "  OK: %s: %s\n", cases[i].title, buffer_tostring(mcpc->error));
 
         json_object_put(params);
         mcp_free_client(mcpc);
     }
+
+    nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_STOPPED_FN, NRPC_SOURCE_DAEMON);
 
     errors += mcp_ut_probe_cases(host);
 
