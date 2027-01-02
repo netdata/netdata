@@ -931,7 +931,8 @@ void mcp_tool_execute_function_schema(BUFFER *buffer) {
             buffer_json_member_add_string(buffer, "type", "array");
             buffer_json_member_add_object(buffer, "items");
             {
-                buffer_json_member_add_array(buffer, "oneOf");
+                // the alternatives overlap: a column name is also a valid value
+                buffer_json_member_add_array(buffer, "anyOf");
                 {
                     // First item of the condition array - column name
                     buffer_json_add_array_item_object(buffer);
@@ -987,7 +988,7 @@ void mcp_tool_execute_function_schema(BUFFER *buffer) {
                     }
                     buffer_json_object_close(buffer); // third item
                 }
-                buffer_json_array_close(buffer); // oneOf
+                buffer_json_array_close(buffer); // anyOf
             }
             buffer_json_object_close(buffer); // inner items
         }
