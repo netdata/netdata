@@ -157,6 +157,9 @@ set at the end.
 | CASE-023/expression-grammar-and-state | the shared expression parser accepts every documented operator spelling, bare operands, gap aliases and previous\|last, rejects malformed and non-finite expressions, and preserves predecessor and flap state across gaps and bucket flushes | n/a |  |
 | CASE-023/expression-default-zero | an absent, empty or whitespace-only condition means ==0 for every condition grouping, while every operator without an operand applies that operator to numeric zero on the V1, V2 and V3 data APIs | n/a |  |
 | CASE-023/mcp-protocol-lifecycle | the MCP initialize response uses the requested protocol version, reports non-empty server identity and tool capability metadata, returns a valid session, and accepts the initialized notification | n/a |  |
+| CASE-023/mcp-next-steps-accepted | MCP query_metrics accepts every grouping and filter that the reply of get_metrics_details suggests for it | n/a |  |
+| CASE-023/mcp-instructions-example-complete | the query_metrics example in the MCP instructions has every parameter that the tool requires | n/a |  |
+| CASE-023/mcp-schema-names-tools | every tool that an MCP tool schema refers to by name exists | n/a |  |
 | CASE-023/mcp-query-tool-schema | the MCP query_metrics tool schema advertises all four condition groupings, the countif alias and string-valued time_group_options with each grouping and its zero-default behavior documented | n/a |  |
 | CASE-023/mcp-valid-result-schema | valid MCP query_metrics calls return the exact JSON2 labels, point schema, single-row shape and numeric point-field types | n/a |  |
 | CASE-023/mcp-valid-query-units | valid MCP condition queries report their canonical percentage, event or flap units consistently at view and dimension scope | n/a |  |

@@ -699,7 +699,7 @@ static void add_filtering_instructions_to_mcp_result(MCP_CLIENT *mcpc, bool has_
                 "  \"columns\": [\"MESSAGE\", \"PRIORITY\", \"_HOSTNAME\"],\n"
                 "  \"conditions\": [\n"
                 "    [\"PRIORITY\", \"match\", \"1|2|3\"],\n"
-                "    [\"_HOSTNAME\", \"=\", \"server1\"]\n"
+                "    [\"_HOSTNAME\", \"==\", \"server1\"]\n"
                 "  ],\n"
                 "  \"q\": \"*systemd*|*logind*|*dbus*\",\n"
                 "  \"direction\": \"backward\",\n"
@@ -728,7 +728,7 @@ static void add_filtering_instructions_to_mcp_result(MCP_CLIENT *mcpc, bool has_
                 "  \"columns\": [\"CmdLine\", \"CPU\", \"Memory\", \"Status\"],\n"
                 "  \"conditions\": [\n"
                 "    [\"Memory\", \">\", 1.0],\n"
-                "    [\"CmdLine\", \"match\", \"*systemd*|*postgresql*|*docker*\"],\n"
+                "    [\"CmdLine\", \"match\", \"*systemd*|*postgresql*|*docker*\"]\n"
                 "  ],\n"
                 "  \"sort_column\": \"CPU\",\n"
                 "  \"sort_order\": \"desc\",\n"
@@ -834,7 +834,7 @@ void mcp_tool_execute_function_schema(BUFFER *buffer) {
     {
         buffer_json_member_add_string(buffer, "type", "string");
         buffer_json_member_add_string(buffer, "title", "The name of the function to execute.");
-        buffer_json_member_add_string(buffer, "description", "The function name, as available in the node_details tool output");
+        buffer_json_member_add_string(buffer, "description", "The function name, as available in the " MCP_TOOL_LIST_FUNCTIONS " tool output");
     }
     buffer_json_object_close(buffer); // function
     

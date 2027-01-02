@@ -144,8 +144,9 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
 
     // Pagination cursor
     mcp_schema_add_string_param(buffer, "cursor",
-        "Pagination cursor",
-        "Pagination cursor from previous response. Use the 'nextCursor' value from the previous response to get the next page of results.",
+        "Newer transitions only",
+        "Return only the transitions that are newer than this one: the 'global_id' of a transition in a previous response. "
+        "To get older transitions, set 'before' to the time of the oldest one you have.",
         NULL, false);
     
     // Timeout parameter
