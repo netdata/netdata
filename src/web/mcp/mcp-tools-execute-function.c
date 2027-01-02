@@ -2050,7 +2050,7 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     // Parse timeout parameter
     data->request.timeout = (time_t)mcp_params_extract_timeout(params, "timeout", 60, 1, 3600, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     // Parse optional filtering parameters
@@ -2083,7 +2083,7 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     // Extract limit parameter (used for both history and non-history functions)
     data->request.limit = (size_t)mcp_params_extract_size(params, "limit", 0, 0, SIZE_MAX, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     // direction parameter

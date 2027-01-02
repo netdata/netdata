@@ -538,12 +538,12 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     // Other parameters
     size_t points = mcp_params_extract_size(params, "points", 0, 0, SIZE_MAX, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     size_t cardinality_limit = mcp_params_extract_size(params, "cardinality_limit", MCP_DATA_CARDINALITY_LIMIT, 1, 1000, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
 
     // Check if points is more than 1000
@@ -551,7 +551,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
         buffer_sprintf(mcpc->error,
                        "Too few data points requested: %zu. The minimum allowed is 1 point.",
                        points);
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
 
     // Check if points is more than 1000
@@ -560,12 +560,12 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
             "Too many data points requested: %zu. The maximum allowed is 1000 points. Please reduce the 'points' parameter value to 1000 or less.\n"
             "This limit helps reduce response size and save context space when used with AI assistants.",
             points);
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     long timeout = mcp_params_extract_timeout(params, "timeout", 0, 0, 3600, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     const char *options_str = mcp_params_extract_string(params, "options", NULL);
@@ -578,7 +578,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     // Tier selection (give an invalid default to now the caller added a tier to the query)
     size_t tier = mcp_params_extract_size(params, "tier", nd_profile.storage_tiers + 1, 0, SIZE_MAX, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     tier = web_api_query_tier(tier, &options);
     

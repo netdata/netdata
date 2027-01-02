@@ -469,7 +469,7 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
         size_t default_cardinality = config->defaults.cardinality_limit ?: MCP_METADATA_CARDINALITY_LIMIT;
         cardinality_limit = mcp_params_extract_size(params, "cardinality_limit", default_cardinality, 1, 500, mcpc->error);
         if (buffer_strlen(mcpc->error) > 0) {
-            return MCP_RC_BAD_REQUEST;
+            return MCP_RC_INVALID_PARAMS;
         }
     }
     
