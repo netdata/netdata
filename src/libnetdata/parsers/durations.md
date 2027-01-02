@@ -40,7 +40,7 @@ Netdata allows users to express durations in both simple and complex formats.
     - `7 days` or `7days` (equivalent to `7d`)
     - `2 hours` or `2hours` (equivalent to `2h`)
     - `30 seconds` or `30seconds` (equivalent to `30s`)
-    - All unit names are case-insensitive: `7 DAYS`, `7 Days`, `7 days` are all valid
+    - Unit names are case-insensitive: `7 DAYS`, `7 Days`, `7 days` are all valid. The exception is `M` and `m`: an exact spelling is matched first, so `M` is months and `m` is minutes
 
 - **Complex Formats**: A duration can also be composed of multiple units added together. For example:
     - `1y2mo3w4d` represents 1 year, 2 months, 3 weeks, and 4 days.
