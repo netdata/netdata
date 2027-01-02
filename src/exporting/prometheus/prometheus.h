@@ -35,5 +35,6 @@ char *prometheus_units_copy(char *d, const char *s, size_t usable, int showoldun
 void format_host_labels_prometheus(struct instance *instance, RRDHOST *host);
 
 void prometheus_clean_server_root();
+int prometheus_server_list_unittest(void);
 
 #endif //NETDATA_EXPORTING_PROMETHEUS_H
