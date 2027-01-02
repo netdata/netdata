@@ -88,15 +88,21 @@ static MCP_RETURN_CODE execute_weights_request(
     }
     
     // Get cardinality limit
-    struct json_object *obj;
-    size_t cardinality_limit = MCP_WEIGHTS_CARDINALITY_LIMIT;
-    if (json_object_object_get_ex(params, "cardinality_limit", &obj) && json_object_is_type(obj, json_type_int))
-        cardinality_limit = json_object_get_int(obj);
-    
+    size_t cardinality_limit = mcp_params_extract_size(
+        params,
+        "cardinality_limit",
+        MCP_WEIGHTS_CARDINALITY_LIMIT,
+        1, // a limit below the advertised minimum is raised to it
+        MAX(MCP_WEIGHTS_CARDINALITY_LIMIT, MCP_WEIGHTS_CARDINALITY_LIMIT_MAX),
+        mcpc->error);
+    if (buffer_strlen(mcpc->error) > 0) {
+        return MCP_RC_INVALID_PARAMS;
+    }
+
     // Extract timeout parameter
     int timeout = mcp_params_extract_timeout(params, "timeout", MCP_DEFAULT_TIMEOUT_WEIGHTS, 1, 3600, mcpc->error);
     if (buffer_strlen(mcpc->error) > 0) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
         
     // Set time_group parameter based on the method

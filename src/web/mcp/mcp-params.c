@@ -357,6 +357,27 @@ const char *mcp_params_extract_string(
     return default_value;
 }
 
+// Read a JSON value as a whole number. Any other value writes an error, but an empty string asks for the default.
+static bool mcp_params_parse_integer(struct json_object *obj, const char *param_name, int64_t *value, BUFFER *error) {
+    if (json_object_is_type(obj, json_type_int)) {
+        *value = json_object_get_int64(obj);
+        return true;
+    }
+
+    // Some clients send a whole number as 10.0
+    if (json_object_is_type(obj, json_type_double) &&
+        parser_round_number_to_int64(json_object_get_double(obj), value) &&
+        (double)*value == json_object_get_double(obj))
+        return true;
+
+    if (error && !(json_object_is_type(obj, json_type_string) && !json_object_get_string_len(obj))) {
+        buffer_flush(error);
+        buffer_sprintf(error, "%s must be a whole number", param_name);
+    }
+
+    return false;
+}
+
 // Extract numeric size parameter with bounds checking
 size_t mcp_params_extract_size(
     struct json_object *params,
@@ -369,8 +390,8 @@ size_t mcp_params_extract_size(
     struct json_object *obj = NULL;
     
     if (json_object_object_get_ex(params, param_name, &obj) && obj) {
-        if (json_object_is_type(obj, json_type_int)) {
-            int64_t value = json_object_get_int64(obj);
+        int64_t value;
+        if (mcp_params_parse_integer(obj, param_name, &value, error)) {
             if (value < 0) {
                 if (error) {
                     buffer_flush(error);
@@ -413,8 +434,8 @@ int mcp_params_extract_timeout(
     struct json_object *obj = NULL;
     
     if (json_object_object_get_ex(params, param_name, &obj) && obj) {
-        if (json_object_is_type(obj, json_type_int)) {
-            int value = json_object_get_int(obj);
+        int64_t value;
+        if (mcp_params_parse_integer(obj, param_name, &value, error)) {
             if (value < min_seconds || (max_seconds > 0 && value > max_seconds)) {
                 if (error) {
                     buffer_flush(error);
@@ -430,7 +451,7 @@ int mcp_params_extract_timeout(
                 }
                 return default_seconds;
             }
-            return value;
+            return (int)value;
         }
     }
     
