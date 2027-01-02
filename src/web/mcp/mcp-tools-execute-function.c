@@ -1704,17 +1704,10 @@ static usec_t calculate_next_cursor_from_input(MCP_FUNCTION_DATA *data) {
     // Determine direction - the schema advertises backward as the default
     bool is_backward = (!data->request.direction || strcmp(data->request.direction, "backward") == 0);
     
-    // Calculate nextCursor based on direction:
-    // - Forward: use max timestamp + 1
-    // - Backward: use min timestamp - 1
-    usec_t next_cursor;
-    if (is_backward) {
-        next_cursor = (min_timestamp > 0) ? min_timestamp - 1 : 0;
-    } else {
-        next_cursor = (max_timestamp < UINT64_MAX) ? max_timestamp + 1 : 0;
-    }
-
-    return next_cursor;
+    // The log functions return only the rows that are older (backward) or newer (forward) than their anchor,
+    // and they keep rows with the same timestamp 1 microsecond apart. So the anchor of the next page is the
+    // last row of this page itself. Any offset skips a row when such rows are split between two pages.
+    return is_backward ? min_timestamp : max_timestamp;
 }
 
 // Build POST payload for v3+ functions

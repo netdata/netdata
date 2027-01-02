@@ -426,13 +426,15 @@ static int mcp_ut_payload_cb(BUFFER *wb, const char *function,
 
 // ----------------------------------------------------------------------------
 // The nextCursor of a page of a Function with history leads to the page that
-// follows it, in the direction of the request. MCP_UT_PAGES_FN has a row for
-// every second from 1 to 6, and returns the newest ones first unless it is
-// asked for "forward", as systemd-journal does.
+// follows it, in the direction of the request. MCP_UT_PAGES_FN behaves as the
+// log functions do: it returns the newest rows first unless it is asked for
+// "forward", and only the rows before (or after) the anchor, without the row at
+// the anchor itself. Its six rows are 1 microsecond apart, so that a cursor
+// with an offset skips one.
 
 #define MCP_UT_PAGES_FN "unittest-mcp-pages"
 
-static char mcp_ut_pages_seen[64]; // the seconds of the last page
+static char mcp_ut_pages_seen[64]; // the rows of the last page
 
 static int mcp_ut_pages_cb(BUFFER *wb, const char *function,
                            BUFFER *payload, const char *source __maybe_unused) {
@@ -475,9 +477,10 @@ static int mcp_ut_pages_cb(BUFFER *wb, const char *function,
 
     buffer_json_member_add_array(wb, "data");
     mcp_ut_pages_seen[0] = '\0';
+    size_t len = 0;
     for (usec_t i = 1, rows = 0; i <= 6 && rows < 2; i++) {
-        usec_t second = forward ? i : 7 - i, t = second * USEC_PER_SEC;
-        if (anchor && (forward ? t < anchor : t > anchor))
+        usec_t row = forward ? i : 7 - i, t = USEC_PER_SEC + row;
+        if (anchor && (forward ? t <= anchor : t >= anchor))
             continue;
 
         buffer_json_add_array_item_array(wb);
@@ -485,8 +488,7 @@ static int mcp_ut_pages_cb(BUFFER *wb, const char *function,
         buffer_json_array_close(wb);
         rows++;
 
-        size_t len = strlen(mcp_ut_pages_seen);
-        snprintfz(&mcp_ut_pages_seen[len], sizeof(mcp_ut_pages_seen) - len, "%s%d", len ? "," : "", (int)second);
+        len += snprintfz(&mcp_ut_pages_seen[len], sizeof(mcp_ut_pages_seen) - len, "%s%d", len ? "," : "", (int)row);
     }
     buffer_json_array_close(wb);
     buffer_json_finalize(wb);
