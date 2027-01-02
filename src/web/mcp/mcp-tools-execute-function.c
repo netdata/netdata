@@ -929,66 +929,50 @@ void mcp_tool_execute_function_schema(BUFFER *buffer) {
         buffer_json_member_add_object(buffer, "items");
         {
             buffer_json_member_add_string(buffer, "type", "array");
+            buffer_json_member_add_uint64(buffer, "minItems", 3);
+            buffer_json_member_add_uint64(buffer, "maxItems", 3);
+
+            // 'items' describes what comes after 'prefixItems', so the value
+            // validators older than JSON Schema 2020-12 ignore 'prefixItems' and use 'items' for all three
+            buffer_json_member_add_array(buffer, "prefixItems");
+            {
+                // First item of the condition array - column name
+                buffer_json_add_array_item_object(buffer);
+                {
+                    buffer_json_member_add_string(buffer, "type", "string");
+                }
+                buffer_json_object_close(buffer);
+
+                // Second item - operator
+                buffer_json_add_array_item_object(buffer);
+                {
+                    buffer_json_member_add_string(buffer, "type", "string");
+                    buffer_json_member_add_array(buffer, "enum");
+                    {
+                        buffer_json_add_array_item_string(buffer, "==");
+                        buffer_json_add_array_item_string(buffer, "!=");
+                        buffer_json_add_array_item_string(buffer, "<>");
+                        buffer_json_add_array_item_string(buffer, "<");
+                        buffer_json_add_array_item_string(buffer, "<=");
+                        buffer_json_add_array_item_string(buffer, ">");
+                        buffer_json_add_array_item_string(buffer, ">=");
+                        buffer_json_add_array_item_string(buffer, "match");
+                        buffer_json_add_array_item_string(buffer, "not match");
+                    }
+                    buffer_json_array_close(buffer);
+                }
+                buffer_json_object_close(buffer);
+            }
+            buffer_json_array_close(buffer); // prefixItems
+
+            // Third item - value (can be string, number, or boolean)
             buffer_json_member_add_object(buffer, "items");
             {
-                // the alternatives overlap: a column name is also a valid value
-                buffer_json_member_add_array(buffer, "anyOf");
-                {
-                    // First item of the condition array - column name
-                    buffer_json_add_array_item_object(buffer);
-                    {
-                        buffer_json_member_add_string(buffer, "type", "string");
-                    }
-                    buffer_json_object_close(buffer);
-
-                    // Second item - operator
-                    buffer_json_add_array_item_object(buffer);
-                    {
-                        buffer_json_member_add_string(buffer, "type", "string");
-                        buffer_json_member_add_array(buffer, "enum");
-                        {
-                            buffer_json_add_array_item_string(buffer, "==");
-                            buffer_json_add_array_item_string(buffer, "!=");
-                            buffer_json_add_array_item_string(buffer, "<>");
-                            buffer_json_add_array_item_string(buffer, "<");
-                            buffer_json_add_array_item_string(buffer, "<=");
-                            buffer_json_add_array_item_string(buffer, ">");
-                            buffer_json_add_array_item_string(buffer, ">=");
-                            buffer_json_add_array_item_string(buffer, "match");
-                            buffer_json_add_array_item_string(buffer, "not match");
-                        }
-                        buffer_json_array_close(buffer);
-                    }
-                    buffer_json_object_close(buffer);
-
-                    // Third item - value (can be string, number, or boolean)
-                    buffer_json_add_array_item_object(buffer);
-                    {
-                        buffer_json_member_add_array(buffer, "oneOf");
-                        {
-                            buffer_json_add_array_item_object(buffer);
-                            {
-                                buffer_json_member_add_string(buffer, "type", "string");
-                            }
-                            buffer_json_object_close(buffer);
-
-                            buffer_json_add_array_item_object(buffer);
-                            {
-                                buffer_json_member_add_string(buffer, "type", "number");
-                            }
-                            buffer_json_object_close(buffer);
-
-                            buffer_json_add_array_item_object(buffer);
-                            {
-                                buffer_json_member_add_string(buffer, "type", "boolean");
-                            }
-                            buffer_json_object_close(buffer);
-                        }
-                        buffer_json_array_close(buffer);
-                    }
-                    buffer_json_object_close(buffer); // third item
-                }
-                buffer_json_array_close(buffer); // anyOf
+                buffer_json_member_add_array(buffer, "type");
+                buffer_json_add_array_item_string(buffer, "string");
+                buffer_json_add_array_item_string(buffer, "number");
+                buffer_json_add_array_item_string(buffer, "boolean");
+                buffer_json_array_close(buffer);
             }
             buffer_json_object_close(buffer); // inner items
         }

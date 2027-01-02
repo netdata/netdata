@@ -166,8 +166,16 @@ set at the end.
 | CASE-023/mcp-valid-query-anomaly-rates | valid MCP condition queries preserve the exact anomaly rate of their selected source dimension independently of the grouped value | n/a |  |
 | CASE-023/mcp-valid-query-annotations | valid MCP condition queries preserve the exact RESET point-annotation bitmap independently of the grouped value | n/a |  |
 | CASE-023/mcp-invalid-options | non-string, malformed, non-finite or NUL-bearing MCP condition expressions return structured -32602 INVALID_PARAMS errors | n/a |  |
-| CASE-023/mcp-conditions-schema | the JSON Schema that MCP execute_function advertises for conditions accepts an array of [column, operator, value] with a string, number or boolean value | n/a | #26024 |
-| CASE-023/mcp-conditions-schema-invalid | the JSON Schema that MCP execute_function advertises for conditions refuses a string, a condition outside an array, and an array as a value | n/a |  |
+| CASE-023/mcp-conditions-schema-string-value | the JSON Schema that MCP execute_function advertises for conditions accepts a condition of a column, an operator and a string, for a client that knows prefixItems and for one that does not | n/a | #26024 |
+| CASE-023/mcp-conditions-schema-number-value | the JSON Schema that MCP execute_function advertises for conditions accepts a condition of a column, an operator and a number, for a client that knows prefixItems and for one that does not | n/a | #26024 |
+| CASE-023/mcp-conditions-schema-boolean-value | the JSON Schema that MCP execute_function advertises for conditions accepts a condition of a column, an operator and a boolean, for a client that knows prefixItems and for one that does not | n/a | #26024 |
+| CASE-023/mcp-conditions-schema-not-an-array | the JSON Schema that MCP execute_function advertises for conditions refuses a string in place of the array of conditions | n/a |  |
+| CASE-023/mcp-conditions-schema-bare-condition | the JSON Schema that MCP execute_function advertises for conditions refuses a condition that is not inside an array | n/a |  |
+| CASE-023/mcp-conditions-schema-length | the JSON Schema that MCP execute_function advertises for conditions refuses a condition that does not have three items | n/a | #26024 |
+| CASE-023/mcp-conditions-schema-column-type | the JSON Schema that MCP execute_function advertises for conditions refuses a column that is not a string | n/a |  |
+| CASE-023/mcp-conditions-schema-operator | the JSON Schema that MCP execute_function advertises for conditions refuses an operator that is not a string from the list | n/a |  |
+| CASE-023/mcp-conditions-schema-value-type | the JSON Schema that MCP execute_function advertises for conditions refuses an array or an object as the value | n/a |  |
+| CASE-023/mcp-conditions-schema-null-value | the JSON Schema that MCP execute_function advertises for conditions refuses null as the value | n/a |  |
 | CASE-023/mcp-invalid-numeric-options | NUL-bearing numeric time_group_options for percentile, trimmed-mean and trimmed-median return structured -32602 INVALID_PARAMS errors | n/a |  |
 | CASE-023/mcp-invalid-time-group | invalid MCP time_group values return structured -32602 INVALID_PARAMS errors naming the parameter and listing exactly the advertised names without echoing a non-empty rejected string | n/a |  |
 | CASE-023/mcp-time-group-null-missing | a present JSON null time_group returns the established -32600 missing-parameter error | n/a |  |
