@@ -782,7 +782,7 @@
   },
   {
     "name": "CASE-023/mcp-group-by-list",
-    "proves": "MCP query_metrics groups by all names of group_by, given as items of the array or separated by spaces in one item",
+    "proves": "MCP query_metrics groups by several names of group_by, given as items of the array or separated by spaces in one item",
     "fixed_by": "#26020"
   },
   {
@@ -797,7 +797,7 @@
   },
   {
     "name": "CASE-023/mcp-query-options-list",
-    "proves": "MCP query_metrics passes all names of options to the query, separated by spaces, commas or pipes as on the API",
+    "proves": "MCP query_metrics passes several names of options to the query, separated by spaces, commas or pipes as on the API",
     "fixed_by": "#26020"
   },
   {
@@ -817,7 +817,7 @@
   },
   {
     "name": "CASE-023/mcp-alert-status-case",
-    "proves": "MCP list_alert_transitions ignores the case of every advertised status",
+    "proves": "MCP list_alert_transitions accepts every advertised status in any case",
     "fixed_by": "#26020"
   },
   {

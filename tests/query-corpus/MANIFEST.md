@@ -175,14 +175,14 @@ set at the end.
 | CASE-023/mcp-aggregation-accepted-names | MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names | n/a |  |
 | CASE-023/mcp-group-by-invalid | MCP query_metrics refuses a group_by that has a name it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a | #26020 |
 | CASE-023/mcp-group-by-accepted | MCP query_metrics groups by every advertised name of group_by, and by context, which its parser knows and the schema does not advertise | n/a | #26020 |
-| CASE-023/mcp-group-by-list | MCP query_metrics groups by all names of group_by, given as items of the array or separated by spaces in one item | n/a | #26020 |
+| CASE-023/mcp-group-by-list | MCP query_metrics groups by several names of group_by, given as items of the array or separated by spaces in one item | n/a | #26020 |
 | CASE-023/mcp-query-options-invalid | MCP query_metrics refuses options that are not a string of known names with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a | #26020 |
 | CASE-023/mcp-query-options-accepted | MCP query_metrics passes every advertised name of options to the query, and unaligned, which its parser knows and the schema does not advertise | n/a | #26020 |
-| CASE-023/mcp-query-options-list | MCP query_metrics passes all names of options to the query, separated by spaces, commas or pipes as on the API | n/a | #26020 |
+| CASE-023/mcp-query-options-list | MCP query_metrics passes several names of options to the query, separated by spaces, commas or pipes as on the API | n/a | #26020 |
 | CASE-023/mcp-query-options-default | MCP query_metrics returns the values in the units of the metric when options is null, empty or blank | n/a | #26020 |
 | CASE-023/mcp-alert-status-invalid | MCP list_alert_transitions refuses a status it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names | n/a | #26020 |
 | CASE-023/mcp-alert-status-accepted | MCP list_alert_transitions accepts every advertised status, alone and together | n/a | #26020 |
-| CASE-023/mcp-alert-status-case | MCP list_alert_transitions ignores the case of every advertised status | n/a | #26020 |
+| CASE-023/mcp-alert-status-case | MCP list_alert_transitions accepts every advertised status in any case | n/a | #26020 |
 | CASE-023/mcp-invalid-time | MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error, instead of using its leading digits, the sum of its numbers or the default | n/a | #26011 |
 | CASE-023/mcp-invalid-time-parameter | the error for an invalid MCP time names the parameter that holds it | n/a | #26011 |
 | CASE-023/mcp-invalid-time-forms | the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now | n/a | #26011 |
