@@ -237,5 +237,6 @@ void unregister_node(const char *machine_guid);
 void aclk_queue_node_info(RRDHOST *host, bool immediate);
 void aclk_arm_node_manifest(RRDHOST *host);
 void aclk_arm_node_manifest_all_hosts(void);
+int aclk_node_id_unittest(void);
 
 #endif //NETDATA_SQLITE_ACLK_H

@@ -149,6 +149,8 @@ struct websocket_server_client {
 
     // Connection closing state
     bool flush_and_remove_client;       // Flag to indicate we're just flushing buffer before close
+    bool remove_requested;              // Set once, when the thread is asked to remove this client; never cleared
+    struct websocket_server_client *remove_next; // Linked list of the clients the thread has to remove
 
     // Protocol handler callbacks
     void (*on_connect)(struct websocket_server_client *wsc);                                            // Called when a client is successfully connected
@@ -177,6 +179,7 @@ typedef struct websocket_thread {
     size_t clients_current;                   // Current number of clients in the thread
     SPINLOCK clients_spinlock;                // Spinlock for client operations
     struct websocket_server_client *clients;  // Head of the clients double-linked list
+    struct websocket_server_client *clients_to_remove; // Clients to be removed; used only by the thread itself
 
     nd_poll_t *ndpl;             // Poll instance
 
@@ -200,8 +203,7 @@ DEFINE_JUDYL_TYPED(WS_CLIENTS, struct websocket_server_client *);
 // WebSocket thread commands
 #define WEBSOCKET_THREAD_CMD_EXIT            1
 #define WEBSOCKET_THREAD_CMD_ADD_CLIENT      2
-#define WEBSOCKET_THREAD_CMD_REMOVE_CLIENT   3
-#define WEBSOCKET_THREAD_CMD_BROADCAST       4
+#define WEBSOCKET_THREAD_CMD_BROADCAST       3
 
 // Buffer size definitions for WebSocket operations
 #define WEBSOCKET_RECEIVE_BUFFER_SIZE 4096  // Size used for network read operations
@@ -223,6 +225,7 @@ WS_CLIENT *websocket_client_create(void);
 void websocket_threads_init(void);
 void websocket_threads_join(void);
 bool websocket_thread_send_command(WEBSOCKET_THREAD *wth, uint8_t cmd, uint32_t id);
+void websocket_thread_request_client_removal(WS_CLIENT *wsc);
 bool websocket_thread_send_broadcast(WEBSOCKET_THREAD *wth, WEBSOCKET_OPCODE opcode, const char *message);
 void websocket_thread(void *ptr);
 void websocket_thread_enqueue_client(WEBSOCKET_THREAD *wth, struct websocket_server_client *wsc);

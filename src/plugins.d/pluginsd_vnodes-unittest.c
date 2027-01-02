@@ -3,6 +3,7 @@
 #include "pluginsd_internals.h"
 #include "health/health_internals.h"
 #include "streaming/stream-receiver-internals.h"
+#include "streaming/stream-sender-internals.h"
 
 void run_maintenace(void);
 void svc_rrdhost_obsolete_all_charts(RRDHOST *host);
@@ -474,6 +475,144 @@ cleanup:
     return result;
 }
 
+static ssize_t vnode_test_send_to_plugin(const char *txt, void *data __maybe_unused, STREAM_TRAFFIC_TYPE type __maybe_unused) {
+    return (ssize_t)strlen(txt);
+}
+
+// the parent calls the function of the vnode, through the sender of the vnode
+static void vnode_test_parent_call(struct sender_state *s, const char *transaction) {
+    char line[256];
+    snprintfz(line, sizeof(line), PLUGINSD_CALL_FUNCTION " %s 60 \"vnode-fn\" \"" HTTP_ACCESS_FORMAT "\" \"unittest\"\n",
+              transaction, (HTTP_ACCESS_FORMAT_CAST)HTTP_ACCESS_ALL);
+    strncpyz(s->thread.rbuf.b, line, s->thread.rbuf.size - 1);
+    s->thread.rbuf.read_len = (ssize_t)strlen(line);
+    stream_sender_execute_commands(s);
+}
+
+static bool vnode_test_queued_upstream(struct sender_state *s, const char *txt) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    char *chunk = NULL;
+    stream_sender_lock(s);
+    size_t len = stream_circular_buffer_get_unsafe(s->scb, &chunk);
+    if(len)
+        buffer_fast_strcat(wb, chunk, len); // the queued data are not NUL-terminated
+    stream_sender_unlock(s);
+    return strstr(buffer_tostring(wb), txt) != NULL;
+}
+
+// The parser that owns the pending function calls of a vnode outlives the vnode: a call of the parent
+// can report progress and complete after the vnode, and its sender, have been removed.
+static int vnode_test_function_outlives_host(void) {
+    const char *guid = "a11ce000-0000-4000-8000-000000000009";
+    const char *live_tx = "a11ce0000000400080000000000000a1";
+    const char *late_tx = "a11ce0000000400080000000000000a2";
+    const char *swept_tx = "a11ce0000000400080000000000000a3";
+    struct parser_user_object user = { .host = localhost, .enabled = 1 };
+    PARSER *parser = parser_init(&user, -1, -1, PARSER_INPUT_SPLIT, NULL);
+    parser->send_to_plugin_cb = vnode_test_send_to_plugin;
+    pluginsd_keywords_init(parser, PARSER_INIT_PLUGINSD);
+    nrpc_inflight_calls_create();
+    char *rbuf = NULL;
+    usec_t stop_ut;
+    int result = 1;
+    char command[256];
+
+    snprintfz(command, sizeof(command), "HOST_DEFINE %s vnode-function-test", guid);
+    if(!vnode_test_command(parser, command) ||
+       !vnode_test_command(parser, "HOST_LABEL _node_stale_after_seconds 1") ||
+       !vnode_test_command(parser, "HOST_DEFINE_END"))
+        goto cleanup;
+
+    snprintfz(command, sizeof(command), "FUNCTION GLOBAL \"vnode-fn\" 60 \"help\" \"top\" " HTTP_ACCESS_FORMAT " 100",
+              (HTTP_ACCESS_FORMAT_CAST)HTTP_ACCESS_ANONYMOUS_DATA);
+    if(!vnode_test_command(parser, command))
+        goto cleanup;
+
+    // a connected sender without a stream thread: thread.msg.meta stays NULL, so no opcode is dispatched
+    RRDHOST *host = rrdhost_find_by_guid(guid);
+    STRING *parents = string_strdupz("127.0.0.1:1"), *key = string_strdupz(guid), *charts = string_strdupz("*");
+    stream_sender_structures_init(host, true, parents, key, charts);
+    string_freez(parents);
+    string_freez(key);
+    string_freez(charts);
+    struct sender_state *s = host->sender;
+    if(!s)
+        goto cleanup;
+    s->capabilities |= STREAM_CAP_PROGRESS;
+    s->thread.msg.session = 1;
+    s->thread.rbuf.size = PLUGINSD_LINE_MAX + 1;
+    s->thread.rbuf.b = rbuf = callocz(1, s->thread.rbuf.size);
+    rrdhost_flag_set(host, RRDHOST_FLAG_STREAM_SENDER_READY_4_METRICS);
+
+    vnode_test_parent_call(s, live_tx);
+    vnode_test_parent_call(s, late_tx);
+    vnode_test_parent_call(s, swept_tx);
+    if(!nrpc_call_deadline(live_tx, &stop_ut) || !nrpc_call_deadline(late_tx, &stop_ut) ||
+       !nrpc_call_deadline(swept_tx, &stop_ut)) {
+        netdata_log_error("VNODE unittest: the calls of the parent are not pending");
+        goto cleanup;
+    }
+
+    // while the vnode is there, the parent gets the progress and the result
+    snprintfz(command, sizeof(command), "FUNCTION_PROGRESS %s 1 2", live_tx);
+    if(!vnode_test_command(parser, command))
+        goto cleanup;
+    snprintfz(command, sizeof(command), PLUGINSD_KEYWORD_FUNCTION_PROGRESS " '%s' 1 2", live_tx);
+    if(!vnode_test_queued_upstream(s, command)) {
+        netdata_log_error("VNODE unittest: the progress of a live vnode was not sent to the parent");
+        goto cleanup;
+    }
+    snprintfz(command, sizeof(command), "FUNCTION_RESULT_BEGIN %s 200 text/plain 0", live_tx);
+    if(!vnode_test_command(parser, command) || !vnode_test_command(parser, "live-result") ||
+       !vnode_test_command(parser, "FUNCTION_RESULT_END"))
+        goto cleanup;
+    if(!vnode_test_queued_upstream(s, "live-result")) {
+        netdata_log_error("VNODE unittest: the result of a live vnode was not sent to the parent");
+        goto cleanup;
+    }
+
+    // the vnode expires and it is removed, as remove-stale-node does
+    usec_t deadline = now_monotonic_usec() + 3 * USEC_PER_SEC;
+    while(!vnode_test_offline(host) && now_monotonic_usec() < deadline) {
+        if(!vnode_test_command(parser, "HOST localhost"))
+            goto cleanup;
+        sleep_usec(50 * USEC_PER_MS);
+    }
+    if(!vnode_test_offline(host) || !rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock)) {
+        netdata_log_error("VNODE unittest: the vnode with pending calls cannot be removed");
+        goto cleanup;
+    }
+    rrdhost_free___consume_metadata_lifetime_writelock(host);
+
+    // the plugin replies late to one call, and exits without replying to the other
+    snprintfz(command, sizeof(command), "FUNCTION_PROGRESS %s 1 2", late_tx);
+    if(!vnode_test_command(parser, command))
+        goto cleanup;
+    snprintfz(command, sizeof(command), "FUNCTION_RESULT_BEGIN %s 200 text/plain 0", late_tx);
+    if(!vnode_test_command(parser, command) || !vnode_test_command(parser, "late-result") ||
+       !vnode_test_command(parser, "FUNCTION_RESULT_END"))
+        goto cleanup;
+    if(nrpc_call_deadline(late_tx, &stop_ut) || !nrpc_call_deadline(swept_tx, &stop_ut)) {
+        netdata_log_error("VNODE unittest: the late reply did not complete exactly its own call");
+        goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    pluginsd_process_cleanup(parser);
+    if(!result && nrpc_call_deadline(swept_tx, &stop_ut)) {
+        netdata_log_error("VNODE unittest: the exit of the plugin left a call pending");
+        result = 1;
+    }
+    rrd_wrlock();
+    host = rrdhost_find_by_guid(guid);
+    if(host)
+        rrdhost_free___while_having_rrd_wrlock(host);
+    rrd_wrunlock();
+    freez(rbuf);
+    return result;
+}
+
 int pluginsd_vnodes_unittest(void) {
     int errors = vnode_test_timeouts();
     errors += vnode_test_shorter_deadline(false);
@@ -490,6 +629,7 @@ int pluginsd_vnodes_unittest(void) {
     }
     errors += vnode_test_chart_released_after_archive(true);
     errors += vnode_test_chart_released_after_archive(false);
+    errors += vnode_test_function_outlives_host();
     if(!errors)
         fprintf(stderr, "VNODE PARSER TESTS PASSED\n");
     return errors;

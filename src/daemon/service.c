@@ -20,6 +20,11 @@ static bool svc_rrddim_obsolete_to_archive(RRDDIM *rd, bool chart_obsolete) {
     else
         return false;
 
+    // The caller counted the references before destroy_lock was taken, so a collector may have acquired the dimension
+    // since. Its reference defers the free, and with it the release of destroy_lock: tell it to give up instead of
+    // waiting. Set before finalizing, so that it does not wait for that either.
+    rrddim_flag_set(rd, RRDDIM_FLAG_DELETE_COMMITTED);
+
     worker_is_busy(UV_EVENT_ARCHIVE_DIMENSION);
 
     if (rd->rrd_memory_mode == RRD_DB_MODE_DBENGINE) {

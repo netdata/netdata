@@ -22,22 +22,6 @@ macro(_nd_windows_config)
   SET(CMAKE_RC_COMPILE_OBJECT "<CMAKE_RC_COMPILER> <FLAGS> -O coff <DEFINES> -i <SOURCE> -o <OBJECT>")
   add_definitions(-D_GNU_SOURCE)
 
-  if($ENV{CLION_IDE})
-    set(RUN_UNDER_CLION True)
-
-    # clion needs these to find the includes
-    if("${CMAKE_SYSTEM_NAME}" STREQUAL "MSYS" OR "${CMAKE_SYSTEM_NAME}" STREQUAL "Windows")
-      if("$ENV{MSYSTEM}" STREQUAL "MSYS")
-        include_directories(c:/msys64/usr/include)
-        include_directories(c:/msys64/usr/include/w32api)
-      elseif("$ENV{MSYSTEM}" STREQUAL "MINGW64")
-        include_directories(c:/msys64/mingw64/include)
-      elseif("$ENV{MSYSTEM}" STREQUAL "UCRT64")
-        include_directories(c:/msys64/ucrt64/include)
-      endif()
-    endif()
-  endif()
-
   message(STATUS " Compiling for Windows (${CMAKE_SYSTEM_NAME}, MSYSTEM=$ENV{MSYSTEM})... ")
 endmacro()
 

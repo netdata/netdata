@@ -8,7 +8,7 @@
 #   dcgm-exporter -f /path/to/dcgm-exporter-netdata.csv -c 30000
 #
 # This profile contains 621 fields from its original DCGM source dataset.
-# Exactly 121 fields are enabled by default below (127 max per field group).
+# Exactly 119 fields are enabled by default below (127 max per field group).
 # To enable a different field, uncomment one line and comment another enabled line.
 #
 # IMPORTANT: Fields with DCGM_FT_BINARY type (structs/blobs) MUST remain disabled.
@@ -20,6 +20,10 @@
 # VGPU_PER_PROCESS_UTILIZATION, VGPU_UTILIZATIONS, GPU_TOPOLOGY_AFFINITY,
 # GPU_TOPOLOGY_NVLINK, GPU_TOPOLOGY_PCI, SYNC_BOOST
 # Power-profile masks/blobs must also remain disabled.
+#
+# dcgm-exporter 4.10.0 and newer exits at startup when any of these fields is enabled (not exhaustive):
+# CLOCKS_EVENT_REASONS, MIG_MAX_SLICES, MIG_MODE, CC_MODE, GPM_SUPPORT, FABRIC_HEALTH_MASK,
+# CPU_AFFINITY_*
 #
 # Format:
 # DCGM FIELD, Prometheus metric type, help message
@@ -74,7 +78,10 @@ DCGM_FI_DEV_BRAND, label, Brand
 # DCGM_FI_DEV_CC_MODE, gauge, Cc mode
 # Legacy name in older stacks: DCGM_FI_DEV_CLOCK_THROTTLE_REASONS.
 # context=dcgm.gpu.throttle.reasons family=gpu throttle dimension=decoded_states
-DCGM_FI_DEV_CLOCKS_EVENT_REASONS, gauge, Clocks event reasons
+# DCGM_FI_DEV_CLOCKS_EVENT_REASONS, gauge, Clocks event reasons
+# Replaces DCGM_FI_DEV_CLOCKS_EVENT_REASONS, which dcgm-exporter 4.10.0 rejects.
+# context=dcgm.gpu.throttle.event_samples family=gpu throttle dimension=value_clock_event=*
+DCGM_EXP_CLOCK_EVENTS_COUNT, gauge, Clock events observed during the configured time window
 # context=dcgm.gpu.throttle.duration family=gpu throttle dimension=hw_power_brake_slowdown
 DCGM_FI_DEV_CLOCKS_EVENT_REASON_HW_POWER_BRAKE_SLOWDOWN_NS, counter, Clocks event reason hw power brake slowdown ns
 # context=dcgm.gpu.throttle.duration family=gpu throttle dimension=hw_therm_slowdown
@@ -352,9 +359,9 @@ DCGM_FI_DEV_MEM_MAX_OP_TEMP, gauge, Mem max op temp
 # numeric=dcgm.gpu.raw.dcgm_fi_dev_mig_gi_info (raw; physical unit not established)
 # DCGM_FI_DEV_MIG_GI_INFO, gauge, Mig gi info
 # context=dcgm.gpu.capability.mig_slices family=gpu capability dimension=maximum
-DCGM_FI_DEV_MIG_MAX_SLICES, gauge, Mig max slices
+# DCGM_FI_DEV_MIG_MAX_SLICES, gauge, Mig max slices
 # context=dcgm.gpu.state.virtualization family=gpu state dimension=mig_enabled
-DCGM_FI_DEV_MIG_MODE, gauge, Mig mode
+# DCGM_FI_DEV_MIG_MODE, gauge, Mig mode
 # metadata=dcgm_fi_dev_minor_number
 # DCGM_FI_DEV_MINOR_NUMBER, label, Minor number
 # numeric=dcgm.gpu.raw.dcgm_fi_dev_module_power_util_current (raw; physical unit not established)

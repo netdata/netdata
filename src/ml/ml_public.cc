@@ -741,7 +741,7 @@ void ml_fini() {
     if (sqlite_teardown_is_unsafe()) {
         nd_log_daemon(
             NDLP_WARNING,
-            "SQL: skipping the ML database close - SQLite teardown is not safe on this shutdown path");
+            "SQL: skipping the ML database close - the SQLite teardown is suppressed on this shutdown path");
         return;
     }
 

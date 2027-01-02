@@ -599,17 +599,9 @@ void update_mem_usage_chart(struct cgroup *cg) {
 
     rrddim_set_by_pointer(chart, cg->st_mem_rd_ram, (collected_number)cg->memory.usage_in_bytes);
 
-    if (!(cg->options & CGROUP_OPTIONS_IS_UNIFIED)) {
-        rrddim_set_by_pointer(
-            chart,
-            cg->st_mem_rd_swap,
-            cg->memory.msw_usage_in_bytes > (cg->memory.usage_in_bytes + cg->memory.total_inactive_file) ?
-                (collected_number)(cg->memory.msw_usage_in_bytes -
-                                   (cg->memory.usage_in_bytes + cg->memory.total_inactive_file)) :
-                0);
-    } else {
+    // without a swap reading, leave a gap instead of reporting zero
+    if (likely(cg->memory.updated_msw_usage_in_bytes))
         rrddim_set_by_pointer(chart, cg->st_mem_rd_swap, (collected_number)cg->memory.msw_usage_in_bytes);
-    }
 
     rrdset_done(chart);
 }

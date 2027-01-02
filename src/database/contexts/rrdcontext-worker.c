@@ -448,9 +448,6 @@ static void rrdinstance_post_process_updates(RRDINSTANCE *ri, bool force, RRD_FL
                     if(unlikely(!rrd_flag_check(rm, RRD_FLAG_LIVE_RETENTION)))
                         live_retention = false;
 
-                    if(unlikely(rrd_flag_check(rm, RRD_FLAG_NO_TIER0_RETENTION)))
-                        metrics_no_tier0++;
-
                     if (unlikely((rrdmetric_should_be_deleted(rm)))) {
                         continue;
                     }
@@ -459,6 +456,11 @@ static void rrdinstance_post_process_updates(RRDINSTANCE *ri, bool force, RRD_FL
                         currently_collected = true;
 
                     metrics_active++;
+
+                    // only active metrics: a deleted one has no tier 0 retention either, and counting it
+                    // would make an instance that still has tier 0 retention look like it has none
+                    if(unlikely(rrd_flag_check(rm, RRD_FLAG_NO_TIER0_RETENTION)))
+                        metrics_no_tier0++;
 
                     if (rm->first_time_s && rm->first_time_s < min_first_time_t)
                         min_first_time_t = rm->first_time_s;
@@ -559,6 +561,12 @@ static bool rrdinstance_forcefully_clear_retention(RRDCONTEXT *rc, size_t count,
                 continue;
 
             rrdmetric_update_retention(rm);
+
+            // Skip it if it got tier 0 retention meanwhile, or if it has nothing to clear: counting an empty
+            // metric as cleared reports progress when there is none, and rrdcontext_recalculate_context_retention()
+            // repeats for as long as we report progress.
+            if(!rrd_flag_check(rm, RRD_FLAG_NO_TIER0_RETENTION) || (!rm->first_time_s && !rm->last_time_s))
+                continue;
 
             if(rm->first_time_s < from_s)
                 from_s = rm->first_time_s;
