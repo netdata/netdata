@@ -147,7 +147,8 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
         "Newer transitions only",
         "Return only the transitions that are newer than this one: the 'global_id' of a transition in a previous response. "
         "To get older transitions, set 'before' to the 'global_id' of the oldest one you have, divided by 1000000 and rounded up "
-        "(it is a time in microseconds), and skip the transitions that you have already.",
+        "(it is a time in microseconds), and skip the transitions that you have already. If nothing new comes back, "
+        "that second holds more transitions than the limit: raise 'cardinality_limit' or narrow the filters, for example with 'nodes'.",
         NULL, false);
     
     // Timeout parameter
