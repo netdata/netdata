@@ -40,7 +40,7 @@ HipChat is excluded from the Go migration by explicit approval following its
   per-occurrence policy unions and deduplication by method/recipient, reusing native alert-global history. Unknown
   modifiers fail and wildcard patterns stay literal by approval. `send-legacy` now uses this resolver;
   check-legacy is still syntax-only. Unix custom_sender uses the same filtered batch.
-- Legacy delivery maps 30 methods to typed senders, with ordered files, optional method
+- Legacy delivery maps 31 methods to typed senders, with ordered files, optional method
   selection, exact enable flags/prerequisites, tool discovery and filtered recipient batching. Eligible unsupported
   behavior rejects the entire invocation before any sends. Legacy inputs stay literal; native YAML secrets are unchanged.
   Email AUTO/sendmail, PagerDuty/Prowl/ntfy role-only routing, ntfy filtered delivery and Fleep
@@ -82,7 +82,7 @@ HipChat is excluded from the Go migration by explicit approval following its
   anonymous/Basic/token authentication, secret references and server acknowledgments.
 - Rocket.Chat webhooks with channel overrides, host alias, status attachments and JSON acknowledgment checks;
   Flock channel webhooks with sender/status attachments; Fleep conversation webhooks with custom sender names.
-- ilert API alert-source events and SIGNL4 team webhooks, including stable alert/recovery correlation, current event
+- ilert API alert-source events, SIGNL4 team webhooks and TeamPager webhooks, including stable alert/recovery correlation, current event
   content/navigation and selected-only credential resolution.
 - Alerta environments, correlation/severity, optional API-key auth and suppression handling; Dynatrace Events v2
   entity targeting, configurable type/source and per-event result checks.
@@ -125,7 +125,7 @@ HipChat is excluded from the Go migration by explicit approval following its
 
 ## Bash providers
 
-All 31 `send_*` functions are accounted for, including providers absent from integration metadata. HipChat is
+All 32 `send_*` functions are accounted for, including providers absent from integration metadata. HipChat is
 explicitly excluded; each remaining provider's current API and Bash behavior must be checked when its implementation
 is scoped. This is not a claim that all legacy remote services remain available.
 
@@ -161,21 +161,22 @@ is scoped. This is not a claim that all legacy remote services remain available.
 | ntfy | `send_ntfy` | Topic URLs, anonymous/Basic/token auth, text messages, priorities/tags/navigation and acknowledgment checks implemented |
 | ilert | `send_ilert` | Event API/API alert source, integration key/API base, ALERT/RESOLVE, stable encoded incident key, complete event details and navigation implemented; extended artwork/presentation pending |
 | SIGNL4 | `send_signl4` | Team webhook URL, current event content/navigation and new/resolved events with stable incident_id implemented; Bash per-event identity corrected by explicit decision; extended artwork/presentation pending |
+| TeamPager | `send_teampager` | Webhook URL and secret header, current event content/navigation and firing/resolved events with stable incident_id implemented |
 | Custom | `send_custom` / `custom_sender` | Native JSON webhook and foreground command/argv/env destinations implemented; detached work excluded by approval, raw producer-context input and legacy scalar expansion implemented; optional Unix Bash4+ function execution, literal globals/maps, complete available producer context, documented derived presentation and helpers implemented |
 
 ## Other functionality
 
 | Area | Functional baseline | Go migration |
 |---|---|---|
-| Routing | Multiple roles, provider recipients, fallback/default recipients, disabled destinations, duplicate handling | Central named-destination routing/defaults/suppression/deduplication implemented; provider-specific native targets implemented; legacy recipient resolution and CLI delivery for 30 methods implemented; Unix custom execution and filtered batching implemented |
+| Routing | Multiple roles, provider recipients, fallback/default recipients, disabled destinations, duplicate handling | Central named-destination routing/defaults/suppression/deduplication implemented; provider-specific native targets implemented; legacy recipient resolution and CLI delivery for 31 methods implemented; Unix custom execution and filtered batching implemented |
 | Status policy | Supported transitions, initial CLEAR, `critical`, `nowarn`, `noclear`, and modifier combinations | Native destination `critical`/`nowarn`/`noclear` booleans and all combinations implemented for direct/role sends; stateless filters take precedence and missing required history rejects the invocation before delivery. Initial-CLEAR eligibility/override belongs to future producer integration |
 | Lifecycle history | Per-recipient tracking used by critical-only notification policies | Stateless filtering with producer-supplied alert-global history implemented by approval; new destinations may receive later WARNING/CLEAR, and history does not imply successful delivery. Input-only fact is excluded from all provider payloads. Producer calculation/reset and Agent wiring remain later work |
-| Rendering | Provider content, titles, links, timestamps, durations, values, summaries, email MIME/threading | Slack, Discord, Telegram, Pushover, Pushbullet, Twilio, MessageBird, Gotify, ntfy, Rocket.Chat, Flock, Fleep, ilert, SIGNL4, Alerta, Dynatrace, Prowl, Kavenegar, SMSEagle, PagerDuty, Opsgenie, Teams and Matrix content/link/status formatting plus SMS Server Tools/syslog compact text, SNS subject/body templates and Kafka bridge payloads plus email MIME/threading/native content and IRC plain text implemented; optional duration facts are available, with richer presentation pending |
-| Provider configuration | Credentials, endpoints, recipient-specific settings, enable/auto detection, local tool settings | Generic webhook, Slack and Discord URLs; Telegram bot/chat/topic/API/retry; Pushover app/user/API; Pushbullet token/recipient/source/API; Twilio account/token/from/to/API; MessageBird key/originator/recipient/API; Gotify app/API; ntfy URL/auth; Rocket.Chat URL/channel; Flock URL; Fleep URL/sender; ilert integration key/API; SIGNL4 URL; Alerta API/key/environment; Dynatrace API/token/selector/type/source; Prowl API/key batch; Kavenegar API/key/sender/recipient; SMSEagle API/token/recipients/mode/duration/voice; PagerDuty integration key/API/version; Opsgenie API/key; Teams URL/icons/colors; Matrix API/token/room and custom command/sendsms executable/args/env/recipient and syslog facility/level/prefix/host/port and SNS target/credential/template and Kafka URL/sender-IP settings plus email executable/recipients/sender/modes/threading/env and IRC executable/host/port/nickname/realname/channel/env implemented; legacy syntax reading/checking, 30 delivery mappings and command discovery are implemented; Unix custom execution and filtered batching implemented |
+| Rendering | Provider content, titles, links, timestamps, durations, values, summaries, email MIME/threading | Slack, Discord, Telegram, Pushover, Pushbullet, Twilio, MessageBird, Gotify, ntfy, Rocket.Chat, Flock, Fleep, ilert, SIGNL4, TeamPager, Alerta, Dynatrace, Prowl, Kavenegar, SMSEagle, PagerDuty, Opsgenie, Teams and Matrix content/link/status formatting plus SMS Server Tools/syslog compact text, SNS subject/body templates and Kafka bridge payloads plus email MIME/threading/native content and IRC plain text implemented; optional duration facts are available, with richer presentation pending |
+| Provider configuration | Credentials, endpoints, recipient-specific settings, enable/auto detection, local tool settings | Generic webhook, Slack and Discord URLs; Telegram bot/chat/topic/API/retry; Pushover app/user/API; Pushbullet token/recipient/source/API; Twilio account/token/from/to/API; MessageBird key/originator/recipient/API; Gotify app/API; ntfy URL/auth; Rocket.Chat URL/channel; Flock URL; Fleep URL/sender; ilert integration key/API; SIGNL4 URL; TeamPager URL/webhook key; Alerta API/key/environment; Dynatrace API/token/selector/type/source; Prowl API/key batch; Kavenegar API/key/sender/recipient; SMSEagle API/token/recipients/mode/duration/voice; PagerDuty integration key/API/version; Opsgenie API/key; Teams URL/icons/colors; Matrix API/token/room and custom command/sendsms executable/args/env/recipient and syslog facility/level/prefix/host/port and SNS target/credential/template and Kafka URL/sender-IP settings plus email executable/recipients/sender/modes/threading/env and IRC executable/host/port/nickname/realname/channel/env implemented; legacy syntax reading/checking, 31 delivery mappings and command discovery are implemented; Unix custom execution and filtered batching implemented |
 | Results | Per-target failures and Bash's any-success invocation result | Implemented for all current Go providers, with native skipped counts and successful no-eligible-target no-ops; legacy filtering precedes plan construction and its summary counts attempts only; IRC synchronization and subprocess acceptance do not guarantee recipient delivery |
 | Utilities | Synthetic test transitions and configured-method reporting (`dump_methods`) | Synthetic tests/method reporting pending; YAML `validate` and legacy syntax-only `check-legacy` are available |
 | Logging | Alert-specific structured fields and operational diagnostics | Pending except basic safe command diagnostics |
-| Integration | Agent invocation, legacy config adapters, analytics, installation, operator docs, production cutover | Experimental legacy reader/routing and 30 provider mappings implemented; remaining adapters and production integration are later milestones |
+| Integration | Agent invocation, legacy config adapters, analytics, installation, operator docs, production cutover | Experimental legacy reader/routing and 31 provider mappings implemented; remaining adapters and production integration are later milestones |
 
 The first twenty-five implementation PRs cover the foundation, routing/fan-out, Slack app webhooks, Discord, Telegram, Pushover,
 Pushbullet, Twilio, MessageBird, Gotify, ntfy, Rocket.Chat, Flock, Fleep, ilert, SIGNL4, Alerta, Dynatrace, Prowl, Kavenegar,
@@ -186,5 +187,5 @@ Legacy Slack overrides are implemented through the shell-format adapter; native 
 The internal redesign is complete: shared event, formatting, secret, HTTP and process mechanisms have separate
 packages, and every provider owns typed configuration and delivery behind the sender interface. Critical-history
 filtering builds on that central routing boundary. Native legacy settings reading is the first compatibility increment;
-legacy recipient routing, activation and CLI delivery now cover 30 methods, including optional Unix Bash custom
+legacy recipient routing, activation and CLI delivery now cover 31 methods, including optional Unix Bash custom
 functions with producer context and derived presentation/helpers. Agent JSON integration remains pending. Remaining capabilities stay pending until delivered or explicitly excluded.

@@ -71,6 +71,7 @@ var methods = []method{
 	{name: "opsgenie", required: []string{"OPSGENIE_API_KEY"}, global: true, build: buildOpsgenie},
 	{name: "ilert", required: []string{"ILERT_INTEGRATION_KEY"}, global: true, build: buildIlert},
 	{name: "signl4", required: []string{"SIGNL4_WEBHOOK_URL"}, global: true, build: buildSIGNL4},
+	{name: "teampager", required: []string{"TEAMPAGER_WEBHOOK_URL", "TEAMPAGER_WEBHOOK_KEY"}, global: true, build: buildTeamPager},
 }
 
 // Prepare evaluates files and preflights the complete selection without sending.

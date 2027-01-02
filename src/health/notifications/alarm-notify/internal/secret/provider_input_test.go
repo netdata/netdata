@@ -31,6 +31,7 @@ import (
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/signl4"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/slack"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/smseagle"
+	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/teampager"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/telegram"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/twilio"
 	"github.com/stretchr/testify/assert"
@@ -63,6 +64,7 @@ func TestProviderInputModeCannotBeSetThroughYAML(t *testing.T) {
 		"smseagle":    {factory: config.Factory(func(smseagle.Config) (notifier.Sender, error) { return nil, nil })},
 		"kafka":       {factory: config.Factory(func(kafka.Config) (notifier.Sender, error) { return nil, nil })},
 		"signl4":      {factory: config.Factory(func(signl4.Config) (notifier.Sender, error) { return nil, nil })},
+		"teampager":   {factory: config.Factory(func(teampager.Config) (notifier.Sender, error) { return nil, nil })},
 		"slack":       {factory: config.Factory(func(slack.Config) (notifier.Sender, error) { return nil, nil })},
 	} {
 		t.Run(name, func(t *testing.T) {

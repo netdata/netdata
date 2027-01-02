@@ -1,0 +1,61 @@
+# yamllint disable rule:line-length
+---
+- id: "notify-teampager"
+  meta:
+    name: "TeamPager"
+    link: "https://www.teampager.io/"
+    categories:
+      - notify.agent
+    icon_filename: "teampager.svg"
+  keywords:
+    - teampager
+    - on-call
+  overview:
+    notification_description: |
+      TeamPager is an on-call pager for small teams: it pages whoever is on call by email, SMS, voice call or chat, and escalates until someone acknowledges.
+      You can send notifications to TeamPager using Netdata's Agent alert notification feature. A WARNING or CRITICAL alert opens a page, changes between WARNING and CRITICAL update the same page, and the page resolves itself when the alert returns to CLEAR.
+    notification_limitations: ""
+  setup:
+    prerequisites:
+      list:
+        - title: ""
+          description: |
+            - The webhook URL and webhook secret from TeamPager (Organization > Integrations)
+            - Access to the terminal where Netdata Agent is running
+    configuration:
+      file:
+        name: "health_alarm_notify.conf"
+      options:
+        description: "The following options can be defined for this notification"
+        folding:
+          title: "Config Options"
+          enabled: true
+        list:
+          - name: "SEND_TEAMPAGER"
+            default_value: 'YES'
+            description: "Set `SEND_TEAMPAGER` to YES"
+            required: true
+          - name: 'TEAMPAGER_WEBHOOK_URL'
+            default_value: ''
+            description: "Set `TEAMPAGER_WEBHOOK_URL` to your TeamPager webhook URL. Add `?scheduleId=<board id>` to page a specific board."
+            required: true
+          - name: 'TEAMPAGER_WEBHOOK_KEY'
+            default_value: ''
+            description: "Set `TEAMPAGER_WEBHOOK_KEY` to your TeamPager webhook secret. It is sent in the `X-Webhook-Key` header."
+            required: true
+      examples:
+        folding:
+          enabled: true
+          title: ''
+        list:
+          - name: 'Basic Configuration'
+            folding:
+              enabled: false
+            description: ''
+            config: |
+              SEND_TEAMPAGER="YES"
+              TEAMPAGER_WEBHOOK_URL="https://hooks.teampager.io/webhooks/<org id>"
+              TEAMPAGER_WEBHOOK_KEY="tpwh_xxxxxxxx"
+  troubleshooting:
+    problems:
+      list: []

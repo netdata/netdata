@@ -23,6 +23,7 @@ import (
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/pushover"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/rocketchat"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/signl4"
+	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/teampager"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/providers/telegram"
 	"github.com/netdata/netdata/src/health/notifications/alarm-notify/internal/secret"
 )
@@ -122,4 +123,7 @@ func buildKafka(b *builder, _ []string) ([]notifier.Sender, error) {
 }
 func buildSIGNL4(b *builder, _ []string) ([]notifier.Sender, error) {
 	return one(signl4.New(signl4.Config{Secrets: secret.LiteralInput, URL: b.values["SIGNL4_WEBHOOK_URL"]}, b.client))
+}
+func buildTeamPager(b *builder, _ []string) ([]notifier.Sender, error) {
+	return one(teampager.New(teampager.Config{Secrets: secret.LiteralInput, URL: b.values["TEAMPAGER_WEBHOOK_URL"], WebhookKey: b.values["TEAMPAGER_WEBHOOK_KEY"]}, b.client))
 }

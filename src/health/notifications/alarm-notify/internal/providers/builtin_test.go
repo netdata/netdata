@@ -28,7 +28,7 @@ var providerFields = map[string]string{
 	"twilio": "account_sid auth_token from to api_url", "messagebird": "access_key originator recipient api_url",
 	"gotify": "app_token api_url", "ntfy": "url access_token username password",
 	"rocketchat": "url channel", "flock": "url", "fleep": "url sender",
-	"ilert": "integration_key api_url", "signl4": "url", "alerta": "api_url api_key environment",
+	"ilert": "integration_key api_url", "signl4": "url", "teampager": "url webhook_key", "alerta": "api_url api_key environment",
 	"dynatrace": "api_url api_token entity_selector event_type source", "prowl": "api_key api_url",
 	"kavenegar": "api_key api_url sender recipient", "smseagle": "api_url access_token recipients message_type call_duration voice_id",
 	"pagerduty": "integration_key api_url api_version", "opsgenie": "api_key api_url",
@@ -72,8 +72,8 @@ func encodeDestination(t *testing.T, dst map[string]any) []byte {
 func TestBuiltinConfigurationAndFieldIsolation(t *testing.T) {
 	registry := Builtin(http.DefaultClient, &commandexec.Runner{})
 	destinations := validDestinations(t)
-	require.Len(t, registry, 31)
-	require.ElementsMatch(t, strings.Fields("webhook slack discord telegram pushover pushbullet twilio messagebird gotify ntfy rocketchat flock fleep ilert signl4 alerta dynatrace prowl kavenegar smseagle pagerduty opsgenie msteams matrix command smstools3 syslog awssns kafka email irc"), keys(registry))
+	require.Len(t, registry, 32)
+	require.ElementsMatch(t, strings.Fields("webhook slack discord telegram pushover pushbullet twilio messagebird gotify ntfy rocketchat flock fleep ilert signl4 teampager alerta dynatrace prowl kavenegar smseagle pagerduty opsgenie msteams matrix command smstools3 syslog awssns kafka email irc"), keys(registry))
 	require.ElementsMatch(t, keys(registry), keys(destinations), "destination fixtures must cover every provider")
 	require.ElementsMatch(t, keys(registry), keys(providerFields), "field inventory must cover every provider")
 	fields := map[string]bool{}
