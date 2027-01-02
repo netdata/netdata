@@ -86,6 +86,14 @@ bool mcp_params_parse_string(
         return false;
     }
     
+    if (jsonc_string_has_embedded_nul(obj)) {
+        if (error) {
+            buffer_flush(error);
+            buffer_sprintf(error, "The '%s' parameter must not contain NUL characters.", param_name);
+        }
+        return false;
+    }
+    
     if (json_object_get_string_len(obj))
         *out = json_object_get_string(obj);
     return true;

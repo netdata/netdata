@@ -9,8 +9,8 @@
 // Common parameter parsing functions
 
 // Parse string parameter
-// Returns true on success, with *out NULL when the parameter is not provided or empty.
-// Returns false with *out NULL and an error message in error when the value is not a string.
+// Returns true on success, with *out NULL when the parameter is not provided, null or an empty string.
+// Returns false with *out NULL and an error message in error when the value is not a string or has a NUL in it.
 bool mcp_params_parse_string(
     struct json_object *params,
     const char *param_name,

@@ -2035,6 +2035,18 @@ static bool mcp_parse_function_array(struct json_object *params, const char *par
     return true;
 }
 
+// Parse a string parameter that has a list of options. An empty string is not one of them: it is returned as it is,
+// for the caller to refuse.
+static bool mcp_parse_function_option(struct json_object *params, const char *param_name, BUFFER *error, const char **out) {
+    if (!mcp_params_parse_string(params, param_name, error, out))
+        return false;
+
+    struct json_object *obj = NULL;
+    if (!*out && json_object_object_get_ex(params, param_name, &obj) && obj)
+        *out = "";
+    return true;
+}
+
 // Parse the request parameters and populate the MCP_FUNCTION_DATA structure
 static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_CLIENT *mcpc, struct json_object *params) {
     if (!data || !mcpc || !params)
@@ -2109,7 +2121,7 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     
     // direction parameter
     const char *direction = NULL;
-    if (!mcp_params_parse_string(params, "direction", mcpc->error, &direction)) {
+    if (!mcp_parse_function_option(params, "direction", mcpc->error, &direction)) {
         return MCP_RC_INVALID_PARAMS;
     }
     if (direction && (strcmp(direction, "forward") == 0 || strcmp(direction, "backward") == 0)) {
@@ -2143,6 +2155,10 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
                 buffer_strcat(mcpc->error, "The 'columns' parameter must be an array of strings.");
                 return MCP_RC_INVALID_PARAMS;
             }
+            if (jsonc_string_has_embedded_nul(col_obj)) {
+                buffer_strcat(mcpc->error, "The 'columns' parameter must not contain NUL characters.");
+                return MCP_RC_INVALID_PARAMS;
+            }
             data->request.columns.array[data->request.columns.count++] = json_object_get_string(col_obj);
         }
     }
@@ -2155,7 +2171,7 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     // sort_order and parse it to boolean
     data->request.sort.descending = true; // default to DESC
     const char *sort_order = NULL;
-    if (!mcp_params_parse_string(params, "sort_order", mcpc->error, &sort_order)) {
+    if (!mcp_parse_function_option(params, "sort_order", mcpc->error, &sort_order)) {
         return MCP_RC_INVALID_PARAMS;
     }
     if (sort_order) {
