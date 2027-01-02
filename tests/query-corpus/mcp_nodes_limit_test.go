@@ -17,6 +17,7 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 	}
 	for _, contract := range tools {
 		registerContract(t, contract)
+		registerContract(t, contract+"-note")
 	}
 
 	const total = 3
@@ -39,7 +40,6 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 	for tool, contract := range tools {
 		for id, limit := range []int{0, 1, total - 1, total, total + 1} {
 			t.Run(fmt.Sprintf("%s/%d", tool, limit), func(t *testing.T) {
-				trackContract(t, contract)
 				args := map[string]any{"metrics": []string{ch.Context}}
 				if tool == "get_nodes_details" {
 					args["nodes"] = guids
@@ -56,21 +56,28 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 					wantInfo = map[string]any{"status": "truncated", "total_nodes": float64(total),
 						"shown_nodes": float64(limit), "cardinality_limit": float64(limit)}
 				}
-				seen := map[string]bool{}
-				for _, raw := range doc["nodes"].([]any) {
-					seen[raw.(map[string]any)["machine_guid"].(string)] = true
-				}
-				for _, g := range guids {
-					if want == total && !seen[g] {
-						t.Errorf("%s does not list node %s: %v", tool, g, seen)
+				t.Run("nodes", func(t *testing.T) {
+					trackContract(t, contract)
+					nodes := doc["nodes"].([]any)
+					seen := map[string]bool{}
+					for _, raw := range nodes {
+						seen[raw.(map[string]any)["machine_guid"].(string)] = true
 					}
-				}
-				if len(seen) != want {
-					t.Errorf("%s with the limit %d lists %d nodes, want %d", tool, limit, len(seen), want)
-				}
-				if got := doc["__nodes_info__"]; !reflect.DeepEqual(got, wantInfo) {
-					t.Errorf("%s with the limit %d has the note %v, want %v", tool, limit, got, wantInfo)
-				}
+					for _, g := range guids {
+						if want == total && !seen[g] {
+							t.Errorf("%s does not list node %s: %v", tool, g, seen)
+						}
+					}
+					if len(nodes) != want || len(seen) != want {
+						t.Errorf("%s with the limit %d lists %d nodes, %d of them different, want %d", tool, limit, len(nodes), len(seen), want)
+					}
+				})
+				t.Run("note", func(t *testing.T) {
+					trackContract(t, contract+"-note")
+					if got := doc["__nodes_info__"]; !reflect.DeepEqual(got, wantInfo) {
+						t.Errorf("%s with the limit %d has the note %v, want %v", tool, limit, got, wantInfo)
+					}
+				})
 			})
 		}
 	}
