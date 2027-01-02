@@ -744,7 +744,8 @@
   },
   {
     "name": "CASE-023/mcp-conditions-schema",
-    "proves": "the JSON Schema that MCP execute_function advertises for conditions accepts an array of [column, operator, value] with a string, number or boolean value"
+    "proves": "the JSON Schema that MCP execute_function advertises for conditions accepts an array of [column, operator, value] with a string, number or boolean value",
+    "fixed_by": "#26024"
   },
   {
     "name": "CASE-023/mcp-conditions-schema-invalid",
