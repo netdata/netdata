@@ -3,7 +3,7 @@
 Description=Netdata, full-stack observability: the AI SRE that learns your stack!
 
 # append here other services you want netdata to wait for them to start
-After=systemd-tmpfiles-setup.service network.target network-online.target nss-lookup.target
+After=systemd-tmpfiles-setup.service systemd-journald@netdata.service network.target network-online.target nss-lookup.target
 Wants=systemd-tmpfiles-setup.service network-online.target nss-lookup.target
 
 [Service]
