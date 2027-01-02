@@ -414,7 +414,10 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
         if (likely(ret == 1)) {
             // we have executed this alarm notification in the past
             if(last_executed_status == ae->new_status && !(flags & HEALTH_ENTRY_FLAG_IS_REPEATING)) {
-                // don't send the notification for the same status again
+                // don't send the notification for the same status again, but remember that this status was notified:
+                // retention may delete the entry that was, and the CLEAR is sent only if a notification is found
+                atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_ALREADY_NOTIFIED);
+
                 nd_log(NDLS_DAEMON, NDLP_DEBUG,
                        "[%s]: Health not sending again notification for alarm '%s.%s' status %s",
                        rrdhost_hostname(host), ae_chart_id(ae), ae_name(ae),
