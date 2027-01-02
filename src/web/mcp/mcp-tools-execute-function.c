@@ -2632,6 +2632,25 @@ MCP_RETURN_CODE mcp_tool_execute_function_execute(MCP_CLIENT *mcpc, struct json_
             data.request.auth ? data.request.auth->access : HTTP_ACCESS_NONE,
             false, NULL);
 
+        if (access_code == HTTP_RESP_NOT_FOUND) {
+            // No access is missing. list_functions shows the functions of a node to any caller.
+            buffer_sprintf(mcpc->error,
+                           "Function '%s' is not available on node '%s'. "
+                           "Use the '" MCP_TOOL_LIST_FUNCTIONS "' tool to discover the functions of a node.",
+                           data.request.function, data.request.node);
+            mcp_functions_data_cleanup(&data);
+            return MCP_RC_INVALID_PARAMS;
+        }
+
+        if (access_code == HTTP_RESP_SERVICE_UNAVAILABLE) {
+            buffer_sprintf(mcpc->error,
+                           "Function '%s' on node '%s' is not available now: "
+                           "the plugin that provides it is not running or has removed it.",
+                           data.request.function, data.request.node);
+            mcp_functions_data_cleanup(&data);
+            return MCP_RC_ERROR;
+        }
+
         if (access_code != HTTP_RESP_OK) {
             // Echo back only the caller-supplied node identifier, never the resolved
             // hostname, so the denial does not disclose node metadata to an unauthorized caller.
