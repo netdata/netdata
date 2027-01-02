@@ -5,6 +5,7 @@ package corpus
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,12 +27,16 @@ func TestMCPEnumValues(t *testing.T) {
 		value any
 		echo  any
 	}
+	type behavior struct {
+		contract string // the suffix of the contract
+		values   []accepted
+	}
 	parameters := []struct {
 		tool, name, contract string
 		arguments            map[string]any
 		advertised           []string
 		invalid              []any
-		accepted             []accepted
+		accepted             []behavior
 		echo                 func(t *testing.T, doc map[string]any) any
 	}{
 		{
@@ -39,9 +44,11 @@ func TestMCPEnumValues(t *testing.T) {
 			advertised: []string{"dimension", "instance", "node", "label"},
 			invalid: []any{[]any{"bogus"}, []any{"dimension", "bogus"}, []any{"dimension bogus"}, []any{"Dimension"},
 				[]any{" "}, []any{"node\x00bogus"}},
-			accepted: []accepted{
-				{[]any{"dimension"}, []any{"dimension"}}, {[]any{"node", "dimension"}, []any{"dimension", "node"}},
-				{[]any{"dimension node"}, []any{"dimension", "node"}}, {[]any{"context"}, []any{"context"}},
+			accepted: []behavior{
+				{"accepted", []accepted{{[]any{"dimension"}, []any{"dimension"}}, {[]any{"instance"}, []any{"instance"}},
+					{[]any{"node"}, []any{"node"}}, {[]any{"label"}, []any{"label"}}, {[]any{"context"}, []any{"context"}}}},
+				{"list", []accepted{{[]any{"node", "dimension"}, []any{"dimension", "node"}},
+					{[]any{"dimension node"}, []any{"dimension", "node"}}, {[]any{"node instance  dimension"}, []any{"dimension", "instance", "node"}}}},
 			},
 			echo: func(t *testing.T, doc map[string]any) any {
 				request := queryObject(t, doc, "request", "query request")
@@ -54,13 +61,36 @@ func TestMCPEnumValues(t *testing.T) {
 			advertised: []string{"percentage", "absolute", "absolute-sum", "display-absolute", "all-dimensions"},
 			invalid: []any{"bogus", "percentage bogus", "Percentage", "percentage\x00 bogus", 5, true,
 				[]any{"percentage"}, map[string]any{"percentage": true}},
-			accepted: []accepted{
-				{nil, false}, {"", false}, {"  ", false}, {"absolute", false}, {"percentage", true},
-				{" absolute-sum  percentage ", true}, {"percentage,all-dimensions", true}, {"unaligned|percentage", true},
+			// "debug" makes the reply echo the options of the query, which always has "absolute" and "unaligned" over
+			// MCP. The defaults are seen in the units, without it.
+			accepted: []behavior{
+				{"accepted", []accepted{{"percentage debug", []any{"absolute", "percentage", "unaligned"}},
+					{"absolute debug", []any{"absolute", "unaligned"}}, {"absolute-sum debug", []any{"absolute", "unaligned"}},
+					{"display-absolute debug", []any{"absolute", "display_absolute", "unaligned"}},
+					{"all-dimensions debug", []any{"absolute", "unaligned", "all-dimensions"}},
+					{"unaligned debug", []any{"absolute", "unaligned"}}}},
+				{"list", []accepted{{" display-absolute  percentage  debug ", []any{"absolute", "display_absolute", "percentage", "unaligned"}},
+					{"percentage,all-dimensions,debug", []any{"absolute", "percentage", "unaligned", "all-dimensions"}},
+					{"all-dimensions|display-absolute|debug", []any{"absolute", "display_absolute", "unaligned", "all-dimensions"}}}},
+				{"default", []accepted{{nil, "units"}, {"", "units"}, {"  ", "units"}}},
 			},
 			echo: func(t *testing.T, doc map[string]any) any {
 				view := queryObject(t, doc, "view", "query view")
-				return queryStrictOneUnit(t, view["units"], "query view.units") == "%"
+				units := queryStrictOneUnit(t, view["units"], "query view.units")
+				if doc["request"] == nil {
+					return units
+				}
+				var echoed []any
+				for _, name := range queryObject(t, doc, "request", "query request")["options"].([]any) {
+					switch name {
+					case "absolute", "display_absolute", "percentage", "unaligned", "all-dimensions":
+						echoed = append(echoed, name)
+					}
+				}
+				if got, want := units == "%", slices.Contains(echoed, any("percentage")); got != want {
+					t.Errorf("MCP options %v give the units %q", echoed, units)
+				}
+				return echoed
 			},
 		},
 		{
@@ -69,7 +99,10 @@ func TestMCPEnumValues(t *testing.T) {
 				"after": fixture.T0 + wSplit, "before": fixture.T0 + wRows},
 			advertised: []string{"ks2", "volume"},
 			invalid:    []any{"bogus", "KS2", "ks2 ", "ks2\x00", 5, true, []any{"ks2"}, map[string]any{}},
-			accepted:   []accepted{{nil, "volume"}, {"", "volume"}, {"volume", "volume"}, {"ks2", "ks2"}},
+			accepted: []behavior{
+				{"accepted", []accepted{{"volume", "volume"}, {"ks2", "ks2"}}},
+				{"default", []accepted{{nil, "volume"}, {"", "volume"}}},
+			},
 			echo: func(t *testing.T, doc map[string]any) any {
 				return queryObject(t, doc, "metadata", "weights metadata")["method"]
 			},
@@ -79,8 +112,12 @@ func TestMCPEnumValues(t *testing.T) {
 			arguments:  map[string]any{},
 			advertised: []string{"CRITICAL", "WARNING", "CLEAR", "UNDEFINED", "UNINITIALIZED", "REMOVED"},
 			invalid:    []any{[]any{"BOGUS"}, []any{"WARNING", "BOGUS"}, []any{"RAISED"}, []any{"CLEAR\x00"}, []any{" "}},
-			accepted: []accepted{
-				{[]any{"CRITICAL", "WARNING", "CLEAR", "UNDEFINED", "UNINITIALIZED", "REMOVED"}, true}, {[]any{"warning"}, true},
+			accepted: []behavior{
+				{"accepted", []accepted{{[]any{"CRITICAL"}, true}, {[]any{"WARNING"}, true}, {[]any{"CLEAR"}, true},
+					{[]any{"UNDEFINED"}, true}, {[]any{"UNINITIALIZED"}, true}, {[]any{"REMOVED"}, true},
+					{[]any{"CRITICAL", "WARNING", "CLEAR", "UNDEFINED", "UNINITIALIZED", "REMOVED"}, true}}},
+				{"case", []accepted{{[]any{"critical"}, true}, {[]any{"Warning"}, true}, {[]any{"clear"}, true},
+					{[]any{"undefined"}, true}, {[]any{"uninitialized"}, true}, {[]any{"removed"}, true}}},
 			},
 			echo: func(t *testing.T, doc map[string]any) any {
 				_, ok := doc["transitions"].([]any)
@@ -90,7 +127,9 @@ func TestMCPEnumValues(t *testing.T) {
 	}
 	for _, p := range parameters {
 		registerContract(t, p.contract+"-invalid")
-		registerContract(t, p.contract+"-accepted")
+		for _, b := range p.accepted {
+			registerContract(t, p.contract+"-"+b.contract)
+		}
 	}
 
 	weightsSettle(t, "mcp-enum", guid(13411), ch)
@@ -110,6 +149,10 @@ func TestMCPEnumValues(t *testing.T) {
 					arguments[k] = v
 				}
 			}
+			// without a key the query drops "label" from the grouping
+			if names, ok := value.([]any); ok && slices.Contains(names, any("label")) {
+				arguments["group_by_label"] = "key"
+			}
 			return c023MCPPost(t, id, "tools/call", map[string]any{"name": p.tool, "arguments": arguments}, init.Session).Document
 		}
 
@@ -122,13 +165,20 @@ func TestMCPEnumValues(t *testing.T) {
 				}
 			}
 		})
-		t.Run(p.name+"-accepted", func(t *testing.T) {
-			trackContract(t, p.contract+"-accepted")
-			for _, a := range p.accepted {
-				if got := p.echo(t, c023MCPQueryDocument(t, call(t, a.value))); !reflect.DeepEqual(got, a.echo) {
-					t.Errorf("MCP %s %#v is used as %v, want %v", p.name, a.value, got, a.echo)
+		for _, b := range p.accepted {
+			t.Run(p.name+"-"+b.contract, func(t *testing.T) {
+				trackContract(t, p.contract+"-"+b.contract)
+				for _, a := range b.values {
+					response := call(t, a.value)
+					// a second text follows the data when they are grouped by instance
+					if result := c023MCPResult(t, response, "tools/call"); strings.Contains(fmt.Sprint(a.value), "instance") {
+						result["content"] = result["content"].([]any)[:1]
+					}
+					if got := p.echo(t, c023MCPQueryDocument(t, response)); !reflect.DeepEqual(got, a.echo) {
+						t.Errorf("MCP %s %#v is used as %v, want %v", p.name, a.value, got, a.echo)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }

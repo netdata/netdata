@@ -777,7 +777,12 @@
   },
   {
     "name": "CASE-023/mcp-group-by-accepted",
-    "proves": "MCP query_metrics groups by every name of group_by, including the names its parser knows and the schema does not advertise",
+    "proves": "MCP query_metrics groups by every advertised name of group_by, and by context, which its parser knows and the schema does not advertise",
+    "fixed_by": "#26020"
+  },
+  {
+    "name": "CASE-023/mcp-group-by-list",
+    "proves": "MCP query_metrics groups by all names of group_by, given as items of the array or separated by spaces in one item",
     "fixed_by": "#26020"
   },
   {
@@ -787,7 +792,17 @@
   },
   {
     "name": "CASE-023/mcp-query-options-accepted",
-    "proves": "MCP query_metrics applies every known name of options, separated as on the API, and uses the defaults when it is null or empty",
+    "proves": "MCP query_metrics passes every advertised name of options to the query, and unaligned, which its parser knows and the schema does not advertise",
+    "fixed_by": "#26020"
+  },
+  {
+    "name": "CASE-023/mcp-query-options-list",
+    "proves": "MCP query_metrics passes all names of options to the query, separated by spaces, commas or pipes as on the API",
+    "fixed_by": "#26020"
+  },
+  {
+    "name": "CASE-023/mcp-query-options-default",
+    "proves": "MCP query_metrics returns the values in the units of the metric when options is null, empty or blank",
     "fixed_by": "#26020"
   },
   {
@@ -797,7 +812,12 @@
   },
   {
     "name": "CASE-023/mcp-alert-status-accepted",
-    "proves": "MCP list_alert_transitions accepts every advertised status in any case",
+    "proves": "MCP list_alert_transitions accepts every advertised status, alone and together",
+    "fixed_by": "#26020"
+  },
+  {
+    "name": "CASE-023/mcp-alert-status-case",
+    "proves": "MCP list_alert_transitions ignores the case of every advertised status",
     "fixed_by": "#26020"
   },
   {
@@ -1506,7 +1526,12 @@
   },
   {
     "name": "W/mcp-method-accepted",
-    "proves": "MCP find_correlated_metrics uses the requested method, and volume when it is null or empty",
+    "proves": "MCP find_correlated_metrics uses the requested method",
+    "fixed_by": "#26020"
+  },
+  {
+    "name": "W/mcp-method-default",
+    "proves": "MCP find_correlated_metrics uses volume when method is null or empty",
     "fixed_by": "#26020"
   },
   {
