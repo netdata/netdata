@@ -1501,13 +1501,30 @@ int rrdcontext_to_json_v2(BUFFER *wb, struct api_v2_contexts_request *req, CONTE
     }
     else {
         if (mode & CONTEXTS_V2_NODES) {
+            size_t nodes_limit = (ctl.options & CONTEXTS_OPTION_MCP) ? req->cardinality_limit : 0;
+            size_t nodes_total = dictionary_entries(ctl.nodes.dict);
+            size_t nodes_shown = 0;
+
             buffer_json_member_add_array(wb, "nodes");
             struct contexts_v2_node *t;
             dfe_start_read(ctl.nodes.dict, t) {
+                if (nodes_limit && nodes_shown >= nodes_limit)
+                    break;
+
                 rrdcontext_to_json_v2_rrdhost(wb, t->host, &ctl, t->ni);
+                nodes_shown++;
             }
             dfe_done(t);
             buffer_json_array_close(wb);
+
+            if (nodes_shown < nodes_total) {
+                buffer_json_member_add_object(wb, "__nodes_info__");
+                buffer_json_member_add_string(wb, "status", "truncated");
+                buffer_json_member_add_uint64(wb, "total_nodes", nodes_total);
+                buffer_json_member_add_uint64(wb, "shown_nodes", nodes_shown);
+                buffer_json_member_add_uint64(wb, "cardinality_limit", nodes_limit);
+                buffer_json_object_close(wb);
+            }
         }
 
         if (mode & CONTEXTS_V2_FUNCTIONS) {
