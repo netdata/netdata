@@ -424,6 +424,144 @@ static int mcp_ut_payload_cb(BUFFER *wb, const char *function,
     return HTTP_RESP_OK;
 }
 
+// ----------------------------------------------------------------------------
+// The nextCursor of a page of a Function with history leads to the page that
+// follows it, in the direction of the request. MCP_UT_PAGES_FN behaves as the
+// log functions do: it returns the newest rows first unless it is asked for
+// "forward", and only the rows before (or after) the anchor, without the row at
+// the anchor itself. Its six rows are 1 microsecond apart, so that a cursor
+// with an offset skips one.
+
+#define MCP_UT_PAGES_FN "unittest-mcp-pages"
+
+static char mcp_ut_pages_seen[64]; // the rows of the last page
+
+static int mcp_ut_pages_cb(BUFFER *wb, const char *function,
+                           BUFFER *payload, const char *source __maybe_unused) {
+    buffer_flush(wb);
+    wb->content_type = CT_APPLICATION_JSON;
+    buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
+    buffer_json_member_add_uint64(wb, "v", 3);
+    buffer_json_member_add_uint64(wb, "status", HTTP_RESP_OK);
+    buffer_json_member_add_string(wb, "type", "table");
+    buffer_json_member_add_boolean(wb, "has_history", true);
+
+    if (strstr(function, " info")) {
+        buffer_json_member_add_array(wb, "accepted_params");
+        buffer_json_add_array_item_string(wb, "last");
+        buffer_json_add_array_item_string(wb, "direction");
+        buffer_json_array_close(wb);
+        buffer_json_member_add_array(wb, "required_params");
+        buffer_json_array_close(wb);
+        buffer_json_member_add_object(wb, "pagination");
+        buffer_json_member_add_boolean(wb, "enabled", true);
+        buffer_json_member_add_string(wb, "key", "anchor");
+        buffer_json_member_add_string(wb, "column", "timestamp");
+        buffer_json_member_add_string(wb, "units", "timestamp_usec");
+        buffer_json_object_close(wb);
+        buffer_json_finalize(wb);
+        return HTTP_RESP_OK;
+    }
+
+    struct json_object *request = json_tokener_parse(payload ? buffer_tostring(payload) : "{}"), *obj;
+    usec_t anchor = json_object_object_get_ex(request, "anchor", &obj) ? (usec_t)json_object_get_int64(obj) : 0;
+    bool forward = json_object_object_get_ex(request, "direction", &obj) && !strcmp(json_object_get_string(obj), "forward");
+    json_object_put(request);
+
+    buffer_json_member_add_object(wb, "columns");
+    buffer_json_member_add_object(wb, "timestamp");
+    buffer_json_member_add_uint64(wb, "index", 0);
+    buffer_json_member_add_string(wb, "type", "integer");
+    buffer_json_object_close(wb);
+    buffer_json_object_close(wb);
+
+    buffer_json_member_add_array(wb, "data");
+    mcp_ut_pages_seen[0] = '\0';
+    size_t len = 0;
+    for (usec_t i = 1, rows = 0; i <= 6 && rows < 2; i++) {
+        usec_t row = forward ? i : 7 - i, t = USEC_PER_SEC + row;
+        if (anchor && (forward ? t <= anchor : t >= anchor))
+            continue;
+
+        buffer_json_add_array_item_array(wb);
+        buffer_json_add_array_item_uint64(wb, t);
+        buffer_json_array_close(wb);
+        rows++;
+
+        len += snprintfz(&mcp_ut_pages_seen[len], sizeof(mcp_ut_pages_seen) - len, "%s%d", len ? "," : "", (int)row);
+    }
+    buffer_json_array_close(wb);
+    buffer_json_finalize(wb);
+    return HTTP_RESP_OK;
+}
+
+static int mcp_ut_cursor_cases(RRDHOST *host) {
+    nrpc_method_register_builtin(&(struct nrpc_builtin_desc) {
+        .owner = rrdhost_nrpc_owner(host),
+        .name = MCP_UT_PAGES_FN,
+        .help = "unittest function with pages",
+        .tags = "logs",
+        .timeout_s = 10,
+        .priority = 0,
+        .version = 3,
+        .access = HTTP_ACCESS_NONE,
+        .handler = mcp_ut_pages_cb,
+    });
+
+    struct {
+        const char *direction;
+        const char *pages[3];
+    } cases[] = {
+        { NULL, { "6,5", "4,3", "2,1" } },
+        { "backward", { "6,5", "4,3", "2,1" } },
+        { "forward", { "1,2", "3,4", "5,6" } },
+    };
+
+    int errors = 0;
+    for (size_t i = 0; i < _countof(cases); i++) {
+        const char *direction = cases[i].direction ? cases[i].direction : "no direction";
+        char cursor[32] = "";
+
+        for (size_t page = 0; page < _countof(cases[i].pages); page++) {
+            MCP_CLIENT *mcpc = mcp_create_client(MCP_TRANSPORT_HTTP, NULL);
+            USER_AUTH full;
+            memset(&full, 0, sizeof(full));
+            full.access = HTTP_ACCESS_ALL;
+            mcpc->user_auth = &full;
+
+            struct json_object *params = mcp_ut_params(rrdhost_hostname(host), MCP_UT_PAGES_FN);
+            json_object_object_add(params, "after", json_object_new_int(-3600));
+            json_object_object_add(params, "limit", json_object_new_int(2));
+            if (cases[i].direction)
+                json_object_object_add(params, "direction", json_object_new_string(cases[i].direction));
+            if (*cursor)
+                json_object_object_add(params, "cursor", json_object_new_string(cursor));
+
+            (void) mcp_tool_execute_function_execute(mcpc, params, 0);
+
+            struct json_object *result = json_tokener_parse(buffer_tostring(mcpc->result)), *next = NULL;
+            strncpyz(cursor, json_object_object_get_ex(result, "nextCursor", &next) ? json_object_get_string(next) : "",
+                     sizeof(cursor) - 1);
+
+            if (strcmp(mcp_ut_pages_seen, cases[i].pages[page]) != 0 || !*cursor) {
+                fprintf(stderr, "  FAILED: %s: page %zu has the rows %s and the next cursor '%s', expected the rows %s\n",
+                        direction, page + 1, mcp_ut_pages_seen, cursor, cases[i].pages[page]);
+                errors++;
+            }
+            else
+                fprintf(stderr, "  OK: %s: page %zu has the rows %s\n", direction, page + 1, mcp_ut_pages_seen);
+
+            if (result)
+                json_object_put(result);
+            json_object_put(params);
+            mcp_free_client(mcpc);
+        }
+    }
+
+    nrpc_method_unregister(rrdhost_nrpc_owner(host), MCP_UT_PAGES_FN, NRPC_SOURCE_DAEMON);
+    return errors;
+}
+
 int mcp_execute_function_payload_unittest(void) {
     fprintf(stderr, "\n%s() running...\n", __FUNCTION__);
 
@@ -533,6 +671,8 @@ int mcp_execute_function_payload_unittest(void) {
         json_object_put(params);
         mcp_free_client(mcpc);
     }
+
+    errors += mcp_ut_cursor_cases(host);
 
     for (size_t i = 0; i < _countof(names); i++)
         nrpc_method_unregister(rrdhost_nrpc_owner(host), names[i], NRPC_SOURCE_DAEMON);
