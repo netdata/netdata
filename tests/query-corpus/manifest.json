@@ -811,7 +811,7 @@
   },
   {
     "name": "CASE-023/mcp-invalid-number",
-    "proves": "every number parameter of every MCP tool refuses a value that is not a whole number with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default",
+    "proves": "every parameter of the JSON type number in every MCP tool refuses a value that is not a whole number, other than null and an empty string, with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default",
     "fixed_by": "#26022"
   },
   {
@@ -1471,7 +1471,11 @@
   },
   {
     "name": "W/mcp-limit-maximum",
-    "proves": "the MCP weights tools accept the advertised maximum of cardinality_limit and refuse a greater one with a structured -32602 INVALID_PARAMS error naming the parameter",
+    "proves": "the MCP weights tools accept the advertised maximum of cardinality_limit"
+  },
+  {
+    "name": "W/mcp-limit-above-maximum",
+    "proves": "the MCP weights tools refuse a cardinality_limit above the advertised maximum with a structured -32602 INVALID_PARAMS error naming the parameter",
     "fixed_by": "#26022"
   },
   {

@@ -17,7 +17,8 @@ import (
 // a new one is covered too.
 func TestMCPNumberValues(t *testing.T) {
 	for _, contract := range []string{"CASE-023/mcp-invalid-number", "CASE-023/mcp-number-whole-forms",
-		"CASE-023/mcp-number-empty", "W/mcp-limit-minimum", "W/mcp-limit-maximum"} {
+		"CASE-023/mcp-number-empty", "W/mcp-limit-minimum", "W/mcp-limit-maximum",
+		"W/mcp-limit-above-maximum"} {
 		registerContract(t, contract)
 	}
 
@@ -82,8 +83,8 @@ func TestMCPNumberValues(t *testing.T) {
 
 	t.Run("whole-forms", func(t *testing.T) {
 		trackContract(t, "CASE-023/mcp-number-whole-forms")
-		for _, points := range []any{2, json.RawMessage("2.0"), json.RawMessage("2e0")} {
-			doc := c023MCPQueryDocument(t, call(t, "query_metrics", "points", points))
+		for _, points := range []string{"2", "2.0", "2e0"} {
+			doc := c023MCPQueryDocument(t, call(t, "query_metrics", "points", json.RawMessage(points)))
 			if rows := queryObject(t, doc, "result", "query result")["data"].([]any); len(rows) != 2 {
 				t.Errorf("MCP points %s returns %d points, want 2", points, len(rows))
 			}
@@ -124,8 +125,14 @@ func TestMCPNumberValues(t *testing.T) {
 	t.Run("weights-limit-maximum", func(t *testing.T) {
 		trackContract(t, "W/mcp-limit-maximum")
 		for _, tool := range weightsTools {
-			refusedLimit(t, tool, 501)
 			c023MCPQueryDocument(t, call(t, tool, "cardinality_limit", 500))
+		}
+	})
+
+	t.Run("weights-limit-above-maximum", func(t *testing.T) {
+		trackContract(t, "W/mcp-limit-above-maximum")
+		for _, tool := range weightsTools {
+			refusedLimit(t, tool, 501)
 		}
 	})
 }

@@ -182,7 +182,7 @@ set at the end.
 | CASE-023/v1-data-invalid-options | the public v1 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |
 | CASE-023/v2-data-invalid-options | the public v2 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |
 | CASE-023/mcp-default-zero-options | missing, empty and whitespace-only MCP conditions mean ==0, while an operator without an operand applies to zero, for every condition grouping and the countif alias | n/a |  |
-| CASE-023/mcp-invalid-number | every number parameter of every MCP tool refuses a value that is not a whole number with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default | n/a | #26022 |
+| CASE-023/mcp-invalid-number | every parameter of the JSON type number in every MCP tool refuses a value that is not a whole number, other than null and an empty string, with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default | n/a | #26022 |
 | CASE-023/mcp-number-whole-forms | an MCP number parameter accepts a whole number written with a fraction or an exponent | n/a | #26022 |
 | CASE-023/mcp-number-empty | an MCP number parameter that is null or an empty string gives the same reply as without the parameter | n/a | #26022 |
 | CASE-023/mcp-hidden-dimension-selection | MCP query_metrics returns an explicitly requested hidden dimension series while leaving a visible peer query scoped to the requested dimension | n/a |  |
@@ -356,7 +356,8 @@ set at the end.
 | W/v1-host-scope | v1 weights respect the URL-selected host while v2/v3 retain explicit multi-node scope | n/a |  |
 | W/limit-mcp | MCP weights preserve caller default and minimum limits and descending raw scores while reporting exact-boundary truncation truthfully | n/a |  |
 | W/mcp-limit-minimum | the MCP weights tools refuse a cardinality_limit below 1 with a structured -32602 INVALID_PARAMS error naming the parameter | n/a | #26022 |
-| W/mcp-limit-maximum | the MCP weights tools accept the advertised maximum of cardinality_limit and refuse a greater one with a structured -32602 INVALID_PARAMS error naming the parameter | n/a | #26022 |
+| W/mcp-limit-maximum | the MCP weights tools accept the advertised maximum of cardinality_limit | n/a |  |
+| W/mcp-limit-above-maximum | the MCP weights tools refuse a cardinality_limit above the advertised maximum with a structured -32602 INVALID_PARAMS error naming the parameter | n/a | #26022 |
 | W/mcp-baseline | MCP find_correlated_metrics compares the query window with a baseline that ends at the requested baseline_before and has the requested length resized by the engine to a power-of-two multiple of the query window, whether the times are absolute or relative to the query window, or with the preceding window when they are omitted | n/a | #26010 |
 | W/mcp-baseline-inverted | MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error | n/a | #26010 |
 | W/mcp-baseline-after-invalid-time | MCP find_correlated_metrics refuses a baseline_after that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to baseline_before | n/a | #26011 |

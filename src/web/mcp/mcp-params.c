@@ -400,7 +400,8 @@ size_t mcp_params_extract_size(
                 return default_value;
             }
             size_t size_value = (size_t)value;
-            if (size_value < min_value || (max_value > 0 && size_value > max_value)) {
+            // on 32-bit builds the value may not fit in size_t
+            if ((int64_t)size_value != value || size_value < min_value || (max_value > 0 && size_value > max_value)) {
                 if (error) {
                     buffer_flush(error);
                     if (max_value > 0) {
