@@ -837,8 +837,9 @@ HTTP_VALIDATION http_request_validate(struct web_client *w) {
                                                                   &w->payload, &w->header_parse_expected_size);
 
         if(!is_it_valid) {
-            // the body framing state leaves 0 when the header section of a POST/PUT completes
-            if(!expected_before && w->header_parse_expected_size) {
+            // the body framing state leaves 0 when the header section of a POST/PUT completes;
+            // after a partial method, the check that follows web_client_valid_method() does it, with the method known
+            if(!method_was_partial && !expected_before && w->header_parse_expected_size) {
                 HTTP_VALIDATION headers = http_request_check_headers(request);
                 if(headers != HTTP_VALIDATION_OK)
                     return http_request_reject_headers(w, headers);

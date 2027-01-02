@@ -365,10 +365,16 @@ int web_client_header_parsing_unittest(void)
     static const struct {
         const char *headers;
         const char *rest;
+        HTTP_REQUEST_MODE mode;
     } split_transfer_encoding_cases[] = {
-        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n", ""},
-        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n", "test"},
-        {"GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", "4\r\nte"},
+        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "", HTTP_REQUEST_MODE_POST},
+        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "test", HTTP_REQUEST_MODE_POST},
+        {"PUT /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "", HTTP_REQUEST_MODE_PUT},
+        {"GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "4\r\nte", HTTP_REQUEST_MODE_GET},
     };
 
     for (size_t i = 0; i < sizeof(split_transfer_encoding_cases) / sizeof(split_transfer_encoding_cases[0]); i++) {
@@ -392,6 +398,11 @@ int web_client_header_parsing_unittest(void)
                 !web_client_has_wait_receive(w) && w->header_parse_tries == 0 && w->header_parse_last_size == 0 &&
                     w->header_parse_expected_size == 0,
                 "split transfer encoding case %zu: receive state was not reset after a split at %zu bytes",
+                i,
+                first);
+            WEB_CLIENT_TEST(
+                w->mode == split_transfer_encoding_cases[i].mode,
+                "split transfer encoding case %zu: wrong method recorded after a split at %zu bytes",
                 i,
                 first);
         }
