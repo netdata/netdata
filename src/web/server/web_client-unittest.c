@@ -361,7 +361,7 @@ int web_client_header_parsing_unittest(void)
             i);
     }
 
-    // it is rejected as soon as the header section completes, wherever the header section is split
+    // it is rejected as soon as the header section completes, wherever the request is split before that
     static const struct {
         const char *headers;
         const char *rest;
@@ -373,7 +373,7 @@ int web_client_header_parsing_unittest(void)
 
     for (size_t i = 0; i < sizeof(split_transfer_encoding_cases) / sizeof(split_transfer_encoding_cases[0]); i++) {
         const char *headers = split_transfer_encoding_cases[i].headers;
-        for (size_t first = 5; first < strlen(headers); first++) {
+        for (size_t first = 1; first < strlen(headers); first++) {
             web_client_reuse_from_cache(w);
             buffer_memcat(w->response.data, headers, first);
             WEB_CLIENT_TEST(
