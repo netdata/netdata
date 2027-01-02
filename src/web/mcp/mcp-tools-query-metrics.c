@@ -380,7 +380,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     
     // Check if context contains patterns
     if (simple_pattern_contains_wildcards(context, SIMPLE_PATTERN_DEFAULT_WEB_SEPARATORS)) {
-        buffer_sprintf(mcpc->error, "The 'context' parameter must be an exact context name, not a pattern. "
+        buffer_sprintf(mcpc->error, "The 'metric' parameter must be an exact context name, not a pattern. "
                                     "Wildcards or pattern separators are not supported. "
                                     "Use the " MCP_TOOL_LIST_METRICS " tool to discover exact context names.");
         return MCP_RC_BAD_REQUEST;
@@ -756,7 +756,7 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
                         "Values greater than 1 indicate multiple different metrics were averaged together.\n\n"
                         "Consider using:\n"
                         "- 'sum' aggregation for additive metrics\n"
-                        "- Include 'dimension' in group_by (e.g., 'instance,dimension')\n"
+                        "- Include 'dimension' in group_by (e.g., [\"instance\", \"dimension\"])\n"
                         "- Review the summary section to understand what's being aggregated");
                 }
                 buffer_json_object_close(mcpc->result);
