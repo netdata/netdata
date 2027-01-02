@@ -194,7 +194,7 @@ While most tools can be _configured_ for faster polling, their core architecture
 - Designed around 10-30 second scrape intervals; 1-second scraping is anti-pattern that overloads targets.
 - Pull model adds network latency to every collection
 - Grafana adds additional query latency on top
-- **Verdict**: Excellent for historical trending and long-term data analysis, but architecturally blind to micro-events. Not real-time.
+- **Verdict**: Suited to trends at 10-30 second resolution, but architecturally blind to micro-events. Not real-time.
 
 **Could Prometheus Be Real-Time?**
 Technically, yes, but practically, no. To match Netdata's data density:
