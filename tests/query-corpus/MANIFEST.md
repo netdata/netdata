@@ -339,6 +339,10 @@ set at the end.
 | L8/null2zero-post-processing | options=null2zero converts gap cells to numeric zero without altering non-gap values | n/a |  |
 | L8/nonzero-all-zero | nonzero filtering self-neutralizes when every selected dimension is all-zero so the result is not emptied | n/a |  |
 | L8/cardinality-limit | cardinality limiting keeps the top N-1 dimensions by absolute view sum and folds every remaining per-row value into one named remainder column | n/a |  |
+| L8/mcp-list-nodes-limit | MCP list_nodes returns no more nodes than cardinality_limit, and every matching node when there are not more | n/a | #26019 |
+| L8/mcp-list-nodes-limit-note | MCP list_nodes states how many nodes matched and how many it shows when cardinality_limit omits some, and adds no note otherwise | n/a | #26019 |
+| L8/mcp-nodes-details-limit | MCP get_nodes_details returns no more nodes than cardinality_limit, and every matching node when there are not more | n/a | #26019 |
+| L8/mcp-nodes-details-limit-note | MCP get_nodes_details states how many nodes matched and how many it shows when cardinality_limit omits some, and adds no note otherwise | n/a | #26019 |
 | W/limit-aliases | weights limit and cardinality_limit select the strongest physical dimensions with explicit cardinality_limit precedence | n/a |  |
 | W/limit-boundaries | weights omitted and zero caps preserve unlimited shape while exact and above-population caps report no truncation | n/a |  |
 | W/limit-invalid | weights HTTP endpoints reject malformed or overflowing supplied limits | n/a |  |
