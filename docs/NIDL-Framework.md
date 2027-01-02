@@ -431,7 +431,7 @@ Following this guide ensures your collector creates a coherent, navigable dashbo
 
 ### The Role of Netdata's Storage Efficiency
 
-Netdata's highly efficient storage engine (0.5 bytes per sample on the high-resolution tier) is crucial for the NIDL framework's success. This efficiency allows Netdata to:
+Netdata's highly efficient storage engine (0.6 bytes per sample on the high-resolution tier) is crucial for the NIDL framework's success. This efficiency allows Netdata to:
 
 *   **Collect data at multiple levels** (e.g., server, database, table) without significant storage penalties.
 *   **Pre-summarize at collection time**, rather than relying on expensive query-time aggregations.

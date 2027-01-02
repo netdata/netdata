@@ -27,8 +27,8 @@ gantt
     axisFormat    
     todayMarker off
     tier0, 14d       :a1, 2023-12-24, 7d
-    tier1, 60d       :a2, 2023-12-01, 30d
-    tier2, 365d      :a3, 2023-11-02, 59d
+    tier1, 3mo       :a2, 2023-12-01, 30d
+    tier2, 2y        :a3, 2023-11-02, 59d
 ```
 
 `dbengine` supports up to five tiers. By default, three tiers are used:
@@ -57,7 +57,9 @@ Netdata Agent metrics storage is limited to 3 GiB by default (configurable), usi
 
 Data is deleted when retention enforcement detects that **either** the size limit or the time limit has been reached, whichever comes first. Actual disk usage may temporarily exceed the configured size limit because retention size is a soft target, not a hard cap. For the detailed enforcement behavior, see [Retention Size Enforcement](/src/database/README.md#retention-size-enforcement).
 
-In practice, with default settings and an ingestion rate of about 4,000 metrics per second, Netdata provides about 14 days of high resolution (per-second) data, 3 months of medium resolution (per-minute) data, and more than 1 year of low resolution (per-hour) data.
+In practice, with default settings and an ingestion rate of about 1,500 metrics per second, Netdata provides about 14 days of high resolution (per-second) data, almost 3 months of medium resolution (per-minute) data, and 2 years of low resolution (per-hour) data. At 4,000 metrics per second, the 1 GiB size limits are reached first, after about 5 days, 1 month, and 1.7 years.
+
+To keep longer history, raise both the size and the time limit of each tier. To estimate the size of a tier, multiply the metrics it stores by the points per metric in the period and by the bytes per sample in the table above. For example, 5 years of per-hour data for 4,000 metrics need about 3 GiB, before headroom.
 
 These limits are fully configurable. See [Changing how long Netdata stores metrics](/src/database/CONFIGURATION.md#tiers).
 

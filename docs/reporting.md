@@ -240,7 +240,7 @@ Power BI, Tableau, and similar tools can consume this JSON through their data tr
 
 #### Database export connectors
 
-For persistent storage and historical analysis, export metrics to a database:
+With the default `dbengine` database mode, Netdata keeps long-term history itself, in [tiered storage](/src/database/CONFIGURATION.md#tiers). To analyze metrics next to other data in a database you already use, export them:
 
 | Database | Connector |
 |----------|-----------|
@@ -258,7 +258,7 @@ See [Export Metrics to External Time-Series Databases](/docs/exporting-metrics/R
 - Existing BI infrastructure with established workflows
 - Requirement to combine Netdata data with other business data sources
 - Custom visualization needs not covered by built-in dashboards
-- Long-term archival beyond Netdata's retention
+- Archival in a database your organization already runs
 - Compliance requirements for data export
 
 ## Choosing the right method

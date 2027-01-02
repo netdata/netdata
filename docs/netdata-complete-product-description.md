@@ -1217,7 +1217,7 @@ Netdata's standard figures, used consistently across Netdata materials:
 - **80% faster MTTR**
 - **~25% reduction in infrastructure downtime**
 - **Zero data loss:** per-second samples are collected without sampling, and Parents back-fill gaps through replication
-- **1.5 million downloads per day**; **688M+ Docker Hub pulls**
+- **1.5 million downloads per day**; **700M+ Docker Hub pulls**
 - **4.5+ billion metrics per second** processed globally
 - **Logs without pipelines:** Logs Monitoring queries logs where they are generated, with no shipping or pipeline to operate
 - **Console replacement:** Functions provide browser-based, live inspection of processes, services, connections, logs and more, replacing SSH sessions for troubleshooting
@@ -1353,7 +1353,7 @@ It is an autonomous agent that investigates alerts and anomaly clusters day and 
 No. Netdata scales to 100,000+ nodes: Agents run on every system, Netdata Parents centralize the data of about 500 nodes each as a planning unit, and Netdata Cloud unifies all of them. The same Agent also runs on a single server.
 
 **Does Netdata keep long-term history?**
-Yes. By default, every Agent and Parent keeps per-second data for 14 days, per-minute data for 3 months and per-hour data for 2 years, and every tier is configurable by time and size.
+Yes. Long-term history is built in and needs no external storage. By default, every Agent and Parent keeps per-second data for 14 days, per-minute data for 3 months and per-hour data for 2 years, with each tier also limited to 1 GiB, whichever comes first. Raise the time and size limits of a tier to keep years of history on your own disks.
 
 **Does Netdata do APM and distributed tracing?**
 Yes. Netdata receives OpenTelemetry traces over OTLP, stores and indexes every span, charts request rate, errors and duration per service, computes RED for any slice of traffic at query time, and builds a service map. See [Application Performance Monitoring](#application-performance-monitoring).
