@@ -432,6 +432,21 @@ static void websocket_thread_process_commands(WEBSOCKET_THREAD *wth) {
                 internal_fatal(wsc->wth != wth, "Client %u added to wrong thread", header.id);
                 wsc->wth = wth;
                 if (websocket_thread_add_client(wth, wsc)) {
+                    nd_log(NDLS_DAEMON, NDLP_DEBUG,
+                           "WebSocket connection established with %s:%s using protocol: %s (client ID: %u, thread: %zu), "
+                           "compression: %s (client context takeover: %s, server context takeover: %s, "
+                           "client window bits: %d, server window bits: %d), "
+                           "max outbound frame size: %zu bytes",
+                           wsc->client_ip, wsc->client_port,
+                           WEBSOCKET_PROTOCOL_2str(wsc->protocol),
+                           wsc->id, wth->id,
+                           wsc->compression.enabled ? "enabled" : "disabled",
+                           wsc->compression.client_context_takeover ? "enabled" : "disabled",
+                           wsc->compression.server_context_takeover ? "enabled" : "disabled",
+                           wsc->compression.client_max_window_bits,
+                           wsc->compression.server_max_window_bits,
+                           wsc->max_outbound_frame_size);
+
                     // Call the on_connect callback if provided to notify protocol handler of new client
                     if (wsc->on_connect) {
                         websocket_debug(wsc, "Calling on_connect callback for protocol %s", WEBSOCKET_PROTOCOL_2str(wsc->protocol));
