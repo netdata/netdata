@@ -703,8 +703,13 @@
     "proves": "the MCP initialize response uses the requested protocol version, reports non-empty server identity and tool capability metadata, returns a valid session, and accepts the initialized notification"
   },
   {
-    "name": "CASE-023/mcp-next-steps-accepted",
-    "proves": "MCP query_metrics accepts every grouping and filter that the reply of get_metrics_details suggests for it",
+    "name": "CASE-023/mcp-next-steps-groupings",
+    "proves": "MCP query_metrics accepts every grouping that the reply of get_metrics_details suggests for it, and the reply suggests one for dimensions, instances and labels",
+    "fixed_by": "#26025"
+  },
+  {
+    "name": "CASE-023/mcp-next-steps-filters",
+    "proves": "MCP query_metrics accepts every filter that the reply of get_metrics_details suggests for it, and the reply suggests one for dimensions, instances and labels",
     "fixed_by": "#26025"
   },
   {
