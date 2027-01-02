@@ -67,6 +67,14 @@ typedef struct parser_user_object {
     struct plugind *cd;
     int trust_durations;
     RRDLABELS *new_host_labels;
+
+    // the charts this plugin may write, see pluginsd_chart_owners.h
+    struct {
+        bool skip;                           // the scope is a chart of another plugin: ignore its lines
+        bool retire;                         // this plugin made the scope chart obsolete: give it up when the scope ends
+        DICTIONARY *refused;                 // the charts whose definition was refused, until they are defined again
+    } chart_owner;
+
     size_t clabel_count;
     bool clabel_changed;                     // any CLABEL in this commit changed a key, value or source
     size_t data_collections_count;

@@ -167,8 +167,6 @@ struct rrdset {
     uint16_t collection_modulo;                     // tier1/2 spread over time
     RRDSET_FLAGS flags;                             // flags
 
-    pid_t collector_tid;
-
     DICTIONARY *rrddim_root_index;                  // dimensions index
 
     rrd_ml_chart_t *ml_chart;

@@ -7,6 +7,7 @@
 #include "pluginsd_functions.h"
 #include "pluginsd_dyncfg.h"
 #include "pluginsd_replication.h"
+#include "pluginsd_chart_owners.h"
 #include "database/rrdset-pluginsd-array.h"
 #include "database/rrddim-collection.h"
 
@@ -180,10 +181,22 @@ static inline void pluginsd_clear_scope_chart(PARSER *parser, const char *keywor
         parser->user.st_ref.scope = NULL;
     }
 
+    // last, because from here on another plugin can define the chart
+    if(unlikely(parser->user.chart_owner.retire) && st)
+        pluginsd_chart_owner_release(parser, st->rrdhost, rrdset_id(st));
+
+    parser->user.chart_owner.retire = false;
+    parser->user.chart_owner.skip = false;
     parser->user.st = NULL;
     parser->user.cleanup_slots = false;
     parser->user.clabel_count = 0;
     parser->user.clabel_changed = false;
+}
+
+// The scope is a chart that another plugin collects: the lines of this plugin for it are ignored, until its next scope.
+static inline void pluginsd_skip_scope_chart(PARSER *parser, const char *keyword) {
+    pluginsd_clear_scope_chart(parser, keyword, NULL);
+    parser->user.chart_owner.skip = true;
 }
 
 // Makes host the host the plugin collects into (parser->user.host). Every switch of the selected host
@@ -288,6 +301,10 @@ static ALWAYS_INLINE bool pluginsd_set_scope_chart(PARSER *parser, RRDSET *st, c
         sta = parser->user.st_ref.scope;
         parser->user.st_ref.scope = NULL;
     }
+
+    // this plugin uses the chart it had made obsolete again
+    if(old_st == st)
+        parser->user.chart_owner.retire = false;
 
     // Access old_st's array in pluginsd_clear_scope_chart while old_st->collector_tid is still set.
     // Preserve the new chart tid for the old_st == st re-scope case.

@@ -16,6 +16,9 @@ static inline PARSER_RC pluginsd_set(char **words, size_t num_words, PARSER *par
     RRDHOST *host = pluginsd_require_scope_host(parser, PLUGINSD_KEYWORD_SET);
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
+    if(unlikely(parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
+
     RRDSET *st = pluginsd_require_scope_chart(parser, PLUGINSD_KEYWORD_SET, PLUGINSD_KEYWORD_CHART);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
@@ -44,6 +47,16 @@ static inline PARSER_RC pluginsd_begin(char **words, size_t num_words, PARSER *p
 
     RRDHOST *host = pluginsd_require_scope_host(parser, PLUGINSD_KEYWORD_BEGIN);
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
+
+    if(SERVING_PLUGINSD(parser)) {
+        if(likely(id && *id) && unlikely(!pluginsd_chart_owner_claim(parser, host, id, PLUGINSD_KEYWORD_BEGIN))) {
+            pluginsd_skip_scope_chart(parser, PLUGINSD_KEYWORD_BEGIN);
+            return PARSER_RC_OK;
+        }
+
+        // the chart slots of the host are for its single streaming receiver, not for plugins that run in parallel
+        slot = -1;
+    }
 
     RRDSET *st = pluginsd_rrdset_cache_get_from_slot(parser, host, id, slot, PLUGINSD_KEYWORD_BEGIN);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
@@ -93,6 +106,13 @@ static inline PARSER_RC pluginsd_end(char **words, size_t num_words, PARSER *par
     RRDHOST *host = pluginsd_require_scope_host(parser, PLUGINSD_KEYWORD_END);
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
+    if(unlikely(parser->user.chart_owner.skip)) {
+        // the plugin works, so it must not look like one that collects nothing
+        pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_END, NULL);
+        parser->user.data_collections_count++;
+        return PARSER_RC_OK;
+    }
+
     RRDSET *st = pluginsd_require_scope_chart(parser, PLUGINSD_KEYWORD_END, PLUGINSD_KEYWORD_BEGIN);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
@@ -100,6 +120,9 @@ static inline PARSER_RC pluginsd_end(char **words, size_t num_words, PARSER *par
     if(likely(!rrdset_flag_check(st, RRDSET_FLAG_COLLECTION_FINISHED)) &&
        unlikely(!pluginsd_revive_scope_chart(parser, st, PLUGINSD_KEYWORD_END)))
         return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
+
+    // the chart is collected again, and it stays ours while rrdset_timed_done() runs
+    parser->user.chart_owner.retire = false;
 
     pluginsd_clear_scope_chart(parser, PLUGINSD_KEYWORD_END, NULL);
     parser->user.data_collections_count++;
@@ -680,6 +703,20 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
     if (unlikely(!units))
         units = "unknown";
 
+    if(SERVING_PLUGINSD(parser)) {
+        // as rrdset_create() builds it
+        char full_id[RRD_ID_LENGTH_MAX + 1];
+        snprintfz(full_id, RRD_ID_LENGTH_MAX, "%s.%s", type, id);
+
+        // before rrdset_create(), which changes the metadata of an existing chart
+        if(unlikely(!pluginsd_chart_owner_claim(parser, host, full_id, PLUGINSD_KEYWORD_CHART))) {
+            pluginsd_skip_scope_chart(parser, PLUGINSD_KEYWORD_CHART);
+            return PARSER_RC_OK;
+        }
+
+        slot = -1; // see pluginsd_begin()
+    }
+
     // a BEGIN2 left without END2 must reach the parent before this definition: an obsolete definition sent
     // first would be revived there by that BEGIN2
     if(unlikely(parser->user.v2.stream_buffer.wb))
@@ -730,6 +767,7 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
             return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
 
         pluginsd_rrdset_cache_put_to_slot(parser, st, slot, obsolete);
+        parser->user.chart_owner.retire = obsolete && SERVING_PLUGINSD(parser);
         if(SERVING_STREAMING(parser))
             rrdset_set_update_every_s(st, st->update_every);
     }
@@ -753,6 +791,9 @@ static inline PARSER_RC pluginsd_dimension(char **words, size_t num_words, PARSE
 
     RRDHOST *host = pluginsd_require_scope_host(parser, PLUGINSD_KEYWORD_DIMENSION);
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
+
+    if(unlikely(parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
 
     RRDSET *st = pluginsd_require_scope_chart(parser, PLUGINSD_KEYWORD_DIMENSION, PLUGINSD_KEYWORD_CHART);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
@@ -847,7 +888,7 @@ static inline PARSER_RC pluginsd_variable(char **words, size_t num_words, PARSER
 
     RRDSET *st = pluginsd_get_scope_chart(parser);
 
-    int global = (st) ? 0 : 1;
+    int global = (st || parser->user.chart_owner.skip) ? 0 : 1;
 
     if (name && *name) {
         if ((strcmp(name, "GLOBAL") == 0 || strcmp(name, "HOST") == 0)) {
@@ -860,6 +901,9 @@ static inline PARSER_RC pluginsd_variable(char **words, size_t num_words, PARSER
             value = get_word(words, num_words, 3);
         }
     }
+
+    if (unlikely(!global && parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
 
     if (unlikely(!name || !*name))
         return PLUGINSD_PROTOCOL_ERROR(PLUGINSD_KEYWORD_VARIABLE, "missing variable name");
@@ -1046,6 +1090,9 @@ static inline PARSER_RC pluginsd_clabel(char **words, size_t num_words, PARSER *
         return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
     }
 
+    if(unlikely(parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
+
     RRDSET *st = pluginsd_get_scope_chart(parser);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(PLUGINSD_KEYWORD_CLABEL, "Got CHART LABEL without a chart");
 
@@ -1061,6 +1108,9 @@ static inline PARSER_RC pluginsd_clabel(char **words, size_t num_words, PARSER *
 static inline PARSER_RC pluginsd_clabel_commit(char **words __maybe_unused, size_t num_words __maybe_unused, PARSER *parser) {
     RRDHOST *host = pluginsd_require_scope_host(parser, PLUGINSD_KEYWORD_CLABEL_COMMIT);
     if(!host) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
+
+    if(unlikely(parser->user.chart_owner.skip))
+        return PARSER_RC_OK;
 
     RRDSET *st = pluginsd_require_scope_chart(parser, PLUGINSD_KEYWORD_CLABEL_COMMIT, PLUGINSD_KEYWORD_BEGIN);
     if(!st) return PLUGINSD_PROTOCOL_ERROR(NULL, NULL);
@@ -1535,6 +1585,7 @@ void pluginsd_process_cleanup(PARSER *parser) {
     if(!parser) return;
 
     pluginsd_cleanup_v2(parser);
+    pluginsd_chart_owner_release_all(parser);
     pluginsd_host_define_cleanup(parser);
 
     rrdlabels_destroy(parser->user.new_host_labels);
@@ -1716,13 +1767,8 @@ inline size_t pluginsd_process(RRDHOST *host, struct plugind *cd, int fd_input, 
         pluginsd_vnodes_index_destroy(parser);
     }
 
-    // mark all charts of this plugin as obsolete
-    RRDSET *st;
-    rrdset_foreach_read(st, localhost) {
-        if(st->collector_tid == gettid_cached())
-            rrdset_is_obsolete___safe_from_collector_thread(st);
-    }
-    rrdset_foreach_done(st);
+    // mark all charts of this plugin as obsolete; it owns them until pluginsd_process_cleanup()
+    pluginsd_chart_owner_obsolete_all(parser, localhost);
 
     // Invalidate the collector and drain in-flight dispatchers BEFORE freeing
     // the parser: cancel/progress callbacks registered by this plugin's
@@ -1730,7 +1776,7 @@ inline size_t pluginsd_process(RRDHOST *host, struct plugind *cd, int fd_input, 
     // dispatcher drain (defense-in-depth on the plugin path; the streaming
     // path has no per-receiver equivalent - its collector is per stream
     // thread - and relies on the transport lifetime instead). Safe to
-    // reorder: the obsolete-charts sweep above keys on collector_tid, the
+    // reorder: the obsolete-charts sweep above keys on the chart owners, the
     // vnode snapshot was taken earlier, and nrpc_serving_finished() is
     // idempotent per worker iteration.
     nrpc_serving_finished();

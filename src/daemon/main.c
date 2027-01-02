@@ -238,6 +238,7 @@ int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
 int pluginsd_sample_times_unittest(void);
 int pluginsd_obsolete_dimension_unittest(void);
+int pluginsd_chart_owners_unittest(void);
 int websocket_compression_unittest(void);
 int websocket_client_removal_unittest(void);
 int web_client_registry_cookie_unittest(void);
@@ -662,6 +663,7 @@ int netdata_main(int argc, char **argv) {
                             if (aclk_node_id_unittest()) return 1;
                             if (pluginsd_sample_times_unittest()) return 1;
                             if (pluginsd_obsolete_dimension_unittest()) return 1;
+                            if (pluginsd_chart_owners_unittest()) return 1;
                             if (pluginsd_ipmi_unittest()) return 1;
                             if (nrpc_catalog_unittest()) return 1;
                             if (mcp_execute_function_access_unittest()) return 1;
@@ -868,6 +870,8 @@ int netdata_main(int argc, char **argv) {
                             return unittest_run_with_rrd(pluginsd_sample_times_unittest);
                         else if(strcmp(optarg, "pluginsd-obsolete-dimension") == 0)
                             return unittest_run_with_rrd(pluginsd_obsolete_dimension_unittest);
+                        else if(strcmp(optarg, "pluginsd-chart-owners") == 0)
+                            return unittest_run_with_rrd(pluginsd_chart_owners_unittest);
                         else if(strcmp(optarg, "pluginsd-ipmi") == 0) {
                             unittest_running = true;
                             return pluginsd_ipmi_unittest();
