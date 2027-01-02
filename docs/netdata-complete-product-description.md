@@ -1217,7 +1217,7 @@ Netdata's standard figures, used consistently across Netdata materials:
 - **80% faster MTTR**
 - **~25% reduction in infrastructure downtime**
 - **Zero data loss:** per-second samples are collected without sampling, and Parents back-fill gaps through replication
-- **1.5 million downloads per day**; **688M+ Docker Hub pulls**
+- **1.5 million downloads per day**; **700M+ Docker Hub pulls**
 - **4.5+ billion metrics per second** processed globally
 - **Logs without pipelines:** Logs Monitoring queries logs where they are generated, with no shipping or pipeline to operate
 - **Console replacement:** Functions provide browser-based, live inspection of processes, services, connections, logs and more, replacing SSH sessions for troubleshooting
