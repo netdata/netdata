@@ -22,6 +22,7 @@ typedef enum __attribute__((packed)) {
     HTTP_VALIDATION_REDIRECT,
     HTTP_VALIDATION_URI_TOO_LONG,
     HTTP_VALIDATION_MALFORMED_HEADER,
+    HTTP_VALIDATION_TRANSFER_ENCODING,
 } HTTP_VALIDATION;
 
 typedef enum __attribute__((packed)) {

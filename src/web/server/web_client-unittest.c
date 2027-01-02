@@ -316,6 +316,125 @@ int web_client_header_parsing_unittest(void)
             "websocket flags survived to the next request on the connection");
     }
 
+    // a request with Transfer-Encoding is rejected, whatever its method, its value and its Content-Length
+    static const char *transfer_encoding_cases[] = {
+        "GET /api/v1/info HTTP/1.1\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nte",
+        "GET /api/v1/info HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "DELETE /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "OPTIONS /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "STREAM key=x&hostname=h HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+        // the body never arrives, arrives without a Content-Length, or arrives with one that fits it or does not
+        "POST /api/v1/info HTTP/1.1\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "PUT /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        "POST /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 14\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        "POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        "POST /api/v1/info HTTP/1.1\r\nContent-Length: 40\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        // the case of the name, the whitespace around the value, and the value do not matter
+        "GET /api/v1/info HTTP/1.1\r\ntransfer-encoding:chunked\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTRANSFER-ENCODING:\t chunked \t\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: identity\r\n\r\n",
+        "GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding:\r\n\r\n",
+        // a request target that cannot be decoded does not hide it
+        "GET /%zz HTTP/1.1\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",
+    };
+
+    for (size_t i = 0; i < sizeof(transfer_encoding_cases) / sizeof(transfer_encoding_cases[0]); i++) {
+        web_client_reuse_from_cache(w);
+        buffer_strcat(w->response.data, transfer_encoding_cases[i]);
+
+        HTTP_VALIDATION validation = http_request_validate(w);
+        WEB_CLIENT_TEST(
+            validation == HTTP_VALIDATION_TRANSFER_ENCODING,
+            "transfer encoding case %zu: validation is %d, expected HTTP_VALIDATION_TRANSFER_ENCODING",
+            i,
+            (int)validation);
+        WEB_CLIENT_TEST(
+            !web_client_has_keepalive(w) && !web_client_has_wait_receive(w),
+            "transfer encoding case %zu: the connection still accepts requests",
+            i);
+        WEB_CLIENT_TEST(
+            w->header_parse_tries == 0 && w->header_parse_last_size == 0 && w->header_parse_expected_size == 0,
+            "transfer encoding case %zu: request parse state was not reset",
+            i);
+    }
+
+    // it is rejected as soon as the header section completes, wherever the request is split before that
+    static const struct {
+        const char *headers;
+        const char *rest;
+        HTTP_REQUEST_MODE mode;
+    } split_transfer_encoding_cases[] = {
+        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "", HTTP_REQUEST_MODE_POST},
+        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "test", HTTP_REQUEST_MODE_POST},
+        {"PUT /api/v1/info HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "", HTTP_REQUEST_MODE_PUT},
+        {"GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n",
+         "4\r\nte", HTTP_REQUEST_MODE_GET},
+    };
+
+    for (size_t i = 0; i < sizeof(split_transfer_encoding_cases) / sizeof(split_transfer_encoding_cases[0]); i++) {
+        const char *headers = split_transfer_encoding_cases[i].headers;
+        for (size_t first = 1; first < strlen(headers); first++) {
+            web_client_reuse_from_cache(w);
+            buffer_memcat(w->response.data, headers, first);
+            WEB_CLIENT_TEST(
+                http_request_validate(w) == HTTP_VALIDATION_INCOMPLETE,
+                "split transfer encoding case %zu: first %zu bytes were not incomplete",
+                i,
+                first);
+            buffer_strcat(w->response.data, &headers[first]);
+            buffer_strcat(w->response.data, split_transfer_encoding_cases[i].rest);
+            WEB_CLIENT_TEST(
+                http_request_validate(w) == HTTP_VALIDATION_TRANSFER_ENCODING,
+                "split transfer encoding case %zu: not rejected after a split at %zu bytes",
+                i,
+                first);
+            WEB_CLIENT_TEST(
+                !web_client_has_wait_receive(w) && w->header_parse_tries == 0 && w->header_parse_last_size == 0 &&
+                    w->header_parse_expected_size == 0,
+                "split transfer encoding case %zu: receive state was not reset after a split at %zu bytes",
+                i,
+                first);
+            WEB_CLIENT_TEST(
+                w->mode == split_transfer_encoding_cases[i].mode,
+                "split transfer encoding case %zu: wrong method recorded after a split at %zu bytes",
+                i,
+                first);
+        }
+    }
+
+    // malformed header lines are reported first, and only a header of that exact name counts
+    static const struct {
+        const char *request;
+        HTTP_VALIDATION validation;
+    } not_transfer_encoding_cases[] = {
+        {"GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\nJunk\r\n\r\n", HTTP_VALIDATION_MALFORMED_HEADER},
+        {"POST /api/v1/info HTTP/1.1\r\nTransfer-Encoding: chunked\r\nJunk\r\n\r\n", HTTP_VALIDATION_MALFORMED_HEADER},
+        {"GET /api/v1/info HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n", HTTP_VALIDATION_MALFORMED_HEADER},
+        {"GET /api/v1/info HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\nTE: trailers\r\n\r\n", HTTP_VALIDATION_OK},
+        {"GET /api/v1/info HTTP/1.1\r\nX-Note: Transfer-Encoding: chunked\r\n\r\n", HTTP_VALIDATION_OK},
+        {"POST /api/v1/info HTTP/1.1\r\nContent-Length: 36\r\n\r\n\r\nTransfer-Encoding: chunked\r\n\r\ntest",
+         HTTP_VALIDATION_OK},
+    };
+
+    for (size_t i = 0; i < sizeof(not_transfer_encoding_cases) / sizeof(not_transfer_encoding_cases[0]); i++) {
+        web_client_reuse_from_cache(w);
+        buffer_strcat(w->response.data, not_transfer_encoding_cases[i].request);
+
+        HTTP_VALIDATION validation = http_request_validate(w);
+        WEB_CLIENT_TEST(
+            validation == not_transfer_encoding_cases[i].validation,
+            "not transfer encoding case %zu: validation is %d, expected %d",
+            i,
+            (int)validation,
+            (int)not_transfer_encoding_cases[i].validation);
+    }
+
     // POST/PUT framing reads Content-Length and Content-Type only as header names at the start of a header line
     static const struct {
         const char *request;
