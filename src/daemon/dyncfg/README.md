@@ -37,8 +37,9 @@ Each node keeps the saved state separate from its published source and current s
 
 A save writes a temporary file next to the record and renames it into place.
 If the save fails, the previous record stays in place. The Agent refuses the save if it cannot write
-the record, create a file in the record's directory, or keep the record's owner, group and permission
-bits. It does not copy ACLs. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
+the record, create a file in the record's directory, or keep the record's owner and group. Records can
+hold credentials: new ones are created with mode 0600, and a replaced record keeps only the owner's
+permission bits. ACLs are not copied. A crash during the save can leave a `.dyncfg-XXXXXX` file, which the
 startup scan ignores. Removing a record first renames it to such a file, so a crash in the middle of
 a removal can leave the configuration removed. If that file cannot be deleted, Remove returns HTTP 500
 although the configuration is gone, and the log names the file to delete by hand.

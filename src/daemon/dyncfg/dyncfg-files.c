@@ -152,14 +152,16 @@ static bool save_error(const char *action, const char *filename) {
     return false;
 }
 
-// Keeps the owner, the group and the permission bits. ACLs are not copied.
+// Keeps the owner, the group and the owner's permission bits. ACLs are not copied.
+// Job payloads are submitted by users and routinely carry credentials (database passwords, SNMP communities,
+// API tokens): a record saved group or world readable by an older agent becomes private when it is replaced.
 static bool copy_access(int fd, const struct stat *old) {
     struct stat st;
     if(fstat(fd, &st) != 0)
         return false;
     if((st.st_uid != old->st_uid || st.st_gid != old->st_gid) && fchown(fd, old->st_uid, old->st_gid) != 0)
         return false;
-    return fchmod(fd, old->st_mode & 0777) == 0;
+    return fchmod(fd, old->st_mode & 0700) == 0;
 }
 
 // Always closes fp. Success means the complete record reached the storage.
@@ -263,11 +265,11 @@ static bool find_record(const char *filename, char target[PATH_MAX], struct stat
     return !error;
 }
 
-// A replacement stays private until it gets the access of the old record.
+// Private from the start, whatever the umask: see copy_access()
 static char *write_temporary(const char *target, const struct stat *old, const char *id, const DYNCFG *df,
                              const struct dyncfg_saved_state *state) {
     CLEAN_CHAR_P *tmp = temporary_name(target);
-    int fd = tmp ? open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, old ? 0600 : 0666) : -1;
+    int fd = tmp ? open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600) : -1;
     if(fd == -1) {
         save_error("create a temporary file for", target);
         return NULL;

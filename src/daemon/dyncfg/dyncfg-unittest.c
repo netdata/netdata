@@ -2236,9 +2236,10 @@ static void dyncfg_save_unittest(void) {
 
 #ifndef OS_WINDOWS
     struct stat st;
-    dyncfg_file_unittest_check(chmod(path, 0604) == 0 && dyncfg_save_unittest_payload(id, &df, "{\"v\":3}") &&
-                               stat(path, &st) == 0 && (st.st_mode & 07777) == 0604,
-                               "replacement keeps the permissions");
+    dyncfg_file_unittest_check(stat(path, &st) == 0 && (st.st_mode & 07777) == 0600, "a new record is private");
+    dyncfg_file_unittest_check(chmod(path, 0764) == 0 && dyncfg_save_unittest_payload(id, &df, "{\"v\":3}") &&
+                               stat(path, &st) == 0 && (st.st_mode & 07777) == 0700,
+                               "replacement keeps only the owner's permissions");
 
     CLEAN_CHAR_P *before = dyncfg_save_unittest_read(name);
     dyncfg_file_unittest_check(dyncfg_save_unittest_too_big(id, &df), "replacement fails in the middle");
@@ -2538,10 +2539,8 @@ static void dyncfg_inline_live_unittest(void) {
     inline_live_test_expect(&t, add, "{\"v\":1}", DYNCFG_RESP_ACCEPTED, 1, "Add after the failures");
 #ifndef OS_WINDOWS
     struct stat st;
-    mode_t mask = umask(0);
-    umask(mask);
-    dyncfg_file_unittest_check(stat(file, &st) == 0 && (st.st_mode & 0777) == (0666 & ~mask),
-                               "a new record gets the default permissions");
+    dyncfg_file_unittest_check(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600,
+                               "a new inline record is private");
 #endif
 
     // storage failures and retries; the handler starts enabled, then disabled
