@@ -54,7 +54,6 @@ typedef struct {
 gorilla_writer_t gorilla_writer_init(gorilla_buffer_t *gbuf, size_t n);
 void gorilla_writer_add_buffer(gorilla_writer_t *gw, gorilla_buffer_t *gbuf, size_t n);
 bool gorilla_writer_write(gorilla_writer_t *gw, uint32_t number);
-uint32_t gorilla_writer_entries(const gorilla_writer_t *gw);
 
 struct aral;
 void gorilla_writer_aral_unmark(const gorilla_writer_t *gw, struct aral *ar);
@@ -68,8 +67,9 @@ uint32_t gorilla_writer_optimal_nbytes(const gorilla_writer_t *gw);
 bool gorilla_writer_serialize(const gorilla_writer_t *gw, uint8_t *dst, uint32_t dst_size);
 
 bool gorilla_buffer_patch(gorilla_buffer_t *buf, size_t nbuffers, uint32_t *entries);
-gorilla_reader_t gorilla_reader_init(gorilla_buffer_t *buf);
+gorilla_reader_t gorilla_reader_init(const gorilla_buffer_t *buf);
 bool gorilla_reader_read(gorilla_reader_t *gr, uint32_t *number);
+gorilla_reader_t gorilla_reader_seek(const gorilla_buffer_t *head, uint32_t position, uint32_t *total);
 
 #define RRDENG_GORILLA_32BIT_SLOT_BYTES sizeof(uint32_t)
 #define RRDENG_GORILLA_32BIT_SLOT_BITS (RRDENG_GORILLA_32BIT_SLOT_BYTES * CHAR_BIT)
