@@ -21,6 +21,11 @@ You can send notifications to PagerDuty using Netdata's Agent alert notification
 
 <img src="https://img.shields.io/badge/maintained%20by-Netdata-%2300ab44" alt="Maintained by Netdata" />
 
+## Limitations
+
+An alert has one PagerDuty incident until it clears, and repeat notifications are added to that incident. Netdata doesn't send the CLEAR with `no-clear-notification` or a `|noclear` recipient, or when the previous status wasn't WARNING or CRITICAL, for example after UNDEFINED or when the alert clears during an Agent restart. In these cases, close the incident yourself, or the next occurrence is added to it too.
+
+
 ## Setup
 
 
