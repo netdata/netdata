@@ -540,7 +540,8 @@ bool claim_agent_from_claim_conf(void) {
 
     errno_clear();
     char *filename = filename_from_path_entry_strdupz(netdata_configured_user_config_dir, "claim.conf");
-    bool loaded = inicfg_load(&claim_config, filename, 1, NULL);
+    // name the section, so that options removed from the file do not survive a reload
+    bool loaded = inicfg_load(&claim_config, filename, 1, CONFIG_SECTION_GLOBAL);
     freez(filename);
 
     if(loaded) {

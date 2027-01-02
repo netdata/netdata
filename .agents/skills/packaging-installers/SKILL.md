@@ -73,8 +73,10 @@ run the installation procedures in linked operator docs. Action boundaries remai
   `Netdata/Collectors` event channel; for a firewall rule, `Get-NetFirewallRule` with its application filter after
   install, upgrade and uninstall. In CI, `windows-test` installs that MSI, checks the Agent's linking and the
   `ha.plugin.exe` rule (`.github/scripts/windows-ha-firewall-check.ps1`), then uninstalls it and checks the rule is
-  gone; it does not test an upgrade or a second Windows version. Selected Go packages run on Windows in
-  `Go Windows tests (src/go)` (`src/go/docs/ci-tests.md`).
+  gone; it does not test an upgrade or a second Windows version. It also installs the same MSI again and checks that
+  the Agent keeps its PID (`.github/scripts/windows-reinstall-check.ps1`): in that maintenance run no component changes,
+  so custom actions in `netdata.wxs.in` that stop or remove something need a condition. Selected Go packages run on
+  Windows in `Go Windows tests (src/go)` (`src/go/docs/ci-tests.md`).
 - For plugin shutdown/drain checks, reproduce the deployment's signal delivery. `systemctl stop` can signal the
   whole control group and hide a defect in Agent-owned child cleanup; Docker normally signals the main process.
   Prove queued data was absent before stopping and persisted before the next periodic flush, then verify it after

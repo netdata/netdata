@@ -230,6 +230,8 @@ Automatic updates require internet access and are not possible on air-gapped sys
 
 This setup will automatically download and install the latest Netdata build (stable or nightly) daily at your preferred time.
 
+On days without a new release, the installer finds the same version already installed and leaves the running Agent alone.
+
 #### 1. Create the directory and updater script
 
 Run one of these PowerShell commands **as Administrator** (choose stable or nightly). Creating directories in `ProgramData` and running Task Scheduler with the highest privileges requires administrator access.
