@@ -676,3 +676,87 @@ func TestWeightsLimitMCP(t *testing.T) {
 		})
 	}
 }
+
+func TestWeightsMCPBaseline(t *testing.T) {
+	registerContract(t, "W/mcp-baseline")
+	registerContract(t, "W/mcp-baseline-inverted")
+	ch := weightsLimitChart("fixture.mcpbaseline", "fixture.mcpbaseline", []int{1, 2}, true)
+	weightsSettle(t, "weights-mcp-baseline", guid(456), ch)
+	init := c023MCPPost(t, 1, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26", "capabilities": map[string]any{},
+		"clientInfo": map[string]any{"name": "query-corpus", "version": "1"},
+	}, "")
+	c023MCPNotify(t, "notifications/initialized", map[string]any{}, init.Session)
+
+	// The dimensions are 10 up to wSplit, then d0000 is 20 and d0001 is 30.
+	changed := map[string]float64{"d0000": 1, "d0001": 2}
+	// The default window has 31 samples and the first one is still 10: it lowers the average and the share of samples above it.
+	const share = 30.0 / 31
+	changedButFirst := map[string]float64{"d0000": share * share, "d0001": 2 * share * share}
+	// 4x of a window that starts at wSplit+61 is wSplit-59 to wSplit+61: 60 samples before the change and 61 after it.
+	// A shorter baseline has only the samples after the change and no score.
+	const before0, before1 = (60*10 + 61*20) / 121.0, (60*10 + 61*30) / 121.0
+	changedHalfway := map[string]float64{"d0000": (20 - before0) / before0, "d0001": (30 - before1) / before1}
+	for i, tc := range []struct {
+		name          string
+		after, before int64
+		baseline      map[string]any
+		want          map[string]float64
+	}{
+		{"explicit", wSplit + 1, wRows, map[string]any{
+			"baseline_after": fixture.T0 + 1, "baseline_before": fixture.T0 + wSplit}, changed},
+		{"relative", wSplit + 5, wSplit + 65, map[string]any{
+			"baseline_after": -60, "baseline_before": -10}, changed},
+		{"only-duration", wSplit + 1, wSplit + 31, map[string]any{
+			"baseline_before": -1}, changed},
+		{"unchanged", wSplit + 61, wRows, map[string]any{
+			"baseline_after": fixture.T0 + wSplit + 1, "baseline_before": fixture.T0 + wSplit + 60}, map[string]float64{}},
+		{"default", wSplit, wSplit + 30, map[string]any{}, changedButFirst},
+		{"default-length", wSplit + 61, wSplit + 91, map[string]any{}, changedHalfway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trackContract(t, "W/mcp-baseline")
+			args := map[string]any{
+				"nodes": []string{guid(456)}, "metrics": []string{ch.Context},
+				"after": fixture.T0 + tc.after, "before": fixture.T0 + tc.before,
+			}
+			for k, v := range tc.baseline {
+				args[k] = v
+			}
+			response := c023MCPPost(t, 200+i, "tools/call", map[string]any{
+				"name": "find_correlated_metrics", "arguments": args,
+			}, init.Session)
+			rows := c023MCPQueryDocument(t, response.Document)["results"].([]any)
+			if len(rows) != len(tc.want) {
+				t.Fatalf("MCP returned %d correlated dimensions, want %d: %v", len(rows), len(tc.want), rows)
+			}
+			seen := map[string]bool{}
+			for _, entry := range rows {
+				row := entry.([]any)
+				dimension := row[9].(string)
+				want, ok := tc.want[dimension]
+				if score := row[0].(float64); !ok || seen[dimension] || math.Abs(score-want) > 5e-8 {
+					t.Errorf("MCP %s volume score = %v, want %v once", dimension, score, want)
+				}
+				seen[dimension] = true
+			}
+		})
+	}
+
+	t.Run("inverted", func(t *testing.T) {
+		trackContract(t, "W/mcp-baseline-inverted")
+		response := c023MCPPost(t, 300, "tools/call", map[string]any{
+			"name": "find_correlated_metrics", "arguments": map[string]any{
+				"after": fixture.T0 + wSplit, "before": fixture.T0 + wRows,
+				"baseline_after": fixture.T0 + wSplit, "baseline_before": fixture.T0 + 1,
+			},
+		}, init.Session)
+		errorObject, ok := response.Document["error"].(map[string]any)
+		if !ok {
+			t.Fatalf("MCP inverted baseline was accepted: %v", response.Document)
+		}
+		if message, _ := errorObject["message"].(string); !strings.Contains(message, "baseline_after") {
+			t.Errorf("MCP inverted baseline error = %q, want it to name baseline_after", message)
+		}
+	})
+}

@@ -4,7 +4,9 @@
 include_guard()
 
 include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
 include(CheckCXXCompilerFlag)
+include(CheckCXXSourceCompiles)
 include(CMakePushCheckState)
 
 # Conditionally add an extra compiler flag to C and C++ flags.
@@ -57,6 +59,52 @@ function(add_double_extra_compiler_flag match flag1 flag2 result)
   else()
     set(${result} "${flag1_success}" PARENT_SCOPE)
   endif()
+endfunction()
+
+# Add the highest _FORTIFY_SOURCE level that the libc applies as requested.
+#
+# The generic flag probe cannot judge this one, because it compiles an empty
+# program without asking for optimization. glibc lowers level 3 to 2 with GCC
+# older than 12, newer versions with a warning in every file, and tells the level
+# it applies in __USE_FORTIFY_LEVEL. Other libcs do not define that macro and
+# accept any level. Do not judge by warnings (-Werror) here: an unrelated one in
+# the header would silently drop the hardening.
+function(add_fortify_source_flag result)
+  if("${CMAKE_C_FLAGS} ${CMAKE_CXX_FLAGS}" MATCHES "_FORTIFY_SOURCE")
+    message(STATUS "Using the _FORTIFY_SOURCE setting of the compiler flags given to this build")
+    set(${result} MATCHED PARENT_SCOPE)
+    return()
+  endif()
+
+  set(source "
+#include <stdio.h>
+#if defined(__USE_FORTIFY_LEVEL) && __USE_FORTIFY_LEVEL < _FORTIFY_SOURCE
+#error this level is not applied
+#endif
+int main(void) { return 0; }")
+
+  foreach(level 3 2)
+    # Some compilers predefine a level when optimizing (Ubuntu, Alpine). Clear it,
+    # so that ours is not a redefinition.
+    set(flags -U_FORTIFY_SOURCE "-D_FORTIFY_SOURCE=${level}")
+
+    cmake_push_check_state()
+    set(CMAKE_REQUIRED_FLAGS "-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${level}")
+    check_c_source_compiles("${source}" HAVE_C_FORTIFY_SOURCE_${level})
+    check_cxx_source_compiles("${source}" HAVE_CXX_FORTIFY_SOURCE_${level})
+    cmake_pop_check_state()
+
+    if(HAVE_C_FORTIFY_SOURCE_${level} AND HAVE_CXX_FORTIFY_SOURCE_${level})
+      message(STATUS "Adding -D_FORTIFY_SOURCE=${level}")
+      add_compile_options(${flags})
+      add_link_options(${flags})
+      set(${result} ADDED PARENT_SCOPE)
+      return()
+    endif()
+  endforeach()
+
+  message(STATUS "Not adding _FORTIFY_SOURCE, the checks for levels 3 and 2 both failed")
+  set(${result} UNSUPPORTED PARENT_SCOPE)
 endfunction()
 
 # Add a required extra compiler flag to C and C++ flags.
@@ -195,7 +243,7 @@ add_required_compiler_flag("-fexceptions")
 
 if(NOT ${DISABLE_HARDENING})
   add_double_extra_compiler_flag("stack-protector" "-fstack-protector-strong" "-fstack-protector" HAVE_STACK_PROTECTOR)
-  add_double_extra_compiler_flag("_FORTIFY_SOURCE" "-D_FORTIFY_SOURCE=3" "-D_FORTIFY_SOURCE=2" HAVE_FORTIFY_SOURCE)
+  add_fortify_source_flag(HAVE_FORTIFY_SOURCE)
   add_extra_compiler_flag("stack-clash-protection" "-fstack-clash-protection" HAVE_STACK_CLASH_PROTECTION)
   add_extra_compiler_flag("-fcf-protection" "-fcf-protection=full" HAVE_CFI)
   add_extra_compiler_flag("branch-protection" "-mbranch-protection=standard" HAVE_BRANCH_PROTECTION)
