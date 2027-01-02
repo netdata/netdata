@@ -680,7 +680,8 @@ func TestWeightsLimitMCP(t *testing.T) {
 func TestWeightsMCPBaseline(t *testing.T) {
 	registerContract(t, "W/mcp-baseline")
 	registerContract(t, "W/mcp-baseline-inverted")
-	registerContract(t, "W/mcp-baseline-invalid-time")
+	registerContract(t, "W/mcp-baseline-after-invalid-time")
+	registerContract(t, "W/mcp-baseline-before-invalid-time")
 	ch := weightsLimitChart("fixture.mcpbaseline", "fixture.mcpbaseline", []int{1, 2}, true)
 	weightsSettle(t, "weights-mcp-baseline", guid(456), ch)
 	init := c023MCPPost(t, 1, "initialize", map[string]any{
@@ -758,11 +759,12 @@ func TestWeightsMCPBaseline(t *testing.T) {
 		}
 	})
 
-	for i, tc := range []struct{ parameter, relativeTo string }{
-		{"baseline_after", "'baseline_before'"}, {"baseline_before", "'after'"},
+	for i, tc := range []struct{ contract, parameter, relativeTo string }{
+		{"W/mcp-baseline-after-invalid-time", "baseline_after", "'baseline_before'"},
+		{"W/mcp-baseline-before-invalid-time", "baseline_before", "'after'"},
 	} {
 		t.Run("invalid-time/"+tc.parameter, func(t *testing.T) {
-			trackContract(t, "W/mcp-baseline-invalid-time")
+			trackContract(t, tc.contract)
 			response := c023MCPPost(t, 400+i, "tools/call", map[string]any{
 				"name": "find_correlated_metrics", "arguments": map[string]any{
 					"after": fixture.T0 + wSplit, "before": fixture.T0 + wRows, tc.parameter: "2027-01-01",
