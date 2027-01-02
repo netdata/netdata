@@ -64,6 +64,41 @@ static int mcp_params_array_to_pipe_string(
     return 0;
 }
 
+// Parse string parameter
+bool mcp_params_parse_string(
+    struct json_object *params,
+    const char *param_name,
+    BUFFER *error,
+    const char **out
+) {
+    *out = NULL;
+    struct json_object *obj = NULL;
+    
+    if (!json_object_object_get_ex(params, param_name, &obj) || !obj)
+        return true;  // Parameter not provided
+        
+    if (!json_object_is_type(obj, json_type_string)) {
+        if (error) {
+            buffer_flush(error);
+            buffer_sprintf(error, "The '%s' parameter must be a string, not %s.",
+                    param_name, json_type_to_name(json_object_get_type(obj)));
+        }
+        return false;
+    }
+    
+    if (jsonc_string_has_embedded_nul(obj)) {
+        if (error) {
+            buffer_flush(error);
+            buffer_sprintf(error, "The '%s' parameter must not contain NUL characters.", param_name);
+        }
+        return false;
+    }
+    
+    if (json_object_get_string_len(obj))
+        *out = json_object_get_string(obj);
+    return true;
+}
+
 // Parse array parameters (nodes, instances, dimensions)
 bool mcp_params_parse_array_to_pattern(
     struct json_object *params,

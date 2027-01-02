@@ -397,7 +397,10 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
         return MCP_RC_ERROR;
 
     // Extract parameters based on configuration
-    const char *q = config->params.has_q ? mcp_params_extract_string(params, "q", NULL) : NULL;
+    const char *q = NULL;
+    if (config->params.has_q && !mcp_params_parse_string(params, "q", mcpc->error, &q)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
     
     // Handle metrics - either as array or string pattern
     const char *metrics_pattern = NULL;
@@ -413,7 +416,9 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
             metrics_pattern = buffer_tostring(metrics_buffer);
         } else {
             // Parse metrics as a string pattern
-            metrics_pattern = mcp_params_extract_string(params, "metrics", NULL);
+            if (!mcp_params_parse_string(params, "metrics", mcpc->error, &metrics_pattern)) {
+                return MCP_RC_INVALID_PARAMS;
+            }
         }
         if(metrics_pattern && !*metrics_pattern) {
             metrics_pattern = NULL; // Treat empty string as no metrics specified
@@ -434,7 +439,9 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
             nodes_pattern = buffer_tostring(nodes_buffer);
         } else {
             // Parse nodes as a string pattern
-            nodes_pattern = mcp_params_extract_string(params, "nodes", NULL);
+            if (!mcp_params_parse_string(params, "nodes", mcpc->error, &nodes_pattern)) {
+                return MCP_RC_INVALID_PARAMS;
+            }
         }
         if(nodes_pattern && !*nodes_pattern) {
             nodes_pattern = NULL; // Treat empty string as no nodes specified
@@ -478,7 +485,9 @@ MCP_RETURN_CODE mcp_unified_list_tool_execute(MCP_CLIENT *mcpc, const MCP_LIST_T
     
     if (config->params.has_alert_pattern) {
         // Parse alerts as a string pattern
-        alert_pattern = mcp_params_extract_string(params, "alerts", NULL);
+        if (!mcp_params_parse_string(params, "alerts", mcpc->error, &alert_pattern)) {
+            return MCP_RC_INVALID_PARAMS;
+        }
         if(alert_pattern && !*alert_pattern) {
             alert_pattern = NULL; // Treat empty string as no alerts specified
         }

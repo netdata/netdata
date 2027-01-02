@@ -370,7 +370,10 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
     usec_t received_ut = now_monotonic_usec();
     
     // Extract and validate context parameter
-    const char *context = mcp_params_extract_string(params, "metric", NULL);
+    const char *context = NULL;
+    if (!mcp_params_parse_string(params, "metric", mcpc->error, &context)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
     
     // Validate required parameters with detailed error messages
     if (!context || !*context) {
@@ -607,7 +610,10 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
         group_by[0].group_by = group_by_parse(group_by_str);
     }
     
-    const char *group_by_label = mcp_params_extract_string(params, "group_by_label", NULL);
+    const char *group_by_label = NULL;
+    if (!mcp_params_parse_string(params, "group_by_label", mcpc->error, &group_by_label)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
     if (group_by_label && *group_by_label) {
         group_by[0].group_by_label = (char *)group_by_label;
         group_by[0].group_by |= RRDR_GROUP_BY_LABEL;
