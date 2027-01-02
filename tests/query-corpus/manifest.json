@@ -811,15 +811,18 @@
   },
   {
     "name": "CASE-023/mcp-invalid-number",
-    "proves": "every number parameter of every MCP tool refuses a value that is not a whole number with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default"
+    "proves": "every number parameter of every MCP tool refuses a value that is not a whole number with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using its default",
+    "fixed_by": "#26022"
   },
   {
     "name": "CASE-023/mcp-number-whole-forms",
-    "proves": "an MCP number parameter accepts a whole number written with a fraction or an exponent"
+    "proves": "an MCP number parameter accepts a whole number written with a fraction or an exponent",
+    "fixed_by": "#26022"
   },
   {
     "name": "CASE-023/mcp-number-empty",
-    "proves": "an MCP number parameter that is null or an empty string gives the same reply as without the parameter"
+    "proves": "an MCP number parameter that is null or an empty string gives the same reply as without the parameter",
+    "fixed_by": "#26022"
   },
   {
     "name": "CASE-023/tier-estimation-source",
@@ -1463,11 +1466,13 @@
   },
   {
     "name": "W/mcp-limit-minimum",
-    "proves": "the MCP weights tools refuse a cardinality_limit below 1 with a structured -32602 INVALID_PARAMS error naming the parameter"
+    "proves": "the MCP weights tools refuse a cardinality_limit below 1 with a structured -32602 INVALID_PARAMS error naming the parameter",
+    "fixed_by": "#26022"
   },
   {
     "name": "W/mcp-limit-maximum",
-    "proves": "the MCP weights tools accept the advertised maximum of cardinality_limit and refuse a greater one with a structured -32602 INVALID_PARAMS error naming the parameter"
+    "proves": "the MCP weights tools accept the advertised maximum of cardinality_limit and refuse a greater one with a structured -32602 INVALID_PARAMS error naming the parameter",
+    "fixed_by": "#26022"
   },
   {
     "name": "W/mcp-baseline",
