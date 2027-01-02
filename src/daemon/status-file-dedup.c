@@ -105,20 +105,11 @@ uint64_t daemon_status_file_hash(DAEMON_STATUS_FILE *ds, const char *msg, const 
 // --------------------------------------------------------------------------------------------------------------------
 // read and write the dedup hashes
 
-static bool status_file_dedup_load_and_parse(const char *filename, void *data __maybe_unused) {
-    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
-    // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
-
-    int fp = open(filename, O_RDONLY);
-    if(fp == -1)
+static bool status_file_dedup_load_and_parse(const char *contents, size_t len, void *data __maybe_unused) {
+    if(len != sizeof(dedup))
         goto failed;
 
-    memset(&dedup, 0, sizeof(dedup));
-    ssize_t r = read(fp, &dedup, sizeof(dedup));
-    close(fp);
-
-    if(r != sizeof(dedup))
-        goto failed;
+    memcpy(&dedup, contents, sizeof(dedup));
 
     if(dedup.magic != DEDUP_MAGIC)
         goto failed;
