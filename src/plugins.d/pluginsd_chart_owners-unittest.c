@@ -245,27 +245,93 @@ static int owners_begin_without_chart(void) {
     return errors;
 }
 
-// The charts of a host that is gone are free, although the plugin that had them still runs.
-static int owners_host_is_gone(void) {
+#define OWNERS_VNODE "a11ce000-0000-4000-8000-0000000000c0"
+
+// The charts of a vnode are free after it is archived or removed, although the plugin that had them still runs and the
+// vnode is defined again before that plugin notices.
+static int owners_host_comes_back(bool removed) {
     int errors = 0;
     struct owners_plugin a, b;
     owners_plugin_start(&a, "first");
     owners_plugin_start(&b, "second");
 
-    owners_check(owners_define(&a, "gone", "first", "one", ""));
-    owners_check(owners_send(&a, "FLUSH"));
-    pluginsd_chart_owner_release_host(a.parser, "00000000-0000-0000-0000-000000000000");
-    owners_check(owners_define(&b, "gone", "second", "two", ""));
-    RRDSET *st = owners_chart("gone");
-    owners_check(st && !rrddim_find(st, "two", true));
+    const char *define = "HOST_DEFINE " OWNERS_VNODE " owners-vnode\nHOST_DEFINE_END";
+    owners_check(owners_send(&a, "%s", define));
+    owners_check(owners_define(&a, "vnode", "first", "one", ""));
+    owners_check(owners_send(&a, "HOST localhost"));
 
-    pluginsd_chart_owner_release_host(a.parser, localhost->machine_guid);
-    owners_check(owners_define(&b, "gone", "second", "two", ""));
-    owners_check(st && rrddim_find(st, "two", true));
+    RRDHOST *host = rrdhost_find_by_guid(OWNERS_VNODE);
+    owners_check(host);
+    if(!host) goto cleanup;
 
+    // offline, as the staleness detection leaves it
+    rrdhost_flag_clear(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
+    bool locked = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
+    owners_check(locked);
+    if(!locked) goto cleanup;
+    if(removed)
+        rrdhost_free___consume_metadata_lifetime_writelock(host);
+    else {
+        rrd_wrlock();
+        rrdhost_cleanup_data_collection_and_health(host);
+        rw_spinlock_write_unlock(&host->metadata_lifetime_lock);
+        rrd_wrunlock();
+    }
+
+    owners_check(owners_send(&b, "%s", define));
+    owners_check(owners_define(&b, "vnode", "second", "two", ""));
+    owners_check(owners_collect(&b, "vnode", "two", 7));
+    host = rrdhost_find_by_guid(OWNERS_VNODE);
+    RRDSET *st = host ? rrdset_find(host, "owners.vnode", true) : NULL;
+    owners_check(st && st->counter_done == 1 && rrddim_find(st, "two", false));
+
+    // now it is the first plugin that is refused, also while it stops
+    owners_check(owners_send(&a, "HOST " OWNERS_VNODE));
+    owners_check(owners_define(&a, "vnode", "first", "one", ""));
+    owners_check(st && !rrddim_find(st, "one", true));
+    owners_plugin_stop(&a);
+    owners_plugin_start(&a, "first");
+    owners_check(owners_send(&a, "HOST " OWNERS_VNODE));
+    owners_check(owners_define(&a, "vnode", "first", "one", ""));
+    owners_check(st && !rrddim_find(st, "one", true));
+
+cleanup:
     owners_plugin_stop(&b);
     owners_plugin_stop(&a);
-    rrdset_free(owners_chart("gone"));
+    rrd_wrlock();
+    host = rrdhost_find_by_guid(OWNERS_VNODE);
+    if(host)
+        rrdhost_free___while_having_rrd_wrlock(host);
+    rrd_wrunlock();
+    return errors;
+}
+
+// A plugin that stops makes the charts it has obsolete: also one it gave up and revived without defining it again, but
+// not a chart that no plugin defined, because it is a chart of the agent.
+static int owners_stop_makes_obsolete(void) {
+    int errors = 0;
+    struct owners_plugin a;
+    owners_plugin_start(&a, "first");
+
+    owners_check(owners_define(&a, "back", "first", "one", ""));
+    owners_check(owners_define(&a, "back", "first", "one", "obsolete"));
+    owners_check(owners_send(&a, "FLUSH"));
+    owners_check(owners_collect(&a, "back", "one", 5));
+    RRDSET *back = owners_chart("back");
+    owners_check(back && !rrdset_flag_check(back, RRDSET_FLAG_OBSOLETE));
+
+    RRDSET *agent = rrdset_create(localhost, "owners", "agent", NULL, "owners", "owners.agent", "agent", "units",
+                                  "agent", "module", 1000, 1, RRDSET_TYPE_LINE);
+    rrddim_add(agent, "one", NULL, 1, 1, RRD_ALGORITHM_ABSOLUTE);
+    owners_check(owners_send(&a, "BEGIN owners.agent\nDIMENSION one '' absolute 1 1\nSET one = 5\nEND"));
+
+    pluginsd_chart_owner_obsolete_all(a.parser, localhost);
+    owners_check(back && rrdset_flag_check(back, RRDSET_FLAG_OBSOLETE));
+    owners_check(!rrdset_flag_check(agent, RRDSET_FLAG_OBSOLETE));
+
+    owners_plugin_stop(&a);
+    rrdset_free(owners_chart("back"));
+    rrdset_free(owners_chart("agent"));
     return errors;
 }
 
@@ -292,9 +358,9 @@ static int owners_taken_over(bool defines) {
     owners_check(st && !rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE));
     owners_plugin_stop(&a);
 
-    // a plugin that did not define the chart does not make it obsolete: it may be a chart of the agent
+    // nobody collects the chart after the second one stops too
     pluginsd_chart_owner_obsolete_all(b.parser, localhost);
-    owners_check(st && (rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE) != 0) == defines);
+    owners_check(st && rrdset_flag_check(st, RRDSET_FLAG_OBSOLETE));
     owners_plugin_stop(&b);
 
     rrdset_free(owners_chart(id));
@@ -391,7 +457,9 @@ int pluginsd_chart_owners_unittest(void) {
     errors += owners_cancelled("FLUSH");
     errors += owners_cancelled("BEGIN owners.other");
     errors += owners_begin_without_chart();
-    errors += owners_host_is_gone();
+    errors += owners_host_comes_back(true);
+    errors += owners_host_comes_back(false);
+    errors += owners_stop_makes_obsolete();
     errors += owners_taken_over(true);
     errors += owners_taken_over(false);
     errors += owners_race();

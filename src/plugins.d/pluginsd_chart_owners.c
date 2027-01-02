@@ -6,21 +6,11 @@
 struct chart_owner {
     PARSER *parser;             // identifies the owner; only the owner may dereference it
     STRING *plugin;
-    bool defined;               // the owner sent CHART, not only BEGIN; only the owner uses it
 };
 
-static struct {
-    SPINLOCK spinlock;
-    DICTIONARY *dict;           // struct chart_owner by host and chart id; lives until the agent exits
-} chart_owners = {
-    .spinlock = SPINLOCK_INITIALIZER,
-    .dict = NULL,
-};
+#define REFUSED_KEY_MAX (GUID_LEN + 1 + RRD_ID_LENGTH_MAX)
 
-#define CHART_OWNER_KEY_MAX (GUID_LEN + 1 + RRD_ID_LENGTH_MAX)
-
-// runs for every BEGIN, so it does not use snprintfz()
-static inline void chart_owner_key(char key[CHART_OWNER_KEY_MAX + 1], RRDHOST *host, const char *chart_id) {
+static inline void refused_key(char key[REFUSED_KEY_MAX + 1], RRDHOST *host, const char *chart_id) {
     memcpy(key, host->machine_guid, GUID_LEN);
     key[GUID_LEN] = '/';
     strncpyz(&key[GUID_LEN + 1], chart_id, RRD_ID_LENGTH_MAX);
@@ -40,38 +30,41 @@ static void chart_owner_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, vo
     string_freez(owner->plugin);
 }
 
-static DICTIONARY *chart_owners_dict(void) {
-    DICTIONARY *dict = __atomic_load_n(&chart_owners.dict, __ATOMIC_ACQUIRE);
+// The host is localhost, or pinned because the plugin has it selected, so it cannot be archived or freed meanwhile, and
+// its owners cannot be destroyed.
+static DICTIONARY *chart_owners_of_host(RRDHOST *host) {
+    DICTIONARY *dict = __atomic_load_n(&host->pluginsd_chart_owners, __ATOMIC_ACQUIRE);
     if(likely(dict))
         return dict;
 
-    spinlock_lock(&chart_owners.spinlock);
-    dict = chart_owners.dict;
-    if(!dict) {
-        // an existing owner is never overwritten, so adding one is the claim
-        dict = dictionary_create_advanced(DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
-                                          &dictionary_stats_category_collectors, sizeof(struct chart_owner));
-        dictionary_register_insert_callback(dict, chart_owner_insert_cb, NULL);
-        dictionary_register_delete_callback(dict, chart_owner_delete_cb, NULL);
-        __atomic_store_n(&chart_owners.dict, dict, __ATOMIC_RELEASE);
-    }
-    spinlock_unlock(&chart_owners.spinlock);
+    // an existing owner is never overwritten, so adding one is the claim
+    DICTIONARY *new_dict = dictionary_create_advanced(DICT_OPTION_DONT_OVERWRITE_VALUE | DICT_OPTION_FIXED_SIZE,
+                                                      &dictionary_stats_category_collectors, sizeof(struct chart_owner));
+    dictionary_register_insert_callback(new_dict, chart_owner_insert_cb, NULL);
+    dictionary_register_delete_callback(new_dict, chart_owner_delete_cb, NULL);
 
+    if(__atomic_compare_exchange_n(&host->pluginsd_chart_owners, &dict, new_dict, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return new_dict;
+
+    // another plugin was faster
+    dictionary_destroy(new_dict);
     return dict;
 }
 
 CHART_OWNER_CLAIM pluginsd_chart_owner_claim(PARSER *parser, RRDHOST *host, const char *chart_id, bool defines) {
-    char key[CHART_OWNER_KEY_MAX + 1];
-    chart_owner_key(key, host, chart_id);
+    char key[REFUSED_KEY_MAX + 1];
 
-    if(unlikely(parser->user.chart_owner.refused) && !defines &&
-       dictionary_get(parser->user.chart_owner.refused, key))
-        return CHART_OWNER_REFUSED;
+    if(unlikely(parser->user.chart_owner.refused)) {
+        refused_key(key, host, chart_id);
 
-    DICTIONARY *dict = chart_owners_dict();
+        if(!defines && dictionary_get(parser->user.chart_owner.refused, key))
+            return CHART_OWNER_REFUSED;
+    }
+
+    DICTIONARY *dict = chart_owners_of_host(host);
 
     struct chart_owner me = { .parser = parser, .plugin = chart_owner_plugin(parser) };
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, key);
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, chart_id);
     if(!item) {
         if(!defines) {
             RRDSET_ACQUIRED *sta = rrdset_acquire(host, chart_id);
@@ -80,22 +73,21 @@ CHART_OWNER_CLAIM pluginsd_chart_owner_claim(PARSER *parser, RRDHOST *host, cons
             rrdset_acquired_release(sta);
         }
 
-        item = dictionary_set_and_acquire_item(dict, key, &me, sizeof(me));
+        item = dictionary_set_and_acquire_item(dict, chart_id, &me, sizeof(me));
     }
 
     struct chart_owner *owner = dictionary_acquired_item_value(item);
     bool mine = owner->parser == parser;
 
     if(likely(mine)) {
-        if(defines)
-            owner->defined = true;
-
         if(unlikely(parser->user.chart_owner.refused) && defines)
             dictionary_del(parser->user.chart_owner.refused, key);
     }
     else {
-        if(!parser->user.chart_owner.refused)
+        if(!parser->user.chart_owner.refused) {
             parser->user.chart_owner.refused = dictionary_create(DICT_OPTION_SINGLE_THREADED);
+            refused_key(key, host, chart_id);
+        }
 
         // once per chart: a plugin may define its charts in every iteration
         if(!dictionary_get(parser->user.chart_owner.refused, key)) {
@@ -114,36 +106,30 @@ CHART_OWNER_CLAIM pluginsd_chart_owner_claim(PARSER *parser, RRDHOST *host, cons
 }
 
 void pluginsd_chart_owner_release(PARSER *parser, RRDHOST *host, const char *chart_id) {
-    char key[CHART_OWNER_KEY_MAX + 1];
-    chart_owner_key(key, host, chart_id);
-
-    DICTIONARY *dict = chart_owners_dict();
-    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, key);
+    DICTIONARY *dict = chart_owners_of_host(host);
+    const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, chart_id);
     if(!item)
         return;
 
     // only the owner deletes its item, so it cannot be replaced between the check and the deletion
     struct chart_owner *owner = dictionary_acquired_item_value(item);
     if(owner->parser == parser)
-        dictionary_del(dict, key);
+        dictionary_del(dict, chart_id);
 
     dictionary_acquired_item_release(dict, item);
 }
 
 void pluginsd_chart_owner_obsolete_all(PARSER *parser, RRDHOST *host) {
-    DICTIONARY *dict = chart_owners_dict();
-    char key[CHART_OWNER_KEY_MAX + 1];
+    DICTIONARY *dict = chart_owners_of_host(host);
 
     RRDSET *st;
     rrdset_foreach_read(st, host) {
-        chart_owner_key(key, host, rrdset_id(st));
-
-        const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, key);
+        const DICTIONARY_ITEM *item = dictionary_get_and_acquire_item(dict, rrdset_id(st));
         if(!item)
             continue;
 
         struct chart_owner *owner = dictionary_acquired_item_value(item);
-        if(owner->parser == parser && owner->defined)
+        if(owner->parser == parser && st->pluginsd.defined)
             rrdset_is_obsolete___safe_from_collector_thread(st);
 
         dictionary_acquired_item_release(dict, item);
@@ -151,26 +137,32 @@ void pluginsd_chart_owner_obsolete_all(PARSER *parser, RRDHOST *host) {
     rrdset_foreach_done(st);
 }
 
-static void chart_owner_release_matching(PARSER *parser, const char *machine_guid) {
-    if(!SERVING_PLUGINSD(parser))
-        return;
-
-    DICTIONARY *dict = chart_owners_dict();
-    struct chart_owner *owner;
-    dfe_start_write(dict, owner) {
-        if(owner->parser == parser && (!machine_guid || strncmp(owner_dfe.name, machine_guid, GUID_LEN) == 0))
-            dictionary_del(dict, owner_dfe.name);
-    }
-    dfe_done(owner);
-}
-
-void pluginsd_chart_owner_release_host(PARSER *parser, const char *machine_guid) {
-    chart_owner_release_matching(parser, machine_guid);
-}
-
 void pluginsd_chart_owner_release_all(PARSER *parser) {
     dictionary_destroy(parser->user.chart_owner.refused);
     parser->user.chart_owner.refused = NULL;
 
-    chart_owner_release_matching(parser, NULL);
+    if(!SERVING_PLUGINSD(parser))
+        return;
+
+    // a host that is not found here is being freed, and its owners with it
+    rrd_rdlock();
+    RRDHOST *host;
+    rrdhost_foreach_read(host) {
+        DICTIONARY *dict = __atomic_load_n(&host->pluginsd_chart_owners, __ATOMIC_ACQUIRE);
+        if(!dict)
+            continue;
+
+        struct chart_owner *owner;
+        dfe_start_write(dict, owner) {
+            if(owner->parser == parser)
+                dictionary_del(dict, owner_dfe.name);
+        }
+        dfe_done(owner);
+    }
+    rrd_rdunlock();
+}
+
+void pluginsd_chart_owners_destroy(RRDHOST *host) {
+    dictionary_destroy(host->pluginsd_chart_owners);
+    host->pluginsd_chart_owners = NULL;
 }

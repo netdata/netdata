@@ -374,10 +374,8 @@ static void pluginsd_vnodes_stale_check(PARSER *parser) {
         }
     }
 
-    for(size_t i = 0; i < gone_used; i++) {
-        pluginsd_chart_owner_release_host(parser, string2str(gone[i]));
+    for(size_t i = 0; i < gone_used; i++)
         pluginsd_vnodes_index_del(parser, gone[i]);
-    }
     freez(gone);
 
     if (!min_check_interval)
@@ -745,6 +743,9 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
 
     bool obsolete = false;
     if (likely(st)) {
+        if(SERVING_PLUGINSD(parser))
+            st->pluginsd.defined = true;
+
         if (options && *options) {
             if (strstr(options, "obsolete")) {
                 // rrdset_create() revived it, so the reaper cannot free it before this reference is held
