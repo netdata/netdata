@@ -2058,7 +2058,7 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     // Parse time-based parameters
     if (!mcp_params_parse_time_window(params, &data->request.after, &data->request.before, 
                                       0, 0, true, mcpc->error)) {
-        return MCP_RC_BAD_REQUEST;
+        return MCP_RC_INVALID_PARAMS;
     }
     
     // Check if timeframe parameters are required but missing (will be validated later with registry entry)

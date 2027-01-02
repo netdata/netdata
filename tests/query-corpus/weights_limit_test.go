@@ -680,6 +680,8 @@ func TestWeightsLimitMCP(t *testing.T) {
 func TestWeightsMCPBaseline(t *testing.T) {
 	registerContract(t, "W/mcp-baseline")
 	registerContract(t, "W/mcp-baseline-inverted")
+	registerContract(t, "W/mcp-baseline-after-invalid-time")
+	registerContract(t, "W/mcp-baseline-before-invalid-time")
 	ch := weightsLimitChart("fixture.mcpbaseline", "fixture.mcpbaseline", []int{1, 2}, true)
 	weightsSettle(t, "weights-mcp-baseline", guid(456), ch)
 	init := c023MCPPost(t, 1, "initialize", map[string]any{
@@ -751,12 +753,29 @@ func TestWeightsMCPBaseline(t *testing.T) {
 				"baseline_after": fixture.T0 + wSplit, "baseline_before": fixture.T0 + 1,
 			},
 		}, init.Session)
-		errorObject, ok := response.Document["error"].(map[string]any)
-		if !ok {
-			t.Fatalf("MCP inverted baseline was accepted: %v", response.Document)
-		}
-		if message, _ := errorObject["message"].(string); !strings.Contains(message, "baseline_after") {
+		message := c023MCPAssertInvalidParams(t, response.Document, "inverted baseline")
+		if !strings.Contains(message, "baseline_after") {
 			t.Errorf("MCP inverted baseline error = %q, want it to name baseline_after", message)
 		}
 	})
+
+	for i, tc := range []struct{ contract, parameter, relativeTo string }{
+		{"W/mcp-baseline-after-invalid-time", "baseline_after", "'baseline_before'"},
+		{"W/mcp-baseline-before-invalid-time", "baseline_before", "'after'"},
+	} {
+		t.Run("invalid-time/"+tc.parameter, func(t *testing.T) {
+			trackContract(t, tc.contract)
+			response := c023MCPPost(t, 400+i, "tools/call", map[string]any{
+				"name": "find_correlated_metrics", "arguments": map[string]any{
+					"after": fixture.T0 + wSplit, "before": fixture.T0 + wRows, tc.parameter: "2027-01-01",
+				},
+			}, init.Session)
+			message := c023MCPAssertInvalidParams(t, response.Document, tc.parameter)
+			for _, part := range []string{"parameter '" + tc.parameter + "'", "duration relative to " + tc.relativeTo} {
+				if !strings.Contains(message, part) {
+					t.Errorf("MCP %s error = %q, want it to contain %q", tc.parameter, message, part)
+				}
+			}
+		})
+	}
 }

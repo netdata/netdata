@@ -173,6 +173,10 @@ set at the end.
 | CASE-023/mcp-invalid-aggregation | invalid MCP aggregation values return structured -32602 INVALID_PARAMS errors naming the parameter and listing exactly the advertised names without echoing a non-empty rejected string | n/a |  |
 | CASE-023/mcp-aggregation-null-missing | a present JSON null aggregation returns the established -32600 missing-parameter error | n/a |  |
 | CASE-023/mcp-aggregation-accepted-names | MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names | n/a |  |
+| CASE-023/mcp-invalid-time | MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error, instead of using its leading digits, the sum of its numbers or the default | n/a | #26011 |
+| CASE-023/mcp-invalid-time-parameter | the error for an invalid MCP time names the parameter that holds it | n/a | #26011 |
+| CASE-023/mcp-invalid-time-forms | the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now | n/a | #26011 |
+| CASE-023/mcp-time-accepted-forms | MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, relative seconds, a duration, now and an empty string for the default, and query the time each of them names | n/a |  |
 | CASE-023/weights-invalid-options | the public weights endpoint rejects a malformed expression instead of silently executing the default ==0 condition | n/a |  |
 | CASE-023/badge-invalid-options | the public badge endpoint rejects a malformed expression instead of silently rendering the default ==0 condition | n/a |  |
 | CASE-023/v1-data-invalid-options | the public v1 data endpoint rejects a malformed expression without allowing its HTTP 400 response to be cached | n/a |  |
@@ -350,6 +354,8 @@ set at the end.
 | W/limit-mcp | MCP weights preserve caller default and minimum limits and descending raw scores while reporting exact-boundary truncation truthfully | n/a |  |
 | W/mcp-baseline | MCP find_correlated_metrics compares the query window with a baseline that ends at the requested baseline_before and has the requested length resized by the engine to a power-of-two multiple of the query window, whether the times are absolute or relative to the query window, or with the preceding window when they are omitted | n/a | #26010 |
 | W/mcp-baseline-inverted | MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error | n/a | #26010 |
+| W/mcp-baseline-after-invalid-time | MCP find_correlated_metrics refuses a baseline_after that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to baseline_before | n/a | #26011 |
+| W/mcp-baseline-before-invalid-time | MCP find_correlated_metrics refuses a baseline_before that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to after | n/a | #26011 |
 | L1/storage-backend-signed-values | every tier0 backend preserves the exact signed numeric-gap-numeric fixture, including a negative value after a gap, both hot and after applicable DBENGINE restarts | n/a |  |
 | L1/storage-backend-signed-reset | every tier0 backend preserves RESET only on its signed reset sample, EMPTY only on gaps, and clears both flags on following ordinary samples | n/a |  |
 | L1/storage-backend-signed-anomaly-rate | every tier0 backend preserves the exact 100% anomaly rate of an R-only signed sample while gaps and surrounding A samples have zero anomaly rate | n/a |  |

@@ -771,6 +771,25 @@
     "proves": "MCP aggregation accepts max, the avg alias and percentage, and echoes their canonical names"
   },
   {
+    "name": "CASE-023/mcp-invalid-time",
+    "proves": "MCP after and before refuse a value that is not a time with a structured -32602 INVALID_PARAMS error, instead of using its leading digits, the sum of its numbers or the default",
+    "fixed_by": "#26011"
+  },
+  {
+    "name": "CASE-023/mcp-invalid-time-parameter",
+    "proves": "the error for an invalid MCP time names the parameter that holds it",
+    "fixed_by": "#26011"
+  },
+  {
+    "name": "CASE-023/mcp-invalid-time-forms",
+    "proves": "the error for an invalid MCP time lists the accepted forms, with after relative to before and before relative to now",
+    "fixed_by": "#26011"
+  },
+  {
+    "name": "CASE-023/mcp-time-accepted-forms",
+    "proves": "MCP after and before accept an RFC3339 datetime, a Unix epoch timestamp, relative seconds, a duration, now and an empty string for the default, and query the time each of them names"
+  },
+  {
     "name": "CASE-023/weights-invalid-options",
     "proves": "the public weights endpoint rejects a malformed expression instead of silently executing the default ==0 condition"
   },
@@ -1439,6 +1458,16 @@
     "name": "W/mcp-baseline-inverted",
     "proves": "MCP find_correlated_metrics refuses a baseline that ends before it starts and names baseline_after in the error",
     "fixed_by": "#26010"
+  },
+  {
+    "name": "W/mcp-baseline-after-invalid-time",
+    "proves": "MCP find_correlated_metrics refuses a baseline_after that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to baseline_before",
+    "fixed_by": "#26011"
+  },
+  {
+    "name": "W/mcp-baseline-before-invalid-time",
+    "proves": "MCP find_correlated_metrics refuses a baseline_before that is not a time with a structured -32602 INVALID_PARAMS error that names the parameter and that it is relative to after",
+    "fixed_by": "#26011"
   },
   {
     "name": "CASE-040/inverted-tier-retention",

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"mime"
@@ -383,6 +384,27 @@ func c023MCPAssertOptionsError(t *testing.T, response map[string]any, group stri
 	c023MCPAssertInvalidParams(t, response, "time_group_options for "+group)
 }
 
+// c023MCPEchoedTime reads a time of the echoed window: null is now, a string is absolute, a number is relative.
+func c023MCPEchoedTime(t *testing.T, value any) int64 {
+	t.Helper()
+
+	switch echoed := value.(type) {
+	case nil:
+		return 0
+	case string:
+		at, err := time.Parse(time.RFC3339, echoed)
+		if err != nil {
+			t.Fatalf("MCP echoed a malformed time %q: %v", echoed, err)
+		}
+		return at.Unix()
+	case float64:
+		return int64(echoed)
+	default:
+		t.Fatalf("MCP echoed a time of type %T: %v", value, value)
+		return 0
+	}
+}
+
 // c023MCPAssertInvalidParams checks a structured -32602 INVALID_PARAMS error
 // for the request described by label and returns its message.
 func c023MCPAssertInvalidParams(t *testing.T, response map[string]any, label string) string {
@@ -585,6 +607,10 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 		"CASE-023/mcp-invalid-aggregation",
 		"CASE-023/mcp-aggregation-null-missing",
 		"CASE-023/mcp-aggregation-accepted-names",
+		"CASE-023/mcp-invalid-time",
+		"CASE-023/mcp-invalid-time-parameter",
+		"CASE-023/mcp-invalid-time-forms",
+		"CASE-023/mcp-time-accepted-forms",
 	} {
 		registerContract(t, contract)
 	}
@@ -1080,4 +1106,96 @@ func TestCase023MCPQueryMetricsContract(t *testing.T) {
 			}
 		})
 	}
+
+	timeID := 700
+	callWithTime := func(t *testing.T, parameter string, value any) map[string]any {
+		t.Helper()
+		timeID++
+		arguments := baseArguments(standardContext, "bool", fixture.T0, standard.LastT())
+		arguments[parameter] = value
+		return c023MCPCall(t, timeID, session(t).Session, arguments).Document
+	}
+	validTime := time.Unix(standard.LastT(), 0).UTC().Format(time.RFC3339)
+	invalidTimes := []any{
+		"yesterday", "2027-01-01", "01.01.2027", "2027 01 01", "2027-01-01 10:00:00", "2026-13-45T00:00:00Z",
+		"2027-02-31T00:00:00Z", "2027-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+		"2027-01-01T00:00:00+00:60", "2027-01-01T00:00:00-24:00",
+		".", "--", ".s", "1h - 30m", "1h .", "ago", "off", "never", "1h off", "1h Never",
+		validTime + " junk", validTime + " - 1h", validTime + "\x00junk", "-60\x00", "60x", "   ",
+		true, []any{}, map[string]any{},
+	}
+	t.Run("invalid-time", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-invalid-time")
+		for _, parameter := range []string{"after", "before"} {
+			for _, value := range invalidTimes {
+				label := fmt.Sprintf("%s = %q", parameter, fmt.Sprint(value))
+				c023MCPAssertInvalidParams(t, callWithTime(t, parameter, value), label)
+			}
+		}
+	})
+	t.Run("invalid-time-parameter", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-invalid-time-parameter")
+		for _, parameter := range []string{"after", "before"} {
+			message := c023MCPAssertInvalidParams(t, callWithTime(t, parameter, "yesterday"), parameter)
+			if !strings.Contains(message, "parameter '"+parameter+"'") {
+				t.Errorf("MCP %s error = %q, want it to name the parameter", parameter, message)
+			}
+		}
+	})
+	t.Run("invalid-time-forms", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-invalid-time-forms")
+		for parameter, relativeTo := range map[string]string{"after": "'before'", "before": "now"} {
+			message := c023MCPAssertInvalidParams(t, callWithTime(t, parameter, "yesterday"), parameter)
+			for _, form := range []string{
+				"RFC3339", "Unix epoch", "seconds relative to " + relativeTo, "duration relative to " + relativeTo,
+				"empty string",
+			} {
+				if !strings.Contains(message, form) {
+					t.Errorf("MCP %s error = %q, want it to list %s", parameter, message, form)
+				}
+			}
+			// as 'after', "now" is an offset of zero from 'before'
+			if got, want := strings.Contains(message, `"now"`), parameter == "before"; got != want {
+				t.Errorf("MCP %s error = %q, lists \"now\": %t, want %t", parameter, message, got, want)
+			}
+		}
+	})
+	t.Run("accepted-time", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-time-accepted-forms")
+		type acceptedTime struct {
+			value any
+			want  int64
+		}
+		leapDay := time.Date(2024, time.February, 29, 0, 0, 0, 0, time.UTC)
+		for parameter, at := range map[string]int64{"after": fixture.T0, "before": standard.LastT()} {
+			datetime := time.Unix(at, 0).UTC().Format(time.RFC3339)
+			times := []acceptedTime{
+				{datetime, at}, {datetime + " ", at}, {strconv.FormatInt(at, 10), at},
+				{float64(at) + 0.25, at}, {float64(at) + 0.75, at + 1},
+				{"-60", -60}, {-60.5, -61}, {"1h ago", -3600}, {"-1d12h", -129600}, {"2h-3h", -3600},
+				{"1h 30m ago", -5400}, {"-.5h", -1800}, {"now", 0},
+			}
+			if parameter == "after" {
+				times = append(times, acceptedTime{"", -3600})
+			} else {
+				times = append(times, acceptedTime{"", 0}, acceptedTime{"9999999999", 9999999999},
+					acceptedTime{leapDay.Format(time.RFC3339), leapDay.Unix()},
+					acceptedTime{"2024-02-29T23:59:00+23:59", leapDay.Unix()})
+			}
+			for _, accepted := range times {
+				value, err := json.Marshal(accepted.value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Run(fmt.Sprintf("%s=%s", parameter, value), func(t *testing.T) {
+					doc := c023MCPQueryDocument(t, callWithTime(t, parameter, accepted.value))
+					request := queryObject(t, doc, "request", "query request")
+					window := queryObject(t, request, "window", "query request window")
+					if got := c023MCPEchoedTime(t, window[parameter]); got != accepted.want {
+						t.Errorf("MCP %s %s = %d, want %d", parameter, value, got, accepted.want)
+					}
+				})
+			}
+		}
+	})
 }
