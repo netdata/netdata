@@ -198,7 +198,10 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     
     // Extract pagination cursor (global_id_anchor)
     usec_t global_id_anchor = 0;
-    const char *cursor = mcp_params_extract_string(params, "cursor", NULL);
+    const char *cursor = NULL;
+    if (!mcp_params_parse_string(params, "cursor", mcpc->error, &cursor)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
     if (cursor) {
         // Parse cursor as usec_t
         char *endptr;

@@ -2014,6 +2014,27 @@ static void generate_required_params_message(BUFFER *message, MCP_FUNCTION_REGIS
     }
 }
 
+// Parse an array parameter. *out is NULL when it is not provided or empty.
+static bool mcp_parse_function_array(struct json_object *params, const char *param_name, const char *items,
+                                     BUFFER *error, struct json_object **out) {
+    *out = NULL;
+    struct json_object *obj = NULL;
+
+    if (!json_object_object_get_ex(params, param_name, &obj) || !obj ||
+        (json_object_is_type(obj, json_type_string) && !json_object_get_string_len(obj)))
+        return true;
+
+    if (!json_object_is_type(obj, json_type_array)) {
+        buffer_sprintf(error, "The '%s' parameter must be an array of %s, not %s.",
+                       param_name, items, json_type_to_name(json_object_get_type(obj)));
+        return false;
+    }
+
+    if (json_object_array_length(obj) > 0)
+        *out = obj;
+    return true;
+}
+
 // Parse the request parameters and populate the MCP_FUNCTION_DATA structure
 static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_CLIENT *mcpc, struct json_object *params) {
     if (!data || !mcpc || !params)
@@ -2026,9 +2047,8 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     
     // Parse required parameter: node
     struct json_object *obj = NULL;
-    if (json_object_object_get_ex(params, "node", &obj) && 
-        json_object_is_type(obj, json_type_string)) {
-        data->request.node = json_object_get_string(obj);
+    if (!mcp_params_parse_string(params, "node", mcpc->error, &data->request.node)) {
+        return MCP_RC_INVALID_PARAMS;
     }
     
     if (!data->request.node || !*data->request.node) {
@@ -2037,9 +2057,8 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     }
     
     // Parse required parameter: function
-    if (json_object_object_get_ex(params, "function", &obj) && 
-        json_object_is_type(obj, json_type_string)) {
-        data->request.function = json_object_get_string(obj);
+    if (!mcp_params_parse_string(params, "function", mcpc->error, &data->request.function)) {
+        return MCP_RC_INVALID_PARAMS;
     }
     
     if (!data->request.function || !*data->request.function) {
@@ -2064,7 +2083,9 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     // Check if timeframe parameters are required but missing (will be validated later with registry entry)
     
     // Parse cursor parameter
-    data->request.cursor = mcp_params_extract_string(params, "cursor", NULL);
+    if (!mcp_params_parse_string(params, "cursor", mcpc->error, &data->request.cursor)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
     
     // Convert cursor to internal anchor timestamp
     data->request.anchor = 0; // Will be set if cursor is valid
@@ -2087,31 +2108,28 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
     }
     
     // direction parameter
-    if (json_object_object_get_ex(params, "direction", &obj) && 
-        json_object_is_type(obj, json_type_string)) {
-        const char *direction = json_object_get_string(obj);
-        if (direction && (strcmp(direction, "forward") == 0 || strcmp(direction, "backward") == 0)) {
-            data->request.direction = direction;
-        } else if (direction) {
-            buffer_sprintf(mcpc->error, "Invalid direction: '%s'. Valid options are 'forward' or 'backward'.", direction);
-            return MCP_RC_BAD_REQUEST;
-        }
+    const char *direction = NULL;
+    if (!mcp_params_parse_string(params, "direction", mcpc->error, &direction)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
+    if (direction && (strcmp(direction, "forward") == 0 || strcmp(direction, "backward") == 0)) {
+        data->request.direction = direction;
+    } else if (direction) {
+        buffer_sprintf(mcpc->error, "Invalid direction: '%s'. Valid options are 'forward' or 'backward'.", direction);
+        return MCP_RC_BAD_REQUEST;
     }
     
     // query parameter for full-text search
-    if (json_object_object_get_ex(params, "q", &obj) &&
-        json_object_is_type(obj, json_type_string)) {
-        const char *query = json_object_get_string(obj);
-        if (query && *query) {
-            data->request.query = query;
-        }
+    if (!mcp_params_parse_string(params, "q", mcpc->error, &data->request.query)) {
+        return MCP_RC_INVALID_PARAMS;
     }
     
     
     // columns array - parse it early
-    if (json_object_object_get_ex(params, "columns", &obj) && 
-        json_object_is_type(obj, json_type_array) &&
-        json_object_array_length(obj) > 0) {
+    if (!mcp_parse_function_array(params, "columns", "strings", mcpc->error, &obj)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
+    if (obj) {
         size_t count = json_object_array_length(obj);
         if (count > MAX_SELECTED_COLUMNS) {
             buffer_sprintf(mcpc->error, "Too many columns requested. Maximum is %d.", MAX_SELECTED_COLUMNS);
@@ -2121,43 +2139,42 @@ static MCP_RETURN_CODE mcp_parse_function_request(MCP_FUNCTION_DATA *data, MCP_C
         data->request.columns.count = 0;
         for (size_t i = 0; i < count; i++) {
             struct json_object *col_obj = json_object_array_get_idx(obj, i);
-            if (col_obj && json_object_is_type(col_obj, json_type_string)) {
-                data->request.columns.array[data->request.columns.count++] = json_object_get_string(col_obj);
+            if (!json_object_is_type(col_obj, json_type_string)) {
+                buffer_strcat(mcpc->error, "The 'columns' parameter must be an array of strings.");
+                return MCP_RC_INVALID_PARAMS;
             }
+            data->request.columns.array[data->request.columns.count++] = json_object_get_string(col_obj);
         }
     }
     
     // sort_column
-    if (json_object_object_get_ex(params, "sort_column", &obj) && 
-        json_object_is_type(obj, json_type_string)) {
-        const char *value = json_object_get_string(obj);
-        if (value && *value) {
-            data->request.sort.column = value;
-        }
+    if (!mcp_params_parse_string(params, "sort_column", mcpc->error, &data->request.sort.column)) {
+        return MCP_RC_INVALID_PARAMS;
     }
     
     // sort_order and parse it to boolean
     data->request.sort.descending = true; // default to DESC
-    if (json_object_object_get_ex(params, "sort_order", &obj) && 
-        json_object_is_type(obj, json_type_string)) {
-        const char *sort_order = json_object_get_string(obj);
-        if (sort_order) {
-            if (strcasecmp(sort_order, "asc") == 0) {
-                data->request.sort.descending = false;
-            } else if (strcasecmp(sort_order, "desc") != 0) {
-                // Invalid sort order
-                buffer_sprintf(mcpc->error, "Invalid sort_order: '%s'. Valid options are 'asc' or 'desc'.", sort_order);
-                return MCP_RC_BAD_REQUEST;
-            }
+    const char *sort_order = NULL;
+    if (!mcp_params_parse_string(params, "sort_order", mcpc->error, &sort_order)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
+    if (sort_order) {
+        if (strcasecmp(sort_order, "asc") == 0) {
+            data->request.sort.descending = false;
+        } else if (strcasecmp(sort_order, "desc") != 0) {
+            // Invalid sort order
+            buffer_sprintf(mcpc->error, "Invalid sort_order: '%s'. Valid options are 'asc' or 'desc'.", sort_order);
+            return MCP_RC_BAD_REQUEST;
         }
     }
     
     // limit is already extracted above for all function types
     
     // conditions array - parse it early
-    if (json_object_object_get_ex(params, "conditions", &obj) && 
-        json_object_is_type(obj, json_type_array) &&
-        json_object_array_length(obj) > 0) {
+    if (!mcp_parse_function_array(params, "conditions", "[column, operator, value] arrays", mcpc->error, &obj)) {
+        return MCP_RC_INVALID_PARAMS;
+    }
+    if (obj) {
         // Parse conditions early
         MCP_RETURN_CODE rc = mcp_parse_conditions_early(&data->request.conditions, obj, mcpc->error);
         if (rc != MCP_RC_OK) {

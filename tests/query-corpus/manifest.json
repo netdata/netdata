@@ -739,6 +739,22 @@
     "proves": "MCP query_metrics returns an explicitly requested hidden dimension series while leaving a visible peer query scoped to the requested dimension"
   },
   {
+    "name": "CASE-023/mcp-string-wrong-type",
+    "proves": "the string filters of the MCP tools refuse a value of another type with a structured -32602 INVALID_PARAMS error naming the parameter and both types, instead of returning everything"
+  },
+  {
+    "name": "CASE-023/mcp-string-empty",
+    "proves": "a null or empty string filter of an MCP list tool gives the same reply as no filter"
+  },
+  {
+    "name": "CASE-023/mcp-function-columns-wrong-type",
+    "proves": "MCP execute_function refuses columns that are not an array of strings with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every column"
+  },
+  {
+    "name": "CASE-023/mcp-function-conditions-wrong-type",
+    "proves": "MCP execute_function refuses conditions that are not an array of arrays with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every row"
+  },
+  {
     "name": "CASE-023/mcp-invalid-options",
     "proves": "non-string, malformed, non-finite or NUL-bearing MCP condition expressions return structured -32602 INVALID_PARAMS errors"
   },
