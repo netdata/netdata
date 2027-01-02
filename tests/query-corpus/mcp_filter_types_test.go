@@ -34,6 +34,8 @@ func TestMCPFilterTypes(t *testing.T) {
 		"CASE-023/mcp-function-conditions-wrong-type", "CASE-023/mcp-function-conditions-embedded-nul"} {
 		registerContract(t, name)
 	}
+	const host = "mcp-filter"
+	weightsSettle(t, host, guid(13442), weightsLimitChart("fixture.mcpfilter", "fixture.mcpfilter", []int{1, 2}, true))
 	init := c023MCPPost(t, 1, "initialize", map[string]any{
 		"protocolVersion": "2025-03-26", "capabilities": map[string]any{},
 		"clientInfo": map[string]any{"name": "query-corpus", "version": "1"},
@@ -46,6 +48,9 @@ func TestMCPFilterTypes(t *testing.T) {
 		args := map[string]any{}
 		if tool == "execute_function" {
 			args["node"], args["function"] = "no-such-node", "fixture"
+		}
+		if tool == "list_metrics" { // the contexts of this host do not change during the test
+			args["nodes"] = []string{host}
 		}
 		if tool == "query_metrics" {
 			args = map[string]any{"metric": "fixture.none", "dimensions": []string{"d"}, "after": -60, "before": 0, "points": 1,
