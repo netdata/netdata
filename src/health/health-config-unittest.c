@@ -2488,8 +2488,16 @@ int health_config_unittest(void) {
     failed += test_dyncfg_rejects_invalid_time_group_options(&passed);
     failed += test_dyncfg_condition_file_round_trip(&passed);
     failed += test_dyncfg_long_condition_is_not_truncated(&passed);
+
+    // these two link alerts to charts of localhost, which only a host running health accepts
+    bool localhost_health = localhost && localhost->health.enabled;
+    if(localhost)
+        localhost->health.enabled = true;
     failed += test_alarms_json_escapes_alert_text(&passed);
     failed += test_alarm_id_lookup_does_not_block_alert_walkers(&passed);
+    if(localhost)
+        localhost->health.enabled = localhost_health;
+
     failed += test_silencers_json_round_trip(&passed);
     failed += test_expression_rejects_leave_the_default(&passed);
     failed += test_expression_omitted_operand_defaults_to_zero(&passed);
