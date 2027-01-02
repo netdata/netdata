@@ -194,6 +194,7 @@ typedef enum __attribute__((packed)) {
     NRPC_METHOD_FLAG_NONE = 0,
     NRPC_METHOD_FLAG_DYNCFG = (1 << 0),
     NRPC_METHOD_FLAG_RESTRICTED = (1 << 1), // this method is restricted (hidden from users)
+    NRPC_METHOD_FLAG_DYNCFG_LISTING = (1 << 2), // the bare dyncfg `config` method, the one that serves `config tree`
 
     // the enum is packed to one byte - keep the flags within 8 bits
 } NRPC_METHOD_FLAGS;
@@ -296,6 +297,9 @@ bool nrpc_method_name_is_dyncfg(const char *name);
 
 // true if a caller's command resolves to a dynamic-configuration method
 bool nrpc_cmd_is_dyncfg(const char *cmd);
+
+// true if cmd is the dyncfg tree listing ("config tree ..."), split as the tree handler splits it
+bool nrpc_cmd_is_dyncfg_tree(const char *cmd);
 
 // Call specification: the caller's input to one method invocation. Stack-
 // filled by the caller; the in-flight call record copies what it keeps, so
