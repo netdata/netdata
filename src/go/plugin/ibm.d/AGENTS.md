@@ -91,29 +91,28 @@ Regenerate after modifying:
 
 ### Verifying Generated Code
 
-After regeneration, verify the module works:
-```bash
-sudo script -c '/usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=3s --dump-summary 2>&1' /dev/null
-```
+1. [Rebuild the plugin](#building-the-plugin) after regeneration.
+2. On a test system, install the `plugin-ibm` and `plugin-ibm-libs` CMake components from that build.
+3. [Run the module in debug mode](#testing--debugging) using the newly installed binary.
 
 ## Building the Plugin
 
-The plugin is built automatically by Netdata's CMake tree when `ENABLE_PLUGIN_IBM=On` and the IBM CLI driver is available:
+From the repository root, enable the IBM plugin and build it with CMake.
 
 ```bash
-mkdir build-ibm && cd build-ibm
+mkdir -p build-ibm && cd build-ibm
 cmake -DENABLE_PLUGIN_IBM=On ..
 make ibm-plugin
 ```
 
-The build target downloads the driver if it is not already present; see the packaging scripts for distro-specific logic. The resulting binary is placed under `build-ibm/ibm.d.plugin` and must remain in `usr/libexec/netdata/plugins.d/` for Netdata to load it.
+CMake fetches the IBM MQ client libraries during configuration. The `ibm-plugin` target writes `build-ibm/ibm.d.plugin`. Installing `plugin-ibm` places the binary in Netdata's plugin directory. The `plugin-ibm-libs` component supplies the IBM MQ runtime libraries.
 
 ## Module Development Workflow
 
 1. Update `contexts/contexts.yaml` and `config.go` (see [Source Files](#source-files-editable)).
 2. Run `go generate ./...` in the module directory (see [Regenerating Code](#regenerating-code)).
 3. Run `gofmt -w contexts/zz_generated_contexts.go` to format generated code.
-4. Validate with `script -c 'sudo /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=3s --dump-summary 2>&1' /dev/null`.
+4. [Verify the generated code](#verifying-generated-code).
 5. Commit changed runtime outputs (`zz_generated_contexts.go` and
    `config_schema.json`) with runtime source changes. Inspect generated
    documentation locally; the post-merge workflow commits `README.md` and
@@ -121,18 +120,13 @@ The build target downloads the driver if it is not already present; see the pack
 
 ## Testing & Debugging
 
-### Command-line dump mode
-Works exactly like go.d:
+Run the plugin in a terminal as the `netdata` user. Adjust the path to match your installation. Replace `MODULE` with the name of a configured collector, such as `db2`.
+
 ```bash
-script -c 'sudo /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE --dump=2s --dump-summary 2>&1' /dev/null
+sudo -u netdata /usr/libexec/netdata/plugins.d/ibm.d.plugin -d -m MODULE
 ```
 
-### Structured fixture dumps
-Generate JSON/SQL artifacts for automated tests:
-```bash
-ibm.d.plugin --module MODULE --dump-data ./testdata/MODULE
-```
-The flag implicitly enables dump mode and exits once every job has produced at least one collection.
+Check the debug output for connection or collection errors. Press Ctrl+C to stop the plugin.
 
 ## Contributing Guidelines
 
