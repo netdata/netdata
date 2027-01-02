@@ -47,8 +47,11 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 				if limit > 0 { // without the parameter the default is far above the three nodes
 					args["cardinality_limit"] = limit
 				}
-				response := c023MCPPost(t, 10+id, "tools/call", map[string]any{"name": tool, "arguments": args}, init.Session)
-				doc := c023MCPQueryDocument(t, response.Document)
+				// each contract asks on its own, so a failed request counts against both
+				call := func(t *testing.T) map[string]any {
+					response := c023MCPPost(t, 10+id, "tools/call", map[string]any{"name": tool, "arguments": args}, init.Session)
+					return c023MCPQueryDocument(t, response.Document)
+				}
 
 				want, wantInfo := total, any(nil)
 				if limit > 0 && limit < total {
@@ -58,7 +61,7 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 				}
 				t.Run("nodes", func(t *testing.T) {
 					trackContract(t, contract)
-					nodes := doc["nodes"].([]any)
+					nodes := call(t)["nodes"].([]any)
 					seen := map[string]bool{}
 					for _, raw := range nodes {
 						seen[raw.(map[string]any)["machine_guid"].(string)] = true
@@ -74,7 +77,7 @@ func TestMCPNodesCardinalityLimit(t *testing.T) {
 				})
 				t.Run("note", func(t *testing.T) {
 					trackContract(t, contract+"-note")
-					if got := doc["__nodes_info__"]; !reflect.DeepEqual(got, wantInfo) {
+					if got := call(t)["__nodes_info__"]; !reflect.DeepEqual(got, wantInfo) {
 						t.Errorf("%s with the limit %d has the note %v, want %v", tool, limit, got, wantInfo)
 					}
 				})
