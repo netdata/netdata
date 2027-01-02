@@ -69,6 +69,14 @@ void mcp_schema_add_cardinality_limit(
     size_t max_value
 );
 
+// Parameters that take one of a fixed set of names
+// names: the names the schema advertises, in the order the schema and the error list them
+void mcp_schema_add_enum(BUFFER *wb, const char **names, size_t count);
+void mcp_params_invalid_enum_error(BUFFER *error, const char *parameter, const char **names, size_t count);
+
+// Returns the name given as a JSON value, or NULL when the value cannot be a name
+const char *mcp_params_enum_string(struct json_object *value);
+
 // Extract string parameter with optional default
 // Returns the string value or default_value if not found
 const char *mcp_params_extract_string(

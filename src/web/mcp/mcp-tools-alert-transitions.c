@@ -5,6 +5,15 @@
 #include "mcp-params.h"
 #include "database/contexts/rrdcontext.h"
 
+static const char *mcp_alert_transition_statuses[] = {
+    "CRITICAL",
+    "WARNING",
+    "CLEAR",
+    "UNDEFINED",
+    "UNINITIALIZED",
+    "REMOVED",
+};
+
 // Schema for alert transitions
 void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
     // Tool metadata
@@ -81,14 +90,7 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
         buffer_json_member_add_object(buffer, "items");
         {
             buffer_json_member_add_string(buffer, "type", "string");
-            buffer_json_member_add_array(buffer, "enum");
-            buffer_json_add_array_item_string(buffer, "CRITICAL");
-            buffer_json_add_array_item_string(buffer, "WARNING");
-            buffer_json_add_array_item_string(buffer, "CLEAR");
-            buffer_json_add_array_item_string(buffer, "UNDEFINED");
-            buffer_json_add_array_item_string(buffer, "UNINITIALIZED");
-            buffer_json_add_array_item_string(buffer, "REMOVED");
-            buffer_json_array_close(buffer);
+            mcp_schema_add_enum(buffer, mcp_alert_transition_statuses, _countof(mcp_alert_transition_statuses));
         }
         buffer_json_object_close(buffer); // items
     }
@@ -164,6 +166,17 @@ void mcp_tool_list_alert_transitions_schema(BUFFER *buffer) {
     buffer_json_object_close(buffer); // inputSchema
 }
 
+// The transitions are matched with the statuses ignoring the case
+static bool mcp_alert_transition_status_is_known(struct json_object *value) {
+    const char *status = mcp_params_enum_string(value);
+    for (size_t i = 0; status && i < _countof(mcp_alert_transition_statuses); i++) {
+        if (strcasecmp(status, mcp_alert_transition_statuses[i]) == 0)
+            return true;
+    }
+
+    return false;
+}
+
 // Execute alert transitions query
 MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct json_object *params, MCP_REQUEST_ID id __maybe_unused) {
     if (!mcpc)
@@ -216,6 +229,17 @@ MCP_RETURN_CODE mcp_tool_list_alert_transitions_execute(MCP_CLIENT *mcpc, struct
     if (!mcp_params_parse_array_to_pattern(params, "status", true, false, NULL, mcpc->error, &status_buffer)) {
         buffer_strcat(mcpc->error, " You must select at least one alert status to filter by.");
         return MCP_RC_BAD_REQUEST;
+    }
+
+    // the parse above proves 'status' is a non-empty array of strings
+    struct json_object *status_obj = NULL;
+    json_object_object_get_ex(params, "status", &status_obj);
+    for (size_t i = 0; i < json_object_array_length(status_obj); i++) {
+        if (!mcp_alert_transition_status_is_known(json_object_array_get_idx(status_obj, i))) {
+            mcp_params_invalid_enum_error(
+                mcpc->error, "status", mcp_alert_transition_statuses, _countof(mcp_alert_transition_statuses));
+            return MCP_RC_INVALID_PARAMS;
+        }
     }
     
     // Extract instances array
