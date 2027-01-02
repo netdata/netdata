@@ -234,6 +234,7 @@ int mqtt_wss_client_timeout_unittest(void);
 int pgc_unittest(void);
 int mrg_unittest(unsigned stress_ms);
 int pagecache_flush_drop_unittest(void);
+int njtf_unittest(void);
 int pluginsd_parser_unittest(void);
 int pluginsd_vnodes_unittest(void);
 int pluginsd_sample_times_unittest(void);
@@ -683,6 +684,7 @@ int netdata_main(int argc, char **argv) {
 #ifdef ENABLE_DBENGINE
                             if (mrg_unittest(UNITTEST_STRESS_MS)) return 1;
                             if (pagecache_flush_drop_unittest()) return 1;
+                            if (njtf_unittest()) return 1;
 #endif
                             if (paths_unittest()) return 1;
 #ifdef HAVE_STACKTRACE
@@ -945,6 +947,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "pagecachetest") == 0) {
                             unittest_running = true;
                             return pagecache_flush_drop_unittest();
+                        }
+                        else if(strcmp(optarg, "njtftest") == 0) {
+                            unittest_running = true;
+                            return njtf_unittest();
                         }
                         else if(strcmp(optarg, "mrgretentionbench") == 0) {
                             unittest_running = true;
