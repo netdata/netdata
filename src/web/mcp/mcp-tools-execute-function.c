@@ -1462,6 +1462,13 @@ static MCP_RETURN_CODE mcp_parse_conditions_early(CONDITION_ARRAY *condition_arr
             return MCP_RC_INVALID_PARAMS;
         }
         
+        if (jsonc_string_has_embedded_nul(col_name_obj) || jsonc_string_has_embedded_nul(operator_obj) ||
+            jsonc_string_has_embedded_nul(value_obj)) {
+            if (error_buffer)
+                buffer_strcat(error_buffer, "The 'conditions' parameter must not contain NUL characters.");
+            return MCP_RC_INVALID_PARAMS;
+        }
+        
         CONDITION *curr = &condition_array->items[condition_array->count];
         
         // Get column name and operator

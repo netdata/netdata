@@ -31,7 +31,7 @@ func TestMCPFilterTypes(t *testing.T) {
 	for _, name := range []string{"CASE-023/mcp-string-embedded-nul", contract("list_metrics", "empty-filter"),
 		contract("list_nodes", "empty-filter"), "CASE-023/mcp-function-direction-empty", "CASE-023/mcp-function-sort-order-empty",
 		"CASE-023/mcp-function-columns-wrong-type", "CASE-023/mcp-function-columns-embedded-nul",
-		"CASE-023/mcp-function-conditions-wrong-type"} {
+		"CASE-023/mcp-function-conditions-wrong-type", "CASE-023/mcp-function-conditions-embedded-nul"} {
 		registerContract(t, name)
 	}
 	init := c023MCPPost(t, 1, "initialize", map[string]any{
@@ -163,5 +163,12 @@ func TestMCPFilterTypes(t *testing.T) {
 	t.Run("function-columns-embedded-nul", func(t *testing.T) {
 		trackContract(t, "CASE-023/mcp-function-columns-embedded-nul")
 		refused(t, "execute_function", "columns", []string{"fixture", "fixture\x00hidden"}, "not contain NUL characters.")
+	})
+
+	t.Run("function-conditions-embedded-nul", func(t *testing.T) {
+		trackContract(t, "CASE-023/mcp-function-conditions-embedded-nul")
+		for _, condition := range [][]string{{"fixture\x00hidden", "==", "x"}, {"fixture", "==\x00", "x"}, {"fixture", "==", "x\x00hidden"}} {
+			refused(t, "execute_function", "conditions", []any{condition}, "not contain NUL characters.")
+		}
 	})
 }

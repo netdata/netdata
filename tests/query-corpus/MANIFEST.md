@@ -196,6 +196,7 @@ set at the end.
 | CASE-023/mcp-function-direction-empty | MCP execute_function refuses an empty direction with an error that lists the valid options | n/a |  |
 | CASE-023/mcp-function-sort-order-empty | MCP execute_function refuses an empty sort_order with an error that lists the valid options | n/a |  |
 | CASE-023/mcp-function-columns-embedded-nul | MCP execute_function refuses a name in columns with an embedded NUL character with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using the part before it | n/a | #26023 |
+| CASE-023/mcp-function-conditions-embedded-nul | MCP execute_function refuses a column, an operator or a value of conditions with an embedded NUL character with a structured -32602 INVALID_PARAMS error naming the parameter, instead of using the part before it | n/a | #26023 |
 | CASE-023/mcp-function-columns-wrong-type | MCP execute_function refuses columns that are not an array of strings with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every column | n/a | #26023 |
 | CASE-023/mcp-function-conditions-wrong-type | MCP execute_function refuses conditions that are not an array of arrays with a structured -32602 INVALID_PARAMS error naming the parameter, instead of returning every row | n/a | #26023 |
 | CASE-023/tier-estimation-source | each forced higher-tier condition query reads exclusively from the requested stored tier and returns only the selected dimension | n/a |  |
