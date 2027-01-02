@@ -704,15 +704,18 @@
   },
   {
     "name": "CASE-023/mcp-next-steps-accepted",
-    "proves": "MCP query_metrics accepts every grouping and filter that the reply of get_metrics_details suggests for it"
+    "proves": "MCP query_metrics accepts every grouping and filter that the reply of get_metrics_details suggests for it",
+    "fixed_by": "#26025"
   },
   {
     "name": "CASE-023/mcp-instructions-example-complete",
-    "proves": "the query_metrics example in the MCP instructions has every parameter that the tool requires"
+    "proves": "the query_metrics example in the MCP instructions has every parameter that the tool requires",
+    "fixed_by": "#26025"
   },
   {
     "name": "CASE-023/mcp-schema-names-tools",
-    "proves": "every tool that an MCP tool schema refers to by name exists"
+    "proves": "every tool that an MCP tool schema refers to by name exists",
+    "fixed_by": "#26025"
   },
   {
     "name": "CASE-023/mcp-query-tool-schema",
