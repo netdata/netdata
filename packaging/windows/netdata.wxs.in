@@ -178,6 +178,35 @@
                 Impersonate="no"
             />
 
+            <!-- InstallValidate asks the Windows Restart Manager to close the programs that use our files. The plugins are
+                 console programs, so it sends them Ctrl+C, and when msiexec runs as SYSTEM (Group Policy, SCCM) that also
+                 ends the Windows Installer service: msiexec fails with 1601. An upgrade also runs InstallValidate of the
+                 old package, which this package can not change, so stop the Agent before all of that.
+                 The condition is an upgrade, or the service being removed or repaired. Installing a version that is
+                 already installed does none of these. Without the rights to stop it, the installation goes on as is.
+                 The wait is longer than the 135 seconds after which the Agent ends a shutdown that hangs. -->
+            <SetProperty
+                Id="WixQuietExecCmdLine"
+                Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;$ErrorActionPreference='Stop'; $s=Get-Service Netdata; $s.Stop(); $s.WaitForStatus('Stopped','00:02:30')&quot;"
+                Before="NDStopAgent"
+                Sequence="execute"
+            />
+            <CustomAction
+                Id="NDStopAgent"
+                BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                DllEntry="WixQuietExec"
+                Execute="immediate"
+                Return="ignore"
+            />
+            <!-- A failed or cancelled installation must not leave the Agent stopped. -->
+            <CustomAction Id="NDStartAgentOnError" Directory="System64Folder" ExeCommand="&quot;[System64Folder]net.exe&quot; start Netdata" Execute="immediate" Return="ignore" />
+            <CustomAction Id="NDStartAgentOnCancel" Directory="System64Folder" ExeCommand="&quot;[System64Folder]net.exe&quot; start Netdata" Execute="immediate" Return="ignore" />
+            <InstallExecuteSequence>
+                <Custom Action="NDStopAgent" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED OR (Installed AND ?NetdataService=3 AND ($NetdataService=2 OR $NetdataService=3))" />
+                <Custom Action="NDStartAgentOnError" OnExit="error" Condition="WIX_UPGRADE_DETECTED OR (Installed AND ?NetdataService=3 AND ($NetdataService=2 OR $NetdataService=3))" />
+                <Custom Action="NDStartAgentOnCancel" OnExit="cancel" Condition="WIX_UPGRADE_DETECTED OR (Installed AND ?NetdataService=3 AND ($NetdataService=2 OR $NetdataService=3))" />
+            </InstallExecuteSequence>
+
             <InstallExecuteSequence>
                 <Custom Action="NDConfigureServiceRecovery" After="InstallServices" Condition="NOT REMOVE" />
 
@@ -189,6 +218,7 @@
 
     <Fragment>
             <UI>
+                <ProgressText Action="NDStopAgent" Message="Stopping the Netdata Agent..." />
                 <ProgressText Action="NDKillProcess" Message="Stopping Netdata service before update..." />
                 <ProgressText Action="NDStopDriverSrv" Message="Stopping Netdata driver service..." />
                 <ProgressText Action="NDRemoveDriverSrv" Message="Removing Netdata driver service..." />

@@ -78,6 +78,16 @@ To connect the node without assigning it to specific Rooms, pass the token alone
 msiexec /qn /i netdata-x64.msi TOKEN="<YOUR_TOKEN>"
 ```
 
+### Group Policy, SCCM and Other Tools That Run as SYSTEM
+
+When they run as SYSTEM, installers up to v2.13.2 can fail with Windows Installer error 1601 if the Agent is running. Before you use one of them to upgrade or repair Netdata, or uninstall a version that one of them installed, stop the Agent:
+
+```powershell
+Stop-Service Netdata
+```
+
+Newer installers try to stop the Agent themselves, also when they upgrade from one of these versions.
+
 ### Download & Install in One Command (PowerShell)
 
 ```powershell
