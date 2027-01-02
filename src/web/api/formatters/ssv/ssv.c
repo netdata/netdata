@@ -14,8 +14,14 @@ void rrdr2ssv(RRDR *r, BUFFER *wb, RRDR_OPTIONS options, const char *prefix, con
         step = -1;
     }
 
+    // the most one row writes: the separator and one number
+    const size_t row_bytes = strlen(separator) + DOUBLE_MAX_LENGTH + 16;
+
     // for each line in the array
     for(i = start; i != end ;i += step) {
+        if(unlikely(!rrdr_output_reserve(r, wb, row_bytes)))
+            break;
+
         int all_values_are_null = 0;
         NETDATA_DOUBLE v = rrdr2value(r, i, options, &all_values_are_null, NULL);
 

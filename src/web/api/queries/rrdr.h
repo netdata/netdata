@@ -57,6 +57,7 @@ typedef enum __attribute__ ((__packed__)) rrdr_result_flags {
                                                // (should not to be cached by browsers and proxies)
     RRDR_RESULT_FLAG_CANCEL        = (1 << 2), // the query needs to be cancelled
     RRDR_RESULT_FLAG_TIMEOUT       = (1 << 3), // set with CANCEL when the cause is the query timeout
+    RRDR_RESULT_FLAG_OUT_OF_MEMORY = (1 << 4), // set with CANCEL when the cause is the query memory budget
 } RRDR_RESULT_FLAGS;
 
 #define RRDR_DVIEW_ANOMALY_COUNT_MULTIPLIER 1000.0
@@ -178,6 +179,10 @@ RRDR *rrd2rrdr_legacy(
         STORAGE_PRIORITY priority);
 
 RRDR *rrd2rrdr(ONEWAYALLOC *owa, struct query_target *qt);
+
+// Like rrd2rrdr(), for a query whose memory the caller has already reserved with
+// query_memory_admit() and releases itself.
+RRDR *rrd2rrdr_admitted(ONEWAYALLOC *owa, struct query_target *qt);
 bool query_target_calculate_window(struct query_target *qt);
 
 // the series lives in the system allocator, not in the query's ONEWAYALLOC: one-way allocations

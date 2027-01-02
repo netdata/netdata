@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "query-internal.h"
+#include "query-memory-budget.h"
 
 typedef struct {
     size_t dim_idx;
@@ -104,19 +105,36 @@ RRDR *rrd2rrdr_cardinality_limit(RRDR *r) {
 
     ONEWAYALLOC *owa = r->internal.owa;
 
+    // Count queried dimensions
+    size_t queried_count = 0;
+    for (size_t d = 0; d < r->d; d++) {
+        if (r->od[d] & RRDR_DIMENSION_QUERIED)
+            queried_count++;
+    }
+
+    // If we don't need to reduce, return original
+    if(queried_count <= qt->request.cardinality_limit)
+        return r;
+
+    // the fold builds a second RRDR next to this one: reserve it and the ranking arrays
+    // before allocating any of them
+    if(!query_memory_admission_grow(qt->internal.admission,
+                                    query_memory_cardinality_fold_bytes(r->d, qt->request.cardinality_limit, r->n),
+                                    qt->id, "cardinality limit")) {
+        qt->internal.cancelled = QUERY_TARGET_CANCEL_OUT_OF_MEMORY;
+        r->view.flags |= RRDR_RESULT_FLAG_CANCEL | RRDR_RESULT_FLAG_OUT_OF_MEMORY;
+        return r;
+    }
+
     // Calculate contribution of each dimension using dview statistics (sum of values)
     NETDATA_DOUBLE *contributions = onewayalloc_mallocz(
         owa, onewayalloc_mul_or_fatal(r->d, sizeof(*contributions), "RRDR cardinality contributions"));
 
-    // Count queried dimensions and get their contributions from dview
-    size_t queried_count = 0;
     for (size_t d = 0; d < r->d; d++) {
         contributions[d] = 0.0;
 
         if (!(r->od[d] & RRDR_DIMENSION_QUERIED))
             continue;
-
-        queried_count++;
 
         // Use the sum from dview if available, otherwise fall back to manual calculation
         if(r->dview && !isnan(r->dview[d].sum)) {
@@ -134,12 +152,6 @@ RRDR *rrd2rrdr_cardinality_limit(RRDR *r) {
                     contributions[d] += fabsndd(value);
             }
         }
-    }
-
-    // If we don't need to reduce, return original
-    if(queried_count <= qt->request.cardinality_limit) {
-        onewayalloc_freez(owa, contributions);
-        return r;
     }
 
     // Create array of dimension indices sorted by contribution (descending)

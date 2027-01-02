@@ -16,6 +16,7 @@ typedef struct storage_value {
     size_t result_points;
     STORAGE_POINT sp;
     usec_t duration_ut;
+    bool out_of_memory;     // the query memory budget refused the query; value is NAN
 } QUERY_VALUE;
 
 struct rrdmetric_acquired;

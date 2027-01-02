@@ -698,8 +698,11 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
                 error_desc = "metric/context not found";
                 break;
             case HTTP_RESP_GATEWAY_TIMEOUT:
+                error_desc = "the query timed out";
+                break;
             case HTTP_RESP_SERVICE_UNAVAILABLE:
-                error_desc = "timeout or service unavailable";
+                error_desc = "insufficient memory available to run this query - "
+                             "narrow the time-frame or the number of dimensions, or retry later";
                 break;
             case HTTP_RESP_INTERNAL_SERVER_ERROR:
                 error_desc = "internal server error";
@@ -708,8 +711,12 @@ MCP_RETURN_CODE mcp_tool_query_metrics_execute(MCP_CLIENT *mcpc, struct json_obj
                 break;
         }
         
-        buffer_sprintf(mcpc->error, "Failed to execute query: %s (http error code: %d). The context '%s' might not exist, or no data is available for the specified time range.",
-                      error_desc, ret, context);
+        if(ret == HTTP_RESP_SERVICE_UNAVAILABLE)
+            buffer_sprintf(mcpc->error, "Failed to execute query: %s (http error code: %d).",
+                           error_desc, ret);
+        else
+            buffer_sprintf(mcpc->error, "Failed to execute query: %s (http error code: %d). The context '%s' might not exist, or no data is available for the specified time range.",
+                           error_desc, ret, context);
         return MCP_RC_INTERNAL_ERROR;
     }
     
