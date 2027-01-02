@@ -772,27 +772,33 @@
   },
   {
     "name": "CASE-023/mcp-group-by-invalid",
-    "proves": "MCP query_metrics refuses a group_by that has a name it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names"
+    "proves": "MCP query_metrics refuses a group_by that has a name it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-group-by-accepted",
-    "proves": "MCP query_metrics groups by every name of group_by, including the names its parser knows and the schema does not advertise"
+    "proves": "MCP query_metrics groups by every name of group_by, including the names its parser knows and the schema does not advertise",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-query-options-invalid",
-    "proves": "MCP query_metrics refuses options that are not a string of known names with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names"
+    "proves": "MCP query_metrics refuses options that are not a string of known names with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-query-options-accepted",
-    "proves": "MCP query_metrics applies every known name of options, separated as on the API, and uses the defaults when it is null or empty"
+    "proves": "MCP query_metrics applies every known name of options, separated as on the API, and uses the defaults when it is null or empty",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-alert-status-invalid",
-    "proves": "MCP list_alert_transitions refuses a status it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names"
+    "proves": "MCP list_alert_transitions refuses a status it does not know with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-alert-status-accepted",
-    "proves": "MCP list_alert_transitions accepts every advertised status in any case"
+    "proves": "MCP list_alert_transitions accepts every advertised status in any case",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-023/mcp-invalid-time",
@@ -1495,11 +1501,13 @@
   },
   {
     "name": "W/mcp-method-invalid",
-    "proves": "MCP find_correlated_metrics refuses an unknown method with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names"
+    "proves": "MCP find_correlated_metrics refuses an unknown method with a structured -32602 INVALID_PARAMS error naming the parameter and listing the advertised names",
+    "fixed_by": "#26020"
   },
   {
     "name": "W/mcp-method-accepted",
-    "proves": "MCP find_correlated_metrics uses the requested method, and volume when it is null or empty"
+    "proves": "MCP find_correlated_metrics uses the requested method, and volume when it is null or empty",
+    "fixed_by": "#26020"
   },
   {
     "name": "CASE-040/inverted-tier-retention",
