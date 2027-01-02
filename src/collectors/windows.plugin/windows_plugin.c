@@ -4,7 +4,11 @@
 
 #include <ctype.h>
 
-__thread char windows_shared_buffer[8192];
+static __thread char windows_shared_buffer_tls[WINDOWS_SHARED_BUFFER_SIZE];
+
+char (*windows_shared_buffer_get(void))[WINDOWS_SHARED_BUFFER_SIZE] {
+    return &windows_shared_buffer_tls;
+}
 
 // Converts a user selector into a simple pattern list. Windows names contain backslashes, which simple patterns
 // treat as escapes, so they are doubled unless they escape a separator or a leading '!'.

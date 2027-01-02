@@ -16,6 +16,27 @@ static bool status_file_io_obsolete_removed = false;
 // 32 bits: 32-bit targets without 64-bit atomics (ppc32, mips32) must still build
 static uint32_t status_file_io_tmp_attempt_counter = 0;
 
+static int status_file_io_unlink_path(const char *path) {
+#if defined(OS_WINDOWS)
+    wchar_t *native_path = os_translate_msys_to_windows_pathW(path);
+    if (!native_path) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    BOOL removed = DeleteFileW(native_path);
+    DWORD error = removed ? ERROR_SUCCESS : GetLastError();
+    freez(native_path);
+    if (!removed) {
+        errno = nd_errno_from_win32(error);
+        return -1;
+    }
+    return 0;
+#else
+    return unlink(path);
+#endif
+}
+
 _Static_assert(__atomic_always_lock_free(sizeof(status_file_io_obsolete_removed),
                                          &status_file_io_obsolete_removed),
                "signal-safe status cleanup state must be lock-free");
@@ -67,7 +88,7 @@ static void status_file_io_unlink(const char *directory, const char *filename) {
         len = strcatz(dst, len, "/", sizeof(dst));
     len = strcatz(dst, len, filename, sizeof(dst));
 
-    unlink(dst);
+    status_file_io_unlink_path(dst);
 }
 
 static void status_file_io_remove_obsolete(const char *protected_dir, const char *filename) {
@@ -185,13 +206,21 @@ static bool status_file_io_save_this(const char *directory, const char *filename
     if(!reuse)
         flags |= O_CREAT | O_EXCL;
 
+#if defined(OS_WINDOWS)
+    int fd = nd_open_no_follow(temp, flags, 0660);
+#else
     int fd = open(temp, flags, 0664);
+#endif
     if (fd == -1)
         return false;
 
     struct stat after;
-    if(fstat(fd, &after) != 0 || !S_ISREG(after.st_mode) ||
-       (reuse && (before.st_dev != after.st_dev || before.st_ino != after.st_ino))) {
+    bool valid = fstat(fd, &after) == 0 && S_ISREG(after.st_mode);
+#if !defined(OS_WINDOWS)
+    // the UCRT has no inode numbers, and its fstat() does not report the device
+    valid = valid && (!reuse || (before.st_dev == after.st_dev && before.st_ino == after.st_ino));
+#endif
+    if(!valid) {
         close(fd);
         return false;
     }
@@ -212,7 +241,7 @@ static bool status_file_io_save_this(const char *directory, const char *filename
                 continue; /* Retry if interrupted by signal */
 
             close(fd);
-            unlink(temp);  /* Remove the temp file */
+            status_file_io_unlink_path(temp);  /* Remove the temp file */
             return false;
         }
 
@@ -222,26 +251,32 @@ static bool status_file_io_save_this(const char *directory, const char *filename
     /* Fsync to ensure data is written to disk */
     if (sync_file && fsync(fd) == -1) {
         close(fd);
-        unlink(temp);
+        status_file_io_unlink_path(temp);
         return false;
     }
 
     /* Set permissions using chmod() */
-    if (fchmod(fd, 0664) != 0) {
+    if (fchmod(fd,
+#if defined(OS_WINDOWS)
+               0660
+#else
+               0664
+#endif
+               ) != 0) {
         close(fd);
-        unlink(temp);
+        status_file_io_unlink_path(temp);
         return false;
     }
 
     /* Close file */
     if (close(fd) == -1) {
-        unlink(temp);
+        status_file_io_unlink_path(temp);
         return false;
     }
 
-    /* Rename temp file to target file */
-    if (rename(temp, final) != 0) {
-        unlink(temp);
+    /* Rename temp file to target file (on Windows: MoveFileExW on the translated native paths) */
+    if (os_rename(temp, final) != 0) {
+        status_file_io_unlink_path(temp);
         return false;
     }
 

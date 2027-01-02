@@ -8,11 +8,10 @@ include_guard()
 macro(_nd_windows_config)
   set(OS_WINDOWS True)
 
-  # The Windows packaging scripts hardcode the prefix: compile-on-windows.sh
-  # passes it and package-windows.sh stages the payload from /opt/netdata
-  # paths, so anything else breaks the MSI layout downstream.
-  if(NOT "${CMAKE_INSTALL_PREFIX}" STREQUAL "/opt/netdata")
-    message(FATAL_ERROR "CMAKE_INSTALL_PREFIX must be set to /opt/netdata, but it is set to ${CMAKE_INSTALL_PREFIX}")
+  # The MSI is staged from <build>/stage/opt/netdata (build.ps1 and compile-on-windows.sh
+  # force this prefix) and WiX embeds that layout, so the prefix must end in /opt/netdata.
+  if(NOT "${CMAKE_INSTALL_PREFIX}" MATCHES "[/\\\\]opt[/\\\\]netdata$")
+    message(FATAL_ERROR "CMAKE_INSTALL_PREFIX must end with /opt/netdata, but it is set to ${CMAKE_INSTALL_PREFIX}")
   endif()
 
   set(BINDIR usr/bin)
@@ -46,10 +45,8 @@ elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
   set(OS_LINUX True)
   add_definitions(-D_GNU_SOURCE)
   message(STATUS " Compiling for Linux... ")
-elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "CYGWIN")
-  _nd_windows_config()
-elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "MSYS")
-  _nd_windows_config()
+elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "CYGWIN" OR "${CMAKE_SYSTEM_NAME}" STREQUAL "MSYS")
+  message(FATAL_ERROR "Building under the ${CMAKE_SYSTEM_NAME} runtime is not supported; build from the MSYS2 UCRT64 environment (packaging/windows/build.ps1)")
 elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "Windows")
   _nd_windows_config()
 else()

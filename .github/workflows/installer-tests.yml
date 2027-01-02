@@ -22,7 +22,6 @@ on:
       - 'packaging/utils/coverity-scan.sh'
       - 'packaging/windows/netdata.wxs.in'
       - 'packaging/windows/install-dependencies.ps1'
-      - 'packaging/windows/msi-extension.bat'
       - 'packaging/windows/wix-installer.sh'
       - 'packaging/windows/package.ps1'
       - 'src/health/health.d/ha.conf'
@@ -45,7 +44,6 @@ on:
       - 'packaging/utils/coverity-scan.sh'
       - 'packaging/windows/netdata.wxs.in'
       - 'packaging/windows/install-dependencies.ps1'
-      - 'packaging/windows/msi-extension.bat'
       - 'packaging/windows/wix-installer.sh'
       - 'packaging/windows/package.ps1'
       - 'src/health/health.d/ha.conf'
@@ -100,7 +98,6 @@ jobs:
             packaging/utils/coverity-scan.sh
             packaging/windows/netdata.wxs.in
             packaging/windows/install-dependencies.ps1
-            packaging/windows/msi-extension.bat
             packaging/windows/wix-installer.sh
             packaging/windows/package.ps1
             src/health/health.d/ha.conf

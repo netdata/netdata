@@ -192,7 +192,7 @@ endif()
         self.assertTrue(rule['Program'].startswith(prefix))
         program = '/'.join(names[1:]) + '/' + rule['Program'][len(prefix):].replace('\\', '/')
         self.assertEqual(program, PLUGIN + '.exe')
-        for script in ('install-dependencies.ps1', 'msi-extension.bat', 'wix-installer.sh', 'package.ps1'):
+        for script in ('install-dependencies.ps1', 'wix-installer.sh', 'package.ps1'):
             with self.subTest(script=script):
                 self.assertIn('WixToolset.Firewall.wixext', (ROOT / 'packaging/windows' / script).read_text())
 

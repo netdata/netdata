@@ -11,7 +11,7 @@ ssize_t send_to_plugin(const char *txt, PARSER *parser, STREAM_TRAFFIC_TYPE type
 
     spinlock_lock(&parser->writer.spinlock);
 
-    ND_SOCK tmp = { .fd = parser->fd_output, };
+    ND_SOCK tmp = { .fd = parser->fd_output, .is_pipe = true, };
     const char *destination = "child";
     ND_SOCK *s = parser->sock;  // try the socket
     if(!s) {

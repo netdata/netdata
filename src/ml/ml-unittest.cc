@@ -6,6 +6,7 @@
 #include "ml_kmeans.h"
 #include "ml_private.h"
 #include "ml_queue.h"
+#include "daemon/pulse/pulse-ml.h"
 
 #include <algorithm>
 #include <array>
@@ -2227,6 +2228,49 @@ static void test_downstream_model_during_local_training()
                    "the next pop of X stops local training");
 }
 
+// The global new/delete overrides (ml_memory.cc) count every C++ allocation
+// in the ML memory counter. Every delete form must take back what its new
+// added, or the counter drifts upward for as long as the agent runs. The
+// unsized delete has no size argument, so it relies on the platform's block
+// size call (_msize() / _aligned_msize() on Windows). Runs single-threaded,
+// so nothing else allocates in between.
+struct alignas(64) ml_test_overaligned { char bytes[200]; };
+
+// the compiler may drop a new-expression whose result never escapes
+static void * volatile ml_test_memory_sink;
+
+static void test_memory_accounting_balances()
+{
+    fprintf(stderr, "  test_memory_accounting_balances...\n");
+
+    const uint64_t before = pulse_ml_get_current_memory_usage();
+
+    void *plain = ::operator new(1000);
+    void *array = ::operator new[](3000);
+    void *sized = ::operator new(5000);
+    ml_test_overaligned *aligned = new ml_test_overaligned;
+    ml_test_overaligned *aligned_array = new ml_test_overaligned[7];
+    ml_test_memory_sink = aligned;
+    ml_test_memory_sink = aligned_array;
+
+    ML_TEST_ASSERT(pulse_ml_get_current_memory_usage() >= before + 1000 + 3000 + 5000 + 8 * sizeof(ml_test_overaligned),
+                   "memory accounting: every allocation is counted");
+
+    ::operator delete(plain);                    // unsized
+    ::operator delete[](array);                  // unsized array
+#if defined(__cpp_sized_deallocation)
+    ::operator delete(sized, (size_t)5000);      // sized
+#else
+    // without -fsized-deallocation (Clang before 19) the sized form is not declared
+    ::operator delete(sized);                    // unsized
+#endif
+    delete aligned;                              // over-aligned
+    delete[] aligned_array;                      // over-aligned array
+
+    ML_TEST_ASSERT(pulse_ml_get_current_memory_usage() == before,
+                   "memory accounting: every delete form takes back what its new added");
+}
+
 static void test_pending_models_keep_install_order()
 {
     fprintf(stderr, "  test_pending_models_keep_install_order...\n");
@@ -3059,17 +3103,24 @@ extern "C" int ml_node_removal_unittest(int which)
     ml_life_failures = 0;
 
     // commands run only when the command server is up: give it a pipe of its own, never the one of an installed agent
+    char pipename[FILENAME_MAX + 1];
+#if defined(OS_WINDOWS)
+    // a named pipe is not a file: it needs no directory and goes away with the server
+    snprintfz(pipename, sizeof(pipename), "\\\\.\\pipe\\netdata-ml-unittest-%d", (int)getpid());
+#else
     char pipedir[] = "/tmp/netdata-ml-unittest-XXXXXX";
     if (!mkdtemp(pipedir)) {
         fprintf(stderr, " >>> ML node removal: FAIL: cannot create a directory for the command pipe\n");
         return 1;
     }
-    char pipename[FILENAME_MAX + 1];
     snprintfz(pipename, sizeof(pipename), "%s/netdata.pipe", pipedir);
-    setenv("NETDATA_PIPENAME", pipename, 1);
+#endif
+    nd_setenv("NETDATA_PIPENAME", pipename, 1);
     if (strcmp(daemon_pipename(), pipename) != 0) {
         fprintf(stderr, " >>> ML node removal: FAIL: the command pipe is already set to '%s'\n", daemon_pipename());
+#if !defined(OS_WINDOWS)
         rmdir(pipedir);
+#endif
         return 1;
     }
     commands_init();    // starts the server
@@ -3095,8 +3146,10 @@ extern "C" int ml_node_removal_unittest(int which)
     rrdhost_cleanup_orphan_to_archive_time_s = saved_orphan;
     rrdhost_free_ephemeral_time_s = saved_ephemeral;
     commands_exit();
+#if !defined(OS_WINDOWS)
     unlink(pipename);
     rmdir(pipedir);
+#endif
     return ml_life_result("node removal");
 }
 
@@ -3154,6 +3207,7 @@ extern "C" int ml_unittest()
     test_dimension_accept_downstream_model();
     test_downstream_model_during_local_training();
     test_pending_models_keep_install_order();
+    test_memory_accounting_balances();
 
     fprintf(stderr, "\nML tests: %d run, %d failed\n", tests_run, tests_failed);
 

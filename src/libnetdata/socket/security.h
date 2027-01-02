@@ -62,4 +62,8 @@ bool netdata_ssl_has_pending(NETDATA_SSL *ssl);
 
 void netdata_ssl_log_verify_error(X509_STORE_CTX *ctx);
 
+// Load the system's trusted CA certificates into an SSL context: OpenSSL's default verify paths,
+// or on Windows the system certificate stores (OpenSSL's compiled-in OPENSSLDIR does not exist there).
+bool netdata_ssl_load_default_ca_certs(SSL_CTX *ctx);
+
 #endif //NETDATA_SECURITY_H

@@ -33,6 +33,7 @@ typedef struct nd_sock {
     NETDATA_SSL ssl;
     SSL_CTX *ctx;
     char *sni_hostname;  // hostname for SNI in SSL/TLS connections
+    bool is_pipe;        // fd is a pipe, not a socket: Windows needs different calls for each
 } ND_SOCK;
 
 #define ND_SOCK_INIT(ssl_ctx, ssl_verify) (ND_SOCK){ \
@@ -42,6 +43,7 @@ typedef struct nd_sock {
         .ssl = NETDATA_SSL_UNSET_CONNECTION,         \
         .ctx = ssl_ctx,                              \
         .sni_hostname = NULL,                        \
+        .is_pipe = false,                            \
 }
 
 static inline void nd_sock_init(ND_SOCK *s, SSL_CTX *ctx, bool verify_certificate) {
@@ -51,6 +53,7 @@ static inline void nd_sock_init(ND_SOCK *s, SSL_CTX *ctx, bool verify_certificat
     s->ssl = NETDATA_SSL_UNSET_CONNECTION;
     s->ctx = ctx;
     s->sni_hostname = NULL;
+    s->is_pipe = false;
 }
 
 ALWAYS_INLINE
@@ -68,13 +71,32 @@ static void nd_sock_close(ND_SOCK *s) {
     netdata_ssl_close(&s->ssl);
 
     if(s->fd != -1) {
-        close(s->fd);
+        sock_close(s->fd);
         s->fd = -1;
     }
 
     freez(s->sni_hostname);
     s->sni_hostname = NULL;
     s->error = ND_SOCK_ERR_NONE;
+}
+
+// On Windows a socket is not a CRT file descriptor: read() and write() fail on it with EBADF.
+ALWAYS_INLINE
+static ssize_t nd_sock_fd_read(ND_SOCK *s, void *buf, size_t num) {
+#if defined(OS_WINDOWS)
+    if (!s->is_pipe)
+        return recv(s->fd, buf, num, 0);
+#endif
+    return read(s->fd, buf, num);
+}
+
+ALWAYS_INLINE
+static ssize_t nd_sock_fd_write(ND_SOCK *s, const void *buf, size_t num) {
+#if defined(OS_WINDOWS)
+    if (!s->is_pipe)
+        return send(s->fd, buf, num, 0);
+#endif
+    return write(s->fd, buf, num);
 }
 
 ALWAYS_INLINE
@@ -84,7 +106,7 @@ static ssize_t nd_sock_read(ND_SOCK *s, void *buf, size_t num, size_t retries) {
         if (nd_sock_is_ssl(s))
             rc = netdata_ssl_read(&s->ssl, buf, num);
         else
-            rc = read(s->fd, buf, num);
+            rc = nd_sock_fd_read(s, buf, num);
     }
     while(rc <= 0 && (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) && retries--);
 
@@ -99,7 +121,7 @@ static ssize_t nd_sock_write(ND_SOCK *s, const void *buf, size_t num, size_t ret
         if (nd_sock_is_ssl(s))
             rc = netdata_ssl_write(&s->ssl, buf, num);
         else
-            rc = write(s->fd, buf, num);
+            rc = nd_sock_fd_write(s, buf, num);
     }
     while(rc <= 0 && (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) && retries--);
 
@@ -121,28 +143,35 @@ static ssize_t nd_sock_write_persist(ND_SOCK *s, const void *buf, const size_t n
     return bytes;
 }
 
-ALWAYS_INLINE
+// MSG_DONTWAIT is a POSIX extension absent from Winsock2. On Windows, sockets are
+// set non-blocking via ioctlsocket(), so passing 0 achieves the same "return
+// immediately if no data" semantics.
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0
+#endif
+
+ALWAYS_INLINE __attribute__((nonnull(1, 2)))
 static ssize_t nd_sock_revc_nowait(ND_SOCK *s, void *buf, size_t num) {
     if (nd_sock_is_ssl(s))
         return netdata_ssl_read(&s->ssl, buf, num);
     else
-        return recv(s->fd, buf, num, MSG_DONTWAIT);
+        return recv(s->fd, (char *)buf, num, MSG_DONTWAIT);
 }
 
-ALWAYS_INLINE
+ALWAYS_INLINE __attribute__((nonnull(1, 2)))
 static ssize_t nd_sock_peek_nowait(ND_SOCK *s, void *buf, size_t num) {
     if (nd_sock_is_ssl(s))
         return netdata_ssl_peek(&s->ssl, buf, num);
     else
-        return recv(s->fd, buf, num, MSG_PEEK | MSG_DONTWAIT);
+        return recv(s->fd, (char *)buf, num, MSG_PEEK | MSG_DONTWAIT);
 }
 
-ALWAYS_INLINE
+ALWAYS_INLINE __attribute__((nonnull(1, 2)))
 static ssize_t nd_sock_send_nowait(ND_SOCK *s, void *buf, size_t num) {
     if (nd_sock_is_ssl(s))
         return netdata_ssl_write(&s->ssl, buf, num);
     else
-        return send(s->fd, buf, num, MSG_DONTWAIT);
+        return send(s->fd, (const char *)buf, num, MSG_DONTWAIT);
 }
 
 ssize_t nd_sock_send_timeout(ND_SOCK *s, void *buf, size_t len, int flags, time_t timeout);

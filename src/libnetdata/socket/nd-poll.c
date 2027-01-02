@@ -316,7 +316,13 @@ static void ensure_capacity(nd_poll_t *ndpl) {
 }
 
 static inline short int nd_poll_events_to_poll_events(nd_poll_event_t events) {
+#if defined(OS_WINDOWS)
+    // WSAPoll() rejects the output-only flags in events (WSAEINVAL). It accepts events == 0
+    // and still reports errors and hangups for that socket, like poll() does.
+    short int pevents = 0;
+#else
     short int pevents = POLLERR | POLLHUP | POLLNVAL | POLLRDHUP;
+#endif
     if (events & ND_POLL_READ) pevents |= POLLIN;
     if (events & ND_POLL_WRITE) pevents |= POLLOUT;
     return pevents;
@@ -405,7 +411,9 @@ static inline bool nd_poll_get_next_event(nd_poll_t *ndpl, nd_poll_result_t *res
             if(!result->data)
                 continue;
 
-            result->events = nd_poll_events_from_poll_revents(revents & ndpl->fds[i].events);
+            // errors and hangups always pass, they are not in events on Windows
+            result->events = nd_poll_events_from_poll_revents(
+                revents & (ndpl->fds[i].events | (short int)(POLLERR | POLLHUP | POLLNVAL | POLLRDHUP)));
             if(!result->events)
                 // nd_poll_upd() may have removed some flags since we got this
                 continue;

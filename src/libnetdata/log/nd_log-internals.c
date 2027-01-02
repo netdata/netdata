@@ -50,9 +50,6 @@ static struct {
 #if defined(HAVE_ETW)
     { .method = NDLM_ETW, .name = ETW_NAME },
 #endif
-#if defined(HAVE_WEL)
-        { .method = NDLM_WEL, .name = WEL_NAME },
-#endif
 #endif
 };
 
@@ -248,9 +245,6 @@ static struct {
 #if defined(HAVE_ETW)
         { .format = NDLF_ETW, .name = ETW_NAME },
 #endif
-#if defined(HAVE_WEL)
-    { .format = NDLF_WEL, .name = WEL_NAME },
-#endif
 #endif
 };
 
@@ -369,10 +363,10 @@ struct nd_log nd_log = {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-__thread struct log_stack_entry *thread_log_stack_base[THREAD_LOG_STACK_MAX];
+static __thread struct log_stack_entry *thread_log_stack_base_tls[THREAD_LOG_STACK_MAX];
 __thread size_t thread_log_stack_next = 0;
 static __thread size_t thread_log_stack_dropped = 0;
-__thread struct log_field thread_log_fields[_NDF_MAX] = {
+static __thread struct log_field thread_log_fields_tls[_NDF_MAX] = {
     // THE ORDER HERE IS IRRELEVANT (but keep them sorted by their number)
 
     [NDF_STOP] = { // processing will not stop on this - so it is ok to be first
@@ -712,7 +706,43 @@ __thread struct log_field thread_log_fields[_NDF_MAX] = {
     // put new items here
 };
 
+struct log_stack_entry *(*nd_log_thread_stack_base(void))[THREAD_LOG_STACK_MAX] {
+    return &thread_log_stack_base_tls;
+}
+
+struct log_field (*nd_log_thread_fields(void))[_NDF_MAX] {
+    return &thread_log_fields_tls;
+}
+
 // --------------------------------------------------------------------------------------------------------------------
+
+bool nd_log_stack_entry_is_valid(const struct log_stack_entry *entry) {
+    if(!entry || entry->id >= _NDF_MAX || !entry->set)
+        return false;
+
+    switch(entry->type) {
+        case NDFT_TXT:
+            return entry->txt && *entry->txt;
+
+        case NDFT_BFR:
+            return entry->bfr && buffer_strlen(entry->bfr);
+
+        case NDFT_STR:
+            return entry->str;
+
+        case NDFT_UUID:
+            return entry->uuid && !uuid_is_null(*entry->uuid);
+
+        case NDFT_CALLBACK:
+            return entry->cb.formatter;
+
+        case NDFT_UNSET:
+            return false;
+
+        default:
+            return true;
+    }
+}
 
 void log_stack_pop(void *ptr) {
     if(!ptr) return;
@@ -762,6 +792,22 @@ int log_stack_unittest(void) {
         lgs[i][0] = ND_LOG_FIELD_TXT(NDF_MESSAGE, "log-stack-unittest");
         lgs[i][1] = ND_LOG_FIELD_END();
     }
+
+    struct log_stack_entry invalid_id = ND_LOG_FIELD_U64(_NDF_MAX, 1);
+    struct log_stack_entry empty_text = ND_LOG_FIELD_TXT(NDF_MESSAGE, "");
+    struct log_stack_entry null_string = ND_LOG_FIELD_STR(NDF_MESSAGE, NULL);
+    struct log_stack_entry null_buffer = ND_LOG_FIELD_BFR(NDF_MESSAGE, NULL);
+    struct log_stack_entry null_callback = ND_LOG_FIELD_CB(NDF_MESSAGE, NULL, NULL);
+    struct log_stack_entry unset = ND_LOG_FIELD_END();
+    struct log_stack_entry number = ND_LOG_FIELD_U64(NDF_MESSAGE, 1);
+
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&invalid_id), "out-of-range field is invalid");
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&empty_text), "empty text field is invalid");
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&null_string), "null string field is invalid");
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&null_buffer), "null buffer field is invalid");
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&null_callback), "null callback field is invalid");
+    LOG_STACK_TEST(!nd_log_stack_entry_is_valid(&unset), "unset field is invalid");
+    LOG_STACK_TEST(nd_log_stack_entry_is_valid(&number), "numeric field is valid");
 
     memset(thread_log_stack_base, 0, sizeof(thread_log_stack_base));
     thread_log_stack_next = 0;

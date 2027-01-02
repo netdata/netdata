@@ -47,13 +47,8 @@ static ND_LOG_METHOD nd_logger_select_output(ND_LOG_SOURCES source, FILE **fpp, 
             }
             break;
 
-#if defined(OS_WINDOWS) && (defined(HAVE_ETW) || defined(HAVE_WEL))
-#if defined(HAVE_ETW)
+#if defined(OS_WINDOWS) && defined(HAVE_ETW)
         case NDLM_ETW:
-#endif
-#if defined(HAVE_WEL)
-        case NDLM_WEL:
-#endif
             if(unlikely(!nd_log.eventlog.initialized)) {
                 output = NDLM_FILE;
                 *fpp = stderr;
@@ -212,17 +207,6 @@ static void nd_logger_log_fields(FILE *fp, int fd, netdata_mutex_t *mutex, bool 
         }
     }
 #endif
-#if defined(HAVE_WEL)
-    if(output == NDLM_WEL) {
-        if(!nd_logger_wel(source, fields, fields_max)) {
-            // we can't log to windows events, let's log to stderr
-            output = NDLM_FILE;
-            fp = stderr;
-            fd = STDERR_FILENO;
-            mutex = nd_logger_stderr_mutex();
-        }
-    }
-#endif
 #endif
 
     if(output == NDLM_SYSLOG)
@@ -243,22 +227,11 @@ static void nd_logger_merge_log_stack_to_thread_fields(void) {
         struct log_stack_entry *lgs = thread_log_stack_base[c];
 
         for(size_t i = 0; lgs[i].id != NDF_STOP ; i++) {
-            if(lgs[i].id >= _NDF_MAX || !lgs[i].set)
-                continue;
-
-            struct log_stack_entry *e = &lgs[i];
-            ND_LOG_STACK_FIELD_TYPE type = lgs[i].type;
-
             // do not add empty / unset fields
-            if((type == NDFT_TXT && (!e->txt || !*e->txt)) ||
-                (type == NDFT_BFR && (!e->bfr || !buffer_strlen(e->bfr))) ||
-                (type == NDFT_STR && !e->str) ||
-                (type == NDFT_UUID && (!e->uuid || uuid_is_null(*e->uuid))) ||
-                (type == NDFT_CALLBACK && !e->cb.formatter) ||
-                type == NDFT_UNSET)
+            if(!nd_log_stack_entry_is_valid(&lgs[i]))
                 continue;
 
-            thread_log_fields[lgs[i].id].entry = *e;
+            thread_log_fields[lgs[i].id].entry = lgs[i];
         }
     }
 }
@@ -300,7 +273,7 @@ static void nd_logger(const char *file, const char *function, const unsigned lon
         if(src != source && src < _NDLS_MAX) {
             source = src;
             output = nd_logger_select_output(source, &fp, &fd, &mutex);
-            if(output != NDLM_FILE && output != NDLM_JOURNAL && output != NDLM_SYSLOG)
+            if(!IS_FINAL_LOG_METHOD(output))
                 return;
         }
     }
@@ -586,6 +559,11 @@ void netdata_logger_fatal(const char *file, const char *function, const unsigned
         nd_logger(file, function, line, source, NDLP_ALERT, true, saved_errno, saved_winerror, fmt, args);
         va_end(args);
     }
+
+#if defined(OS_WINDOWS) && defined(HAVE_ETW)
+    // Deliver the fatal entry before callbacks; atexit drains callback logs.
+    nd_log_flush_windows_async();
+#endif
 
 #if defined(FSANITIZE_ADDRESS)
     fprintf(stderr, "FATAL: %04lu@%s:%s, errno = %d\n", line, file, function, saved_errno);

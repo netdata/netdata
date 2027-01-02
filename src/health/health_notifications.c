@@ -388,6 +388,12 @@ void health_send_notification(RRDHOST *host, ALARM_ENTRY *ae, struct health_rais
     // is atomic. The flags tested below are set when the entry is created and never change.
     uint32_t flags = atomic_flags_set(&ae->flags, HEALTH_ENTRY_FLAG_PROCESSED);
 
+#if defined(OS_WINDOWS)
+    // The Agent does not run local notification commands (alarm-notify.sh or any other) on Windows:
+    // the transition is only saved, and alerts reach people through Netdata Cloud.
+    goto done;
+#endif
+
     if(unlikely(ae->new_status < RRDCALC_STATUS_CLEAR)) {
         // do not send notifications for internal statuses
         goto done;
