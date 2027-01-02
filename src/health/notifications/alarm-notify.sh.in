@@ -1346,7 +1346,7 @@ send_pd() {
                 },
                 "routing_key": "${PD_SERVICE_KEY}",
                 "event_action": "${t}",
-                "dedup_key": "${unique_id}"
+                "dedup_key": "${NETDATA_REGISTRY_UNIQUE_ID}-${child_machine_guid:-${args_host}}-${alarm_id}"
               }
 EOF
         )"
