@@ -43,14 +43,9 @@ static void ml_dimension_enqueue_create_model(RRDHOST *rh, RRDDIM *rd)
     if (!should_enqueue)
         return;
 
-    ml_queue_item_t item;
+    ml_queue_item_t item = {};
     item.type = ML_QUEUE_ITEM_TYPE_CREATE_NEW_MODEL;
-    item.create_new_model.DLI = DimensionLookupInfo(
-        &rh->machine_guid[0],
-        rd->rrdset->id,
-        rd->id
-    );
-
+    item.dim = ml_dimension_ref(dim);
     ml_queue_push(Cfg.training_queue, item);
 }
 
@@ -344,6 +339,8 @@ void ml_chart_new(RRDSET *rs)
     ml_chart_t *chart = new ml_chart_t();
 
     chart->rs = rs;
+    chart->machine_guid = string_strdupz(rs->rrdhost->machine_guid);
+    chart->refcount = 1;
     chart->mls = ml_machine_learning_stats_t();
     spinlock_init(&chart->mls_spinlock);
 
@@ -357,22 +354,19 @@ void ml_chart_new(RRDSET *rs)
     __atomic_store_n(&rs->ml_chart, (rrd_ml_chart_t *)chart, __ATOMIC_RELEASE);
 }
 
+// Detaches the record of a chart being freed. It runs whether or not the node still has ML state: archiving a node
+// removes that state while charts can still be in use.
 void ml_chart_delete(RRDSET *rs)
 {
-    {
-        AcquiredMLHost acquired_host(rs->rrdhost);
-        if (!acquired_host)
-            return;
-    }
-
-    // Atomically detach `rs->ml_chart` and obtain the previous pointer in a
-    // single RMW. Using exchange (rather than separate load + store) keeps
-    // the unpublish and the freeing on this thread strictly ordered: no
-    // store/operation that follows can be reordered before the unpublish,
-    // so concurrent readers observe either the live chart (with chart->rs
-    // set) or NULL -- never the freed chart memory.
     ml_chart_t *chart = (ml_chart_t *) __atomic_exchange_n(&rs->ml_chart, (rrd_ml_chart_t *)NULL, __ATOMIC_ACQ_REL);
-    delete chart;
+    if (!chart)
+        return;
+
+    spinlock_lock(&chart->mls_spinlock);
+    chart->rs = NULL;
+    spinlock_unlock(&chart->mls_spinlock);
+
+    ml_chart_unref(chart);
 }
 
 ALWAYS_INLINE_ONLY bool ml_chart_update_begin(RRDSET *rs)
@@ -392,7 +386,7 @@ void ml_chart_update_end(RRDSET *rs)
         return;
 }
 
-void ml_dimension_new(RRDDIM *rd)
+void ml_dimension_new(RRDDIM *rd, RRDDIM_ACQUIRED *rda)
 {
     ml_chart_t *chart = (ml_chart_t *) __atomic_load_n(&rd->rrdset->ml_chart, __ATOMIC_ACQUIRE);
     if (!chart)
@@ -401,6 +395,9 @@ void ml_dimension_new(RRDDIM *rd)
     ml_dimension_t *dim = new ml_dimension_t();
 
     dim->rd = rd;
+    dim->rda = rda;
+    dim->chart = ml_chart_ref(chart);
+    dim->refcount = 1;
 
     dim->mt = METRIC_TYPE_CONSTANT;
     dim->ts = TRAINING_STATUS_UNTRAINED;
@@ -464,37 +461,26 @@ void ml_dimension_new(RRDDIM *rd)
         ml_dimension_enqueue_create_model(rh, rd);
 }
 
+// Detaches the record of a dimension being freed. This runs from the RRDDIM delete callback, so no training is in
+// progress: a training holds the RRDDIM. It does not wait for the requests queued for the dimension either: they own
+// references to the record and are dropped when they are popped.
 void ml_dimension_delete(RRDDIM *rd)
 {
     ml_dimension_t *dim = (ml_dimension_t *) rd->ml_dimension;
     if (!dim)
         return;
 
-    // Training holds an acquired reference to this RRDDIM (AcquiredDimension), and this runs from the RRDDIM
-    // delete callback, so training should not normally be in progress here. As a backstop, poll for up to
-    // 3,000 sleeps of 10 ms; if training is still flagged after that, log it and delete anyway.
-    size_t wait_iterations = 0;
-    const size_t max_wait_iterations = 3000; // 3000 sleeps of 10 ms: about 30 s of sleeping, longer in wall time
+    // the record can stay queued for a whole pass: do not keep the models with it
+    std::vector<ml_kmeans_inlined_t> km_contexts;
 
     spinlock_lock(&dim->slock);
-    while (dim->training_in_progress && wait_iterations < max_wait_iterations) {
-        spinlock_unlock(&dim->slock);
-        sleep_usec(10000); // Wait 10ms
-        wait_iterations++;
-        spinlock_lock(&dim->slock);
-    }
-
-    if (dim->training_in_progress) {
-        // Training is stuck, but we can't wait forever
-        // Log the issue but proceed with deletion
-        netdata_log_error("ML: Dimension '%s' of chart '%s' is being deleted while training is in progress after waiting %zu ms",
-                          rrddim_id(rd), rrdset_id(rd->rrdset), wait_iterations * 10);
-    }
-
+    dim->rd = NULL;
+    dim->rda = NULL;
+    dim->km_contexts.swap(km_contexts);
     spinlock_unlock(&dim->slock);
 
-    delete dim;
     rd->ml_dimension = NULL;
+    ml_dimension_unref(dim);
 }
 
 ALWAYS_INLINE_ONLY void ml_dimension_received_anomaly(RRDDIM *rd, bool is_anomalous) {

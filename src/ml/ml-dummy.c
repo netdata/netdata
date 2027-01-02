@@ -74,8 +74,9 @@ void ml_chart_update_end(RRDSET *rs) {
     UNUSED(rs);
 }
 
-void ml_dimension_new(RRDDIM *rd) {
+void ml_dimension_new(RRDDIM *rd, RRDDIM_ACQUIRED *rda) {
     UNUSED(rd);
+    UNUSED(rda);
 }
 
 void ml_dimension_delete(RRDDIM *rd) {

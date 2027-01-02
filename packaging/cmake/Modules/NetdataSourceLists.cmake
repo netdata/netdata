@@ -964,7 +964,6 @@ set(ML_ENABLED_FILES
         src/ml/ml_kmeans.cc
         src/ml/ml_queue.h
         src/ml/ml_worker.h
-        src/ml/ml_string_wrapper.h
         src/ml/ml_queue.cc
         src/ml/ml_private.h
         src/ml/ml_public.h

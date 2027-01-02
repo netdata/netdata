@@ -302,6 +302,10 @@ RRDDIM *rrddim_find(RRDSET *st, const char *id, bool include_obsolete);
 RRDDIM_ACQUIRED *rrddim_find_and_acquire(RRDSET *st, const char *id, bool include_obsolete);
 RRDDIM *rrddim_acquired_to_rrddim(RRDDIM_ACQUIRED *rda);
 void rrddim_acquired_release(RRDDIM_ACQUIRED *rda);
+
+// Acquires a dimension from its item, without a lookup, or returns NULL when it is being deleted. The caller MUST hold
+// the chart, and a lock that the dimension's delete callback takes before the item is freed.
+RRDDIM_ACQUIRED *rrddim_acquire_if_not_deleted(RRDSET *st, RRDDIM_ACQUIRED *rda);
 #define rrddim_find_active(st, id) rrddim_find(st, id, false)
 
 int rrddim_hide(RRDSET *st, const char *id);

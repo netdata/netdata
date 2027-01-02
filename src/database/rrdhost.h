@@ -397,7 +397,7 @@ struct rrdhost {
     //   its worker threads and its results use them after the host walk. A host it cannot pin is left
     //   out of the query. A query target over many hosts pins each host it keeps until it is released
     //   (query_scope_foreach_host_pinned()), and the others only while it visits them.
-    // - ML pins the host of the dimension it sorts, trains or installs a model for (AcquiredDimension). If it
+    // - ML pins the host of the dimension it trains or installs a model for (AcquiredDimension). If it
     //   cannot pin the host, the dimension stays in the training queue, but a model received for it is skipped.
     // Nobody ever waits for the write side, so holding a pin cannot block anyone; failing to take a
     // pin means a removal is in progress, and the attacher refuses and retries later. Every pin MUST

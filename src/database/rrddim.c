@@ -62,7 +62,7 @@ static void rrddim_reinitialize_collection(RRDDIM *rd) {
     }
 }
 
-static void rrddim_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, void *rrddim, void *constructor_data) {
+static void rrddim_insert_callback(const DICTIONARY_ITEM *item, void *rrddim, void *constructor_data) {
     struct rrddim_constructor *ctr = constructor_data;
     RRDDIM *rd = rrddim;
     RRDSET *st = ctr->st;
@@ -168,7 +168,7 @@ static void rrddim_insert_callback(const DICTIONARY_ITEM *item __maybe_unused, v
     // let the chart resync
     rrdset_flag_set(st, RRDSET_FLAG_SYNC_CLOCK);
 
-    ml_dimension_new(rd);
+    ml_dimension_new(rd, (RRDDIM_ACQUIRED *)item);
 
     ctr->react_action = RRDDIM_REACT_NEW;
 
@@ -407,6 +407,10 @@ inline RRDDIM_ACQUIRED *rrddim_find_and_acquire(RRDSET *st, const char *id, bool
     }
 
     return rda;
+}
+
+RRDDIM_ACQUIRED *rrddim_acquire_if_not_deleted(RRDSET *st, RRDDIM_ACQUIRED *rda) {
+    return (RRDDIM_ACQUIRED *)dictionary_item_acquire_if_not_deleted(st->rrddim_root_index, (const DICTIONARY_ITEM *)rda);
 }
 
 RRDDIM *rrddim_acquired_to_rrddim(RRDDIM_ACQUIRED *rda) {
